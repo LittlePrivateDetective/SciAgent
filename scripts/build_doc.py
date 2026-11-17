@@ -178,7 +178,9 @@ table {
   margin: 3mm 0 4mm 0;
   font-size: 8.8pt;
   line-height: 1.55;
-  page-break-inside: auto;
+  /* 整表尽量不分页：4~6 行的小表被从中间切开，上一页只剩一行，很难读。
+     超过一页的大表浏览器会忽略这条规则自动断开，所以不会溢出。 */
+  page-break-inside: avoid;
 }
 thead { display: table-header-group; }
 tr { page-break-inside: avoid; }

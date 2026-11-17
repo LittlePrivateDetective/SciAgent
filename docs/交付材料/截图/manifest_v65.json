@@ -1,0 +1,31 @@
+{
+ "at": "2026-11-17 21:04:02",
+ "base": "http://127.0.0.1:8013",
+ "viewport": "1680x1050 @1x",
+ "shots": [
+  {
+   "file": "20_author_check.png",
+   "kb": 97
+  },
+  {
+   "file": "21_hover_trans.png",
+   "kb": 318
+  },
+  {
+   "file": "22_subgraph.png",
+   "kb": 134
+  },
+  {
+   "file": "23_future_work.png",
+   "kb": 197
+  },
+  {
+   "file": "24_recommend.png",
+   "kb": 274
+  },
+  {
+   "file": "25_local_mode.png",
+   "kb": 128
+  }
+ ]
+}
