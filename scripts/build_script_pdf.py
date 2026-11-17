@@ -28,9 +28,10 @@ import markdown  # noqa: E402
 import re  # noqa: E402
 
 DOCS = ROOT / "docs"
-SRC_MD = DOCS / "录屏脚本-终版.md"
-OUT_HTML = DOCS / "录屏脚本-终版.html"
-OUT_PDF = DOCS / "录屏脚本-终版.pdf"
+STEM = "录屏脚本-终版"
+SRC_MD = DOCS / f"{STEM}.md"
+OUT_HTML = DOCS / f"{STEM}.html"
+OUT_PDF = DOCS / f"{STEM}.pdf"
 
 CSS = r"""
 @page { size: A4; margin: 16mm 15mm 15mm 15mm; }
@@ -191,6 +192,13 @@ _HEAD_RE = re.compile(
 
 
 def main() -> None:
+    # 支持处理另一份脚本：python scripts/build_script_pdf.py 录屏脚本-7分钟版
+    global SRC_MD, OUT_HTML, OUT_PDF
+    stem = sys.argv[1] if len(sys.argv) > 1 else STEM
+    SRC_MD = DOCS / f"{stem}.md"
+    OUT_HTML = DOCS / f"{stem}.html"
+    OUT_PDF = DOCS / f"{stem}.pdf"
+
     if not SRC_MD.exists():
         raise SystemExit(f"源文件不存在：{SRC_MD}")
 
