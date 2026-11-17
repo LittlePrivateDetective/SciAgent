@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css" />
-  <link rel="stylesheet" href="/static/style.css?v=63" />
+  <link rel="stylesheet" href="/static/style.css?v=64" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css" />
   <script src="/static/vendor/katex.min.js"></script>
   <script src="/static/vendor/katex-auto-render.min.js"></script>
@@ -925,7 +925,9 @@
           <el-button size="small" text :loading="disc.recLoading" @click="loadRec">刷新</el-button>
         </div>
         <div class="disc-hint">
-          按库内论文的兴趣画像排序；带 GitHub 代码的加权靠前。点「有用 / 不感兴趣」会改写下次推荐。
+          按全库文献的共同方向推荐近期 arXiv 新论文，带 GitHub 代码的加权靠前。
+          命中要求较严（相关度 / 领域 / 语义三道闸），宁可不推也不凑数，所以条数可能偏少；
+          换成「近 1 年」通常更多。点「有用 / 不感兴趣」会改写下次推荐。
         </div>
         <div class="disc-list" v-loading="disc.recLoading">
           <div v-for="it in disc.recItems" :key="it.arxiv_id" class="disc-card">
@@ -1102,6 +1104,6 @@
   </nav>
 </div>
 
-<script src="/static/app.js?v=63"></script>
+<script src="/static/app.js?v=64"></script>
 </body>
 </html>

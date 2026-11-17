@@ -825,7 +825,10 @@ const app = createApp({
       this.disc.recLoading = true;
       this.disc.recNote = "";
       try {
-        const q = `limit=6&days=${this.disc.recDays}` + (this.activeDoc ? `&doc_id=${this.activeDoc.id}` : "");
+        // 不传 doc_id：以「当前打开的那篇」作种子会把主题收窄到单篇（BERT 种子实测 12 条候选
+        // 过完关键词/领域/语义三道闸只剩 1 条），三档时间窗都只剩零星结果。
+        // 全库兴趣画像才是「新论文推荐」该有的语义：覆盖 36 篇的共同方向。
+        const q = `limit=6&days=${this.disc.recDays}`;
         const r = await fetch(`/api/discover/recommend?${q}`).then((x) => x.json());
         this.disc.recItems = r.items || [];
         this.disc.recTopics = r.topics || [];
