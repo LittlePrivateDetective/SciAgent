@@ -1,36 +1,41 @@
 /**
- * SciAgent 演示实例 —— Cloudflare Worker 反向代理 + 定时保活
+ * SciAgent 演示实例 —— Cloudflare Worker 反向代理 + 静态缓存 + 定时保活
  *
- * 解决三件事：
- * 1) 给一个好看好记的地址：sciagent.zp-avatar.cn → 平台的 sciagent-research.app.workbuddy.host
- * 2) 每 5 分钟打一次 /api/warm，让托管沙箱不进入休眠（冷启动实测 21–28 秒，偶尔超过 100 秒）
- * 3) 上游睡着时不再把 Cloudflare 的 504 丢给用户，而是回一个会自愈的「唤醒中」页
- *
- * 部署方式（Cloudflare 控制台，不用装 wrangler）：
- *   Workers & Pages → Create → Worker → 粘贴本文件 → Deploy
- *   → Settings → Variables：加 SHARECODE（明文变量即可，别加 Secret 也一样）
- *   → Settings → Trigger events → Cron Triggers：加 `* /5 * * * *`（去掉空格）
+ * 部署方式（Cloudflare 控制台，和 EchoMirror 面试助手同一套流程）：
+ *   Workers & Pages → 选中 sciagent-proxy → 编辑代码 → 全选粘贴本文件 → Deploy
+ *   → Settings → Variables：加 SHARECODE = CHBCOXLVVO（明文即可）
+ *   → Settings → Trigger events → Cron Triggers：加 `*/5 * * * *`（每 5 分钟，5 位）
  *   → Settings → Domains & Routes → Add Custom Domain：sciagent.zp-avatar.cn
  *
- * 为什么用 Worker 而不是纯 DNS CNAME：
- *   纯 CNAME 只是把域名指过去，没有地方挂定时器，沙箱照样会睡。
+ * 为什么照抄 EchoMirror 的三件套：
+ *   1) 静态资源走 Cloudflare 边缘缓存：app.js / style.css / 页图第二次访问不回源；
+ *      前端静态资源都带 ?v=65，改版自动换 key，不会拿到旧缓存。
+ *   2) Cron 每 5 分钟打一次 POST /api/warm：只续图谱/未来工作缓存，不烧 token，
+ *      容器不休眠，评委点开就是热态。
+ *   3) 自定义域名必须走 Worker 而不是纯 CNAME：纯 DNS 没有地方挂定时器。
  *
- * 为什么必须自己设超时：
- *   上游休眠唤醒偶尔要 100 秒以上，而 Cloudflare 边缘等满 100 秒就返回自己的
- *   504 错误页——页面全英文、只写"网关超时"，用户第一反应是"站点挂了"。
- *   本地实测：13:57 正常 → 14:02:18 返回 504 → 14:03 又正常，中间就是一次长唤醒。
- *   这里改成「单次 20 秒超时 + 重试一次 + 唤醒页」，最坏 45 秒内给用户一个
- *   会说人话、并且会自己重试的页面。
+ * 和 EchoMirror 不同的地方：
+ *   - API 与 SSE 一律 no-store，绝不能被边缘缓存，否则"逐字输出"会整段蹦出来；
+ *   - 增加 20s 超时 + 重试一次 + 自愈唤醒页：上游冷启动偶发 >100s，
+ *     不能把 Cloudflare 的全英文 504 直接丢给评委。
+ *
+ * 怎么确认新版已生效：
+ *   curl -I https://sciagent.zp-avatar.cn/ | grep -i x-sciagent-worker
+ *   应看到 x-sciagent-worker: sci-worker-20261117.1
  */
 
 const UPSTREAM = "https://sciagent-research.app.workbuddy.host";
+const WORKER_TAG = "sci-worker-20261117.1";
 
-/** 单次尝试的上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时 */
+/** 单次尝试上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时 */
 const TIMEOUT_GET_MS = 20000;
-/** 非 GET（主要是问答与上传）：首字节可能确实慢，给宽一点，但只试一次 */
+/** 非 GET（问答/SSE/上传）：首字节确实慢，给宽一点，但只试一次 */
 const TIMEOUT_WRITE_MS = 85000;
 
-/** 把 sharecode 补进去：用户不用记那串码，地址栏也干净 */
+/** 只有静态资源可缓存；HTML / API / SSE 一律不缓存 */
+const CACHEABLE = /\.(png|jpe?g|webp|gif|svg|ico|css|js|mjs|woff2?|ttf|mp3|m4a)$/i;
+
+/** 访客不用记分享码：回源时自动补上 */
 function withSharecode(url, sharecode) {
   if (!sharecode) return url;
   if (url.searchParams.has("sharecode")) return url;
@@ -38,10 +43,7 @@ function withSharecode(url, sharecode) {
   return url;
 }
 
-/**
- * 带超时的 fetch。计时器在响应头到达后立刻清掉——否则长连接的 SSE 会在
- * 第 20 秒被中途掐断，"逐字输出"变成"说到一半断掉"，比慢更糟。
- */
+/** 带超时的 fetch。响应头到达就清计时器，否则长连接 SSE 会被中途掐断 */
 async function fetchWithTimeout(url, init, ms) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), ms);
@@ -52,7 +54,7 @@ async function fetchWithTimeout(url, init, ms) {
   }
 }
 
-/** 上游睡着时的兜底页：会说人话，并且自己重试，不让人以为站点炸了 */
+/** 上游睡着时的兜底页：会说人话，并且自己重试 */
 function wakingPage() {
   const html = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -92,12 +94,19 @@ function wakingPage() {
   return new Response(html, {
     status: 503,
     headers: {
-      // 交给浏览器自动刷新；同时给 CDN 一个明确的短缓存策略
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "retry-after": "6",
+      "x-sciagent-worker": WORKER_TAG,
     },
   });
+}
+
+function mark(response, extra = {}) {
+  const out = new Headers(response.headers);
+  out.set("x-sciagent-worker", WORKER_TAG);
+  for (const [k, v] of Object.entries(extra)) out.set(k, v);
+  return new Response(response.body, { status: response.status, headers: out });
 }
 
 export default {
@@ -107,31 +116,39 @@ export default {
     withSharecode(dst, env.SHARECODE);
 
     const headers = new Headers(request.headers);
-    // Host 必须交给 fetch 自己按目标域名填，手动带过去会被平台拒
+    // Host 必须交给 fetch 按目标域名填；cf-* 是 Cloudflare 内部头
     headers.delete("host");
-    // 不要手动设 accept-encoding：一旦设了，Workers 就把压缩交给你自己处理，
-    // resp.body 是 gzip 字节流；而下面又删掉了 content-encoding 头，
-    // 浏览器会把压缩字节当明文解析，页面直接乱码。
-    // 交给 Workers 默认策略（自动解压、按需重压）最省事。
+    for (const k of [...headers.keys()]) {
+      if (k.toLowerCase().startsWith("cf-")) headers.delete(k);
+    }
+    // 不要手动设 accept-encoding：否则 Workers 把压缩交给自己处理，
+    // 下面删掉 content-encoding 后浏览器会把 gzip 字节当明文解析。
 
     const isRead = ["GET", "HEAD"].includes(request.method);
+    const isStatic = isRead && CACHEABLE.test(src.pathname);
     const init = {
       method: request.method,
       headers,
       body: isRead ? undefined : request.body,
-      redirect: "manual",
+      redirect: "follow",
     };
+
+    // 静态资源：命中边缘缓存直接返回，不打扰源站
+    if (isStatic) {
+      const cache = caches.default;
+      const cacheKey = new Request(dst.toString(), { method: "GET" });
+      const hit = await cache.match(cacheKey);
+      if (hit) return mark(hit, { "x-edge": "hit" });
+    }
 
     let resp = null;
     let lastErr = null;
-    // 读请求代价小、可以安全重发；写请求的 body 是流，重发会拿到空 body，
-    // 所以只试一次，失败就直接给唤醒页（用户重试时是全新请求，能成功）。
+    // 读请求可安全重发；写请求 body 是流，重发会拿到空 body，只试一次
     const attempts = isRead ? 2 : 1;
     for (let i = 0; i < attempts; i++) {
       try {
         resp = await fetchWithTimeout(
-          dst.toString(),
-          init,
+          dst.toString(), init,
           isRead ? TIMEOUT_GET_MS : TIMEOUT_WRITE_MS,
         );
         break;
@@ -139,34 +156,47 @@ export default {
         lastErr = err;
         console.log(`[proxy] 第 ${i + 1}/${attempts} 次失败：${err.message}`);
         if (i + 1 < attempts) {
-          // 立刻再试通常还是打不开，等一秒让沙箱把进程拉起来
           await new Promise((r) => setTimeout(r, 1000));
         }
       }
     }
 
     if (!resp) {
-      // 顺手把保活打一下，下次刷新就大概率已经热了
+      // 顺手打一次轻量心跳，下次刷新大概率已热
       if (ctx && ctx.waitUntil) {
         const warm = new URL("/api/warm", UPSTREAM);
         withSharecode(warm, env.SHARECODE);
         ctx.waitUntil(
-          fetchWithTimeout(warm.toString(), { headers: { accept: "application/json" } }, 15000)
-            .catch(() => null),
+          fetchWithTimeout(warm.toString(), {
+            method: "POST",
+            headers: { "user-agent": "sciagent-wake/1.0" },
+          }, 15000).catch(() => null),
         );
       }
       console.log(`[proxy] 上游不可达，返回唤醒页：${lastErr && lastErr.message}`);
       return wakingPage();
     }
 
-    const out = new Headers(resp.headers);
-    // 流式回答（SSE）不能被缓冲，否则前端"逐字出现"的效果会整段一起蹦出来
-    out.set("cache-control", "no-store");
-    out.delete("content-encoding");
-    return new Response(resp.body, { status: resp.status, headers: out });
+    // 静态资源回源成功后写边缘缓存；前端 URL 带 ?v=，改版自动换 key
+    if (isStatic && resp.ok) {
+      const wrapped = mark(resp, {
+        "cache-control": "public, max-age=86400",
+        "x-edge": "miss",
+      });
+      await caches.default.put(
+        new Request(dst.toString(), { method: "GET" }),
+        wrapped.clone(),
+      );
+      return wrapped;
+    }
+
+    // API / HTML / SSE 一律 no-store，且不能删 body -stream 的流式语义
+    const out = mark(resp, { "cache-control": "no-store" });
+    out.headers.delete("content-encoding");
+    return out;
   },
 
-  /** Cron Trigger：只打 /api/warm，不打 /api/chat——后者是真问答，会烧 token */
+  /** Cron Trigger：POST 轻量心跳，不烧 token（GET /warm 才会真预热） */
   async scheduled(event, env, ctx) {
     const url = new URL("/api/warm", UPSTREAM);
     withSharecode(url, env.SHARECODE);
@@ -174,7 +204,13 @@ export default {
     try {
       const r = await fetchWithTimeout(
         url.toString(),
-        { headers: { accept: "application/json" } },
+        {
+          method: "POST",
+          headers: {
+            "user-agent": "sciagent-keepalive/1.0",
+            accept: "application/json",
+          },
+        },
         25000,
       );
       const body = await r.text();

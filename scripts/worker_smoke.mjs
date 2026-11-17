@@ -71,20 +71,39 @@ const u3 = calls[0]?.url || '';
 check('原有参数保留', u3.includes('dpi=150'), u3);
 check('仍补 sharecode', u3.includes('sharecode=CHBCOXLVVO'), '');
 
-// 4. 这版实现是"全站 no-store"：不做边缘缓存，靠前端 ?v= 版本号换资源。
-//    要验证的是这条约定真的生效——一旦某天被改成可缓存，SSE 会被边缘缓存住，
-//    前端"逐字出现"就会变成整段蹦出来。
+// 4. 静态资源走边缘缓存：第一次 miss，第二次 hit 不回源
 calls.length = 0;
 const staticResp = await worker.fetch(
-  new Request('https://sciagent.zp-avatar.cn/static/app.js?v=46'), ENV);
-check('所有响应都标 no-store',
-  staticResp.headers.get('cache-control') === 'no-store',
+  new Request('https://sciagent.zp-avatar.cn/static/app.js?v=65'), ENV);
+check('静态资源首次回源并缓存',
+  staticResp.headers.get('cache-control') === 'public, max-age=86400',
   staticResp.headers.get('cache-control') || '(空)');
-check('不透传 content-encoding',
-  !staticResp.headers.get('content-encoding'),
-  staticResp.headers.get('content-encoding') || '(无)');
+check('静态资源标 x-edge miss',
+  staticResp.headers.get('x-edge') === 'miss',
+  staticResp.headers.get('x-edge') || '(空)');
+check('Worker 自定义头生效',
+  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261117.1',
+  staticResp.headers.get('x-sciagent-worker') || '(空)');
 
-// 5. POST 带 body 不被吞
+calls.length = 0;
+const staticHit = await worker.fetch(
+  new Request('https://sciagent.zp-avatar.cn/static/app.js?v=65'), ENV);
+check('静态资源第二次命中缓存，不回源',
+  calls.length === 0 && staticHit.headers.get('x-edge') === 'hit',
+  `calls=${calls.length} x-edge=${staticHit.headers.get('x-edge')}`);
+
+// 5. API 必须 no-store，不能被边缘缓存（否则 SSE 逐字输出会整段蹦出来）
+calls.length = 0;
+const apiResp = await worker.fetch(
+  new Request('https://sciagent.zp-avatar.cn/api/documents'), ENV);
+check('API 响应标 no-store',
+  apiResp.headers.get('cache-control') === 'no-store',
+  apiResp.headers.get('cache-control') || '(空)');
+check('不透传 content-encoding',
+  !apiResp.headers.get('content-encoding'),
+  apiResp.headers.get('content-encoding') || '(无)');
+
+// 6. POST 带 body 不被吞
 calls.length = 0;
 await worker.fetch(
   new Request('https://sciagent.zp-avatar.cn/api/chat', {
@@ -97,12 +116,13 @@ await worker.fetch(
 check('POST 保留方法', calls[0]?.method === 'POST', calls[0]?.method || '');
 check('POST 也补 sharecode', (calls[0]?.url || '').includes('sharecode='), '');
 
-// 6. 保活打的是 /api/warm
+// 7. 保活打的是 POST /api/warm（不是会烧 token 的 GET）
 calls.length = 0;
 const waits = [];
 await worker.scheduled({}, ENV, { waitUntil: (p) => waits.push(p) });
 await Promise.all(waits);
 check('保活命中 /api/warm', (calls[0]?.url || '').includes('/api/warm'), calls[0]?.url || '');
+check('保活用 POST 轻量心跳', calls[0]?.method === 'POST', calls[0]?.method || '');
 
 console.log(failed ? `\n${failed} 项失败` : '\n全部通过');
 process.exit(failed ? 1 : 0);

@@ -249,6 +249,22 @@ def warm():
     return warm_once(tag="http")
 
 
+@router.post("/warm")
+def warm_heartbeat():
+    """Cloudflare Cron 心跳：立即返回，后台续缓存。
+
+    和 GET /warm 的分工：
+    - GET 是"我要用了，把检索和生成链路都焐热"，会真的调用一次 LLM；
+    - POST 是"我还活着，别休眠"，每 5 分钟打一次，不能再烧 token。
+      只续图谱与未来工作这两份最贵且在后台线程里算的缓存。
+    """
+    from app.core.warmup import warm_future_work_async, warm_graph_async
+
+    warm_graph_async("heartbeat")
+    warm_future_work_async("heartbeat")
+    return {"ok": True, "ts": int(time.time()), "kind": "heartbeat"}
+
+
 # ---------------- 文档 ----------------
 @router.post("/system/reembed")
 def system_reembed():
