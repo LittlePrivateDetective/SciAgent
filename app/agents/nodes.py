@@ -390,7 +390,15 @@ def _author_meta(state: dict) -> dict | None:
                 authors = [a.strip() for a in (doc.authors or "").split(",") if a.strip()]
             if not isinstance(authors, list):
                 authors = []
-            return {"authors": [str(a) for a in authors if a], "pdf": doc.file_path or ""}
+            try:
+                affs = json.loads(doc.affiliations or "[]")
+            except Exception:  # noqa: BLE001
+                affs = []
+            if not isinstance(affs, list):
+                affs = []
+            return {"authors": [str(a) for a in authors if a],
+                    "affiliations": [str(a) for a in affs if a],
+                    "pdf": doc.file_path or ""}
     except Exception:  # noqa: BLE001 查不到名单不该影响正常作答
         log.debug("读取作者名单失败", exc_info=True)
         return None
@@ -414,7 +422,8 @@ def node_answer(state: dict) -> dict:
     # 让模型对着残缺证据数序号，数错是必然的。
     meta = _author_meta(state)
     if meta:
-        fact = author_answer(state.get("goal", ""), meta["authors"], meta["pdf"])
+        fact = author_answer(state.get("goal", ""), meta["authors"], meta["pdf"],
+                             meta.get("affiliations"))
         if fact:
             state["answer"] = fact
             state["confidence"] = "high"

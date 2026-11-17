@@ -24,7 +24,7 @@ log = get_logger(__name__)
 # 解析器版本：章节树的判定规则一变，库里已有的 sections 就过期了。
 # 云端 data 目录是持久化的（换代码不换数据），所以启动时要靠这个版本号
 # 判断"要不要把老文档的章节树按新规则重算一遍"。改动分类/合并逻辑必须同步 +1。
-PARSE_VERSION = "2026.11.16.1"
+PARSE_VERSION = "2026.11.17.1"
 
 # ---------------- 正则 ----------------
 RE_NUM_HEADING = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+\S")
@@ -110,6 +110,11 @@ class Line:
     size: float
     bold: bool
     font: str
+    # span 级切分（仅当一行由多个"含非空白字符"的 span 组成时填充）。
+    # 技术报告的作者是多列网格，PyMuPDF 把同一视觉行的 5 个人名合并成一个
+    # line（空格分隔、无逗号），整行 10 个词过不了 NAME_RE 直接被丢掉；
+    # span 边界还在，留着它才能在抽作者时还原成 5 个人。
+    parts: tuple[str, ...] = ()
 
 
 @dataclass
@@ -171,7 +176,10 @@ def _extract_lines(page, pno: int) -> list[Line]:
             font = spans[0].get("font", "")
             flags = spans[0].get("flags", 0)
             bold = bool(flags & 2 ** 4) or "bold" in font.lower() or "heavy" in font.lower()
-            out.append(Line(pno, tuple(line["bbox"]), text, float(size), bold, font))
+            # 只保留有内容的 span（纯空格的分隔 span 不算），用于作者区按列还原
+            parts = tuple(p for p in (s.get("text", "").strip() for s in spans) if p)
+            out.append(Line(pno, tuple(line["bbox"]), text, float(size), bold, font,
+                            parts if len(parts) > 1 else ()))
     return out
 
 
@@ -1635,6 +1643,33 @@ def _names_from_block(text: str) -> tuple[list[str], list[str]]:
     return names, orgs
 
 
+def _names_from_line(b) -> tuple[list[str], list[str]]:
+    """抽一行里的姓名：优先按 span 边界切（多列作者网格）。
+
+    Llama 2 这类技术报告把 5 个人名排在同一个视觉行，PyMuPDF 合成一条 line：
+    "Peter Albert Amjad Almahairi Yasmine Babaei Nikolay Bashlykov Soumya Batra"
+    ——空格分隔、没有逗号，整行 10 个词过不了 2–4 词的 NAME_RE，会被整行丢弃。
+    实测 64 位作者只认出 5 位，于是「第 8 作者」索引越界，回落到模型自由作答
+    （慢 2.4s，且答成 Anian Ruoss / Cornell University，全错）。
+
+    span 边界仍在（每个名字一个 span，中间夹纯空格 span），按它切即可还原。
+    只在**每个 span 都像合格姓名**时才走这条路：混排机构的行（"Google Research"）
+    仍回退到整行逻辑，避免把机构拆成两个人名。
+    """
+    parts = [p for p in (getattr(b, "parts", ()) or ()) if p]
+    if len(parts) >= 2 and all(
+        NAME_RE.match(p) and len(p) <= 40 and not ORG_RE.search(p) for p in parts
+    ):
+        names: list[str] = []
+        orgs: list[str] = []
+        for p in parts:
+            nm, og = _names_from_block(p)
+            names.extend(nm)
+            orgs.extend(og)
+        return names, orgs
+    return _names_from_block(b.text)
+
+
 def _abstract_prefix(text: str) -> re.Match | None:
     # 中文期刊常把单位右括号与“摘 要”合并在同一块，不能只认块首。
     return re.search(r"(?:^|\s)(?:abstract|摘\s*要)\s*[:：]?\s*", text or "", re.I)
@@ -1677,7 +1712,7 @@ def _extract_meta(
         for b in source:
             if not (top <= b.bbox[1] <= bottom):
                 continue
-            nm, og = _names_from_block(b.text)
+            nm, og = _names_from_line(b)
             parsed.authors.extend(nm)
             parsed.affiliations.extend(og)
         if not parsed.authors:
@@ -1687,7 +1722,10 @@ def _extract_meta(
                 if top <= b.bbox[1] <= bottom and len(t) <= 60 and ORG_RE.fullmatch(t):
                     parsed.authors.append(t)
                     break
-    parsed.authors = list(dict.fromkeys(parsed.authors))[:24]
+    # 上限从 24 放宽到 64：技术报告（Llama 2）首页署名 64 人，截到 24 会让
+    # 「第 30 作者是谁」「共有几位作者」这两类题直接答不出或答少。
+    # 作者区本来就限定在标题与摘要之间，放宽不会把参考文献里的人名卷进来。
+    parsed.authors = list(dict.fromkeys(parsed.authors))[:64]
     parsed.affiliations = list(dict.fromkeys(parsed.affiliations))[:12]
 
     for i, b in enumerate(page1_blocks):

@@ -1513,7 +1513,7 @@ def _author_fact(question: str, doc_ids) -> str | None:
         meta = agent_nodes._author_meta({"doc_ids": ids})
         if not meta:
             return None
-        return author_answer(question, meta["authors"], meta["pdf"])
+        return author_answer(question, meta["authors"], meta["pdf"], meta.get("affiliations"))
     except Exception:  # noqa: BLE001 元数据缺失不该让整条链路 500
         return None
 

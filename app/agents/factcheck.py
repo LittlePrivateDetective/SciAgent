@@ -164,7 +164,8 @@ def affiliation_of(name: str, pdf_path: str = "", roster: list[str] | None = Non
     return ""
 
 
-def author_answer(question: str, authors: list[str], pdf_path: str = "") -> str | None:
+def author_answer(question: str, authors: list[str], pdf_path: str = "",
+                  affiliations: list[str] | None = None) -> str | None:
     """作者枚举类问题的确定性答案。不适用时返回 None。
 
     返回的文案要和项目的答题风格一致：第一句就给结论，后面才补依据。
@@ -179,9 +180,22 @@ def author_answer(question: str, authors: list[str], pdf_path: str = "") -> str 
 
     n = total if q["kind"] == "last" else int(q.get("n") or 0)
     if not 1 <= n <= total:
-        return None
+        # 名单只有 total 位却问第 n 位：直接说没有，不能交给模型。
+        # 实测模型会顺着"第 8 作者"这个前提编出 Anian Ruoss / Cornell University
+        # （Llama 2 全部作者都是 Meta），有名字、有机构，看起来比不答更像答案。
+        return (
+            f"这篇论文的署名名单里没有第 {n} 位：首页只解析到 {total} 位作者。"
+            f"如果原文作者更多，说明首页署名版式没被完整识别，建议在阅读器里核对原文。"
+        )
     name = authors[n - 1]
     affil = affiliation_of(name, pdf_path, authors)
+    if not affil:
+        # 技术报告（Llama 2 / GPT-3）全篇同一机构，只在署名区末尾标一行
+        # "GenAI, Meta"，不在每个人名旁边。整篇只有一个机构时归给它，
+        # 但必须说明依据，不能说得像逐人标注那样确定。
+        uniq = list(dict.fromkeys(a for a in (affiliations or []) if a))
+        if len(uniq) == 1:
+            affil = f"{uniq[0]}（全篇署名统一标注）"
     who = f"第 {n} 作者是 {name}" + (f"，单位是 {affil}" if affil else "")
     return (
         f"{who}。这一条按原文首页的署名顺序数出（共 {total} 位作者），"

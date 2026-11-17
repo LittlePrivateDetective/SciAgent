@@ -112,6 +112,17 @@ def reparse_document(db: Session, doc: Document, *, remap_chunks: bool = True) -
         db.add(Section(doc_id=doc.id, level=s["level"], title=s["title"],
                        page=s["page"], order_idx=s["order"]))
     changed = _remap_chunk_paths(db, doc, parsed) if remap_chunks else 0
+    # 作者名单也是解析器产物，必须跟着一起刷。多列署名版式修好之后（Llama 2
+    # 那种一行 5 个名字），老库里的 authors 仍是残缺的 5 位，作者题照样索引
+    # 越界回落到模型去编——代码修了、界面没变，最白干的一类问题。
+    if parsed.authors:
+        new_authors = json.dumps(parsed.authors, ensure_ascii=False)
+        if new_authors != (doc.authors or ""):
+            doc.authors = new_authors
+    if parsed.affiliations:
+        new_affs = json.dumps(parsed.affiliations, ensure_ascii=False)
+        if new_affs != (doc.affiliations or ""):
+            doc.affiliations = new_affs
     db.commit()
     log.info("章节树重建 %s：%d 条（原 %s）/ 分块路径更新 %d 条",
              doc.filename, len(parsed.sections), "有" if old else "无", changed)

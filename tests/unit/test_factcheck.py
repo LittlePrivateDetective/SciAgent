@@ -77,8 +77,10 @@ def test_last_and_count():
 
 
 def test_out_of_range_and_empty_roster_fall_through():
-    # 越界不去编，交给模型走正常路径；名单为空也不能"确定"任何东西
-    assert author_answer("第 99 作者是谁", ATTENTION) is None
+    # 名单为空不能"确定"任何东西；但名单存在而位次越界时必须明说"没有这一位"，
+    # 不能放给模型——实测模型会顺着前提编出 Anian Ruoss / Cornell University。
+    out = author_answer("第 99 作者是谁", ATTENTION)
+    assert out and "没有第 99 位" in out
     assert author_answer("第6作者是谁", []) is None
     assert author_answer("这篇论文讲了什么", ATTENTION) is None
 
