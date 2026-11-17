@@ -121,22 +121,72 @@ def main() -> int:
                 vm.page=4; await vm.loadTextLayer();""", 60)
             b.wait("window.__sciagent.tl.loaded && window.__sciagent.page===4", 60, 0.4)
             time.sleep(0.8)
-            # 第三步：触发悬停 handler，再等译文真的回来
-            run("""const vm=window.__sciagent;
+            # 第三步：用真实鼠标移到句子上。直接调 onWordEnter 不带 clientX/clientY，
+            # 浮层会算到视口外；必须让浏览器自己触发 mouseenter。
+            pos = b.js("""(async()=>{const vm=window.__sciagent;
                 vm.hover.on=true;
                 const ws=vm.tl.words||[], sents=vm.tl.sents||[];
                 const i=ws.findIndex(w=>!w.cite && w.si!=null && sents[w.si] && (sents[w.si].text||'').length>60);
                 if(i<0) return 'no-word';
-                vm.onWordEnter(ws[i], i, {});
-                const t0=Date.now();
-                await new Promise(res=>{const iv=setInterval(()=>{
-                  if((vm.hover.zh||'').length>4 || Date.now()-t0>12000){clearInterval(iv);res();}
-                },200);});
-                await new Promise(r=>setTimeout(r,1200));
-                return JSON.stringify({si:vm.hover.si, visible:vm.hover.visible,
-                                       zh:(vm.hover.zh||'').length});""",
-                90, "hover")
-            take("21_hover_trans")
+                const el=document.querySelectorAll('.tw')[i];
+                if(!el) return 'no-el';
+                // 文本层坐标是整页坐标，不滚到视口内会算出 4000+px 的浮层位置
+                el.scrollIntoView({block:'center'});
+                await new Promise(r=>setTimeout(r,600));
+                const r=el.getBoundingClientRect();
+                return JSON.stringify({i, x:r.left+r.width/2, y:r.top+r.height/2});})()""")
+            if isinstance(pos, str) and pos.startswith("ERR:"):
+                print(f"     ! {pos}")
+            else:
+                p = json.loads(pos)
+                # 用程序触发但必须带 clientX/clientY：浮层按光标定位，
+                # 不带坐标会算到视口外；带坐标则和真实悬停效果一致。
+                b.js("""(()=>{const vm=window.__sciagent;
+                    const ws=vm.tl.words||[], i=%d, x=%f, y=%f;
+                    vm.onWordEnter(ws[i], i, {clientX:x, clientY:y}); return 1;})()"""
+                    % (p["i"], p["x"], p["y"]))
+                b.wait("window.__sciagent.hover.zh && window.__sciagent.hover.zh.length>4", 25, 0.3)
+                # 再触发一次（此时命中翻译缓存，立即显示），避免上一次的 mouseleave 延迟把浮层收起
+                b.js("""(()=>{const vm=window.__sciagent;
+                    const ws=vm.tl.words||[], i=%d, x=%f, y=%f;
+                    vm.onWordEnter(ws[i], i, {clientX:x, clientY:y}); return 1;})()"""
+                    % (p["i"], p["x"], p["y"]))
+                time.sleep(0.35)
+            # 不能走 take()：它会把鼠标移到 (4,4) 来清 hover，浮层正好被 mouseleave 关掉。
+            diag = b.js("""(()=>{const vm=window.__sciagent;
+                const el=document.querySelector('.hover-tip');
+                const r=el&&el.getBoundingClientRect();
+                return JSON.stringify({visible:vm.hover.visible,
+                  zh:(vm.hover.zh||'').slice(0,24), style:vm.hover.style,
+                  tip:!!el, rect:r&&[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)]});})()""")
+            print("     hover-diag:", diag)
+            info = b.shot("21_hover_trans")
+            rows.append(info)
+            print(f"  [OK] {'21_hover_trans':24s} {info['kb']:4d} KB")
+
+        # ---------------- 25 本地模式 ----------------
+        if want("localmode"):
+            b.goto(BASE + "/")
+            b.wait("window.__sciagent && window.__sciagent.docs.length > 0", 60)
+            b.wait("!window.__sciagent.warmHint", 40)
+            run(RESET, 10)
+            run("""const vm=window.__sciagent;
+                window.__SCIAGENT_NO_CACHE=true;   // 不让"命中缓存 0.0s"进截图
+                const d=vm.docs.find(x=>x.filename.startsWith('1706.03762'))||vm.docs[0];
+                vm.centerView='reader'; vm.selection=[d.id]; await vm.openDoc(d);
+                await vm.setAskRoute('local');
+                vm.page=1; await vm.loadTextLayer();
+                await new Promise(r=>setTimeout(r,800));""", 120, "switch")
+            # 第一问只用来把 3B 模型加载进显存，不截图
+            run("window.__sciagent.ask('这篇论文的标题是什么？');", 20)
+            run(WAIT_DONE, 260, "warm-done")
+            run("window.__sciagent.messages=[]; window.__sciagent.loading=false;", 10)
+            run("window.__sciagent.ask('Attention Is All You Need 里多头注意力的头数 h 是多少？');", 20)
+            run(WAIT_DONE, 260, "local-done")
+            run("""const el=document.querySelector('.chat-list')||document.querySelector('.qa-wrap');
+                if(el) el.scrollTop=0;""", 10)
+            time.sleep(1.2)
+            take("25_local_mode")
 
         # ---------------- 22 子图重建（按标题选 5 篇） ----------------
         if want("subgraph"):
@@ -163,6 +213,24 @@ def main() -> int:
                 120, "subgraph")
             time.sleep(3.2)   # 力导向布局收敛
             take("22_subgraph")
+
+        # ---------------- 23 未来工作方向 ----------------
+        if want("future"):
+            b.goto(BASE + "/")
+            b.wait("window.__sciagent && window.__sciagent.docs.length > 0", 60)
+            b.wait("!window.__sciagent.warmHint", 40)
+            run(RESET, 10)
+            run("""const vm=window.__sciagent;
+                await vm.openFutureWork();
+                const t0=Date.now();
+                while(!vm.fw.visible && Date.now()-t0<180000){
+                  await new Promise(r=>setTimeout(r,600));
+                }
+                return JSON.stringify({visible:vm.fw.visible,
+                                       items:(vm.fw.items||[]).length,
+                                       stats:vm.fw.stats||null});""", 200, "future")
+            time.sleep(1.4)
+            take("23_future_work")
 
         # ---------------- 24 新论文推荐 ----------------
         if want("rec"):

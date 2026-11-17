@@ -30,7 +30,7 @@ import websocket
 ROOT = Path(__file__).resolve().parents[1]
 EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 OUT = ROOT / "docs" / "交付材料" / "截图"
-BASE = "http://127.0.0.1:8013"
+BASE = os.environ.get("SHOT_BASE", "http://127.0.0.1:8013")
 
 ADMIN_PWD = (os.environ.get("ADMIN_PASSWORD") or "").strip()
 if not ADMIN_PWD:
@@ -159,6 +159,10 @@ def main() -> int:
             print("首页未就绪")
             return 2
         b.wait("!window.__sciagent.warmHint", 40)
+        # 顶栏的模型徽标与文献/片段数来自 /api/system/info，比 docs 列表晚一拍；
+        # 不等它就会截到「加载中 / 文献 0 / 片段 0」的假首页。
+        b.wait("window.__sciagent.info && window.__sciagent.info.llm"
+               " && window.__sciagent.info.counts", 30, 0.3)
         take("01_home", settle=1.2)
 
         # 问答：用演示里最稳的那道复杂度题（D-68/D-69 修完才答得出）
@@ -185,6 +189,8 @@ def main() -> int:
         if not only or "reader" in only:
             b.js("""(async()=>{
               const vm=window.__sciagent;
+              // 清掉上一张问答留下的对话，否则阅读器右栏还挂着答案，和"纯阅读器"不符
+              vm.messages=[]; vm.loading=false; vm.showTree=true;
               const d=vm.docs.find(x=>x.filename.startsWith('1706.03762'))||vm.docs[0];
               vm.centerView='reader'; await vm.openDoc(d);
               await new Promise(r=>setTimeout(r,800));
