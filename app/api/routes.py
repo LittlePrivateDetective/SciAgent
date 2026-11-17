@@ -1497,13 +1497,11 @@ def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
     )
 
 
-def _author_fact(question: str, doc_ids) -> str | None:
-    """作者枚举题的确定性答案；不适用时返回 None。
+def _author_ctx(question: str, doc_ids) -> dict | None:
+    """作者枚举题的元数据答案 + 名单；不适用时返回 None。
 
-    流式接口原本是独立实现，漏掉了 /chat 里那条"作者名单走元数据"的路径。
-    后果很具体：界面默认走流式，于是「Attention 的第 6 作者是谁」在网页上
-    答成 Jakob Uszkoreit（那是第 4 位），用 /api/chat 同一个问题却答对。
-    两条路径给出不同答案，比答错更难解释。
+    比 `_author_fact` 多返回一个名单，因为流式路径要拿它核对模型自由作答的人名：
+    「模型先答 → 与首页署名核对 → 不符就纠正」这条链路需要知道正确答案是谁。
     """
     ids = [str(i) for i in (doc_ids or []) if i]
     if len(set(ids)) != 1:
@@ -1513,9 +1511,23 @@ def _author_fact(question: str, doc_ids) -> str | None:
         meta = agent_nodes._author_meta({"doc_ids": ids})
         if not meta:
             return None
-        return author_answer(question, meta["authors"], meta["pdf"], meta.get("affiliations"))
+        ans = author_answer(question, meta["authors"], meta["pdf"],
+                            meta.get("affiliations"))
+        if not ans:
+            return None
+        return {"answer": ans, "authors": meta["authors"]}
     except Exception:  # noqa: BLE001 元数据缺失不该让整条链路 500
         return None
+
+
+def _author_fact(question: str, doc_ids) -> str | None:
+    """作者枚举题的确定性答案；不适用时返回 None。
+
+    `/api/chat` 用这条快路径（一次请求、不跑模型）；网页走流式，那边用的是
+    `_author_ctx`，先让模型答再核对——两条路径最终答案一致，过程不同是有意的。
+    """
+    ctx = _author_ctx(question, doc_ids)
+    return ctx["answer"] if ctx else None
 
 
 @router.post("/chat/stream")
@@ -1581,25 +1593,12 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                              "intent": "scope_conflict"})
             return
 
-        # 作者枚举题走元数据，**排在缓存之前**：缓存里可能躺着修复前由模型自己
-        # 数出来的错误答案（实测把第 6 位答成第 4 位 Jakob Uszkoreit）。先查缓存
-        # 的话，修复永远不会生效——界面显示 0.0s「命中缓存」，用户看到的还是错的。
-        fact = _author_fact(q, body.doc_ids)
-        if fact:
-            yield emit("thinking", stage="plan", state="done",
-                       text=f"识别意图：作者枚举 · 检索范围 {scope_n} 篇文献", scope=scope_n)
-            yield emit("thinking", stage="retrieve", state="done",
-                       text="命中作者元数据：按原文首页署名顺序直接给出，不检索正文",
-                       hits=0, docs=1, pages=0, latency_ms=0)
-            for i in range(0, len(fact), 16):
-                yield emit("token", text=fact[i:i + 16])
-                time.sleep(0.008)
-            yield emit("done", answer=fact, raw_answer=fact, evidence=[],
-                       verify={"total": 0, "valid": 0, "invalid": 0,
-                               "rate": 0.0, "cleaned": fact},
-                       meta={"thinking": deep, "model": _route_model(gateway.route()),
-                             "cache": "miss", "intent": "author"})
-            return
+        # 作者枚举题：先让模型正常作答，生成后拿首页署名核对，不符就纠正。
+        # 不走「0.1 秒直读元数据」——答案虽然对，但演示时快得让人以为没在干活，
+        # 也没有任何过程可看；也不能完全交给模型——实测它把第 6 位答成第 4 位
+        # Jakob Uszkoreit，机构还编了一个。取中间：模型先答一遍（有思考、有耗时），
+        # 再由元数据核对纠正，最终答案永远是元数据版。
+        author_ctx = _author_ctx(q, body.doc_ids)
 
         # 缓存键带上模型 / 库规模 / 是否深思 / 检索预算：
         # 少带任何一项都会制造"改了参数或传了新文献，答案却还是旧的"。
@@ -1612,6 +1611,10 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
         # 缓存会把这类断言全部变成假绿。
         cached = (answer_cache.get(ck)
                   if ttl > 0 and not body.no_cache and gateway.route() != "mock" else None)
+
+        # 作者题不吃缓存：命中缓存又变成 0.1 秒出答案，回到"快得没过程"的老样子。
+        if author_ctx:
+            cached = None
 
         if cached and doc_ids and any(
                 e.get("doc_id") not in set(doc_ids) for e in cached.get("evidence") or []):
@@ -1752,7 +1755,27 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                        text=(f"引用校验 {v.get('valid')}/{v.get('total')} 命中"
                              + (f" · {v.get('invalid')} 处未核实" if v.get("invalid") else "")),
                        rate=v.get("rate"))
-            if answer and ttl > 0 and not body.no_cache:
+
+            # 作者题：拿首页署名核对模型刚才自由作答的人名。
+            # 无论答对答错，最终答案都换成元数据版——check_author_claim 只认姓，
+            # 模型可能人名对了、机构却编了，这一层挡不住机构错误。
+            if author_ctx:
+                from app.agents.factcheck import check_author_claim
+
+                claim = check_author_claim(q, answer, author_ctx["authors"])
+                total_a = len(author_ctx["authors"])
+                if claim.get("applicable") and not claim.get("ok"):
+                    why = claim.get("detail") or "人名与首页署名不符"
+                    yield emit("thinking", stage="author_check", state="done",
+                               text=f"作者核对：{why} → 已按首页署名纠正")
+                else:
+                    yield emit("thinking", stage="author_check", state="done",
+                               text=f"作者核对：与首页署名一致（共 {total_a} 位作者）")
+                answer = author_ctx["answer"]
+                rendered = answer
+                v = {"total": 0, "valid": 0, "invalid": 0, "rate": 0.0, "cleaned": answer}
+
+            if answer and ttl > 0 and not body.no_cache and not author_ctx:
                 answer_cache.put(ck, {"rendered": rendered, "answer": answer,
                                       "evidence": copy.deepcopy(evidence),
                                       "verify": v, "ts": time.time()})

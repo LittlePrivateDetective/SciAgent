@@ -2389,7 +2389,8 @@ const app = createApp({
     /// 否则检索那一行会变成两行重复的话。
     upsertThinking(msg, ev) {
       const LABEL = { plan: "规划", retrieve: "检索", read: "通读", depth: "深思",
-                      depth_done: "推理", verify: "校验", generate: "生成", error: "错误" };
+                      depth_done: "推理", verify: "校验", author_check: "核对",
+                      generate: "生成", error: "错误" };
       const next = { stage: ev.stage, label: LABEL[ev.stage] || ev.stage,
                      text: ev.text || "", state: ev.state || "done" };
       const item = (msg.thinking || []).find((x) => x && x.stage === ev.stage);

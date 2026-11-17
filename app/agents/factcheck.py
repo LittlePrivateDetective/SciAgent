@@ -231,8 +231,8 @@ def check_author_claim(question: str, answer: str, authors: list[str]) -> dict:
         "mentioned": mentioned[:8],
         "ok": ok,
         "detail": "" if ok else (
-            f"第 {n} 位应为 {expected}，答案里出现的是"
-            f"{'、'.join(mentioned[:3]) if mentioned else '未识别到名单内人名'}"
+            f"第 {n} 位应为 {expected}，答案里出现的是 "
+            f"{'、'.join(mentioned[:3]) if mentioned else '名单之外的人名'}"
         ),
     }
 
