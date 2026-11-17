@@ -1,8 +1,23 @@
 {
- "at": "2026-11-17 21:04:02",
- "base": "http://127.0.0.1:8013",
- "viewport": "1680x1050 @1x",
+ "at": "2026-11-17 23:20:36",
+ "base": "http://127.0.0.1:8014",
  "shots": [
+  {
+   "file": "09_chart_bar.png",
+   "kb": 158
+  },
+  {
+   "file": "09_chart_line.png",
+   "kb": 162
+  },
+  {
+   "file": "09_chart_radar.png",
+   "kb": 174
+  },
+  {
+   "file": "09_chart_table.png",
+   "kb": 159
+  },
   {
    "file": "20_author_check.png",
    "kb": 97

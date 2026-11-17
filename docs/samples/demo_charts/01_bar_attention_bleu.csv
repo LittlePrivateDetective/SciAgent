@@ -1,0 +1,6 @@
+﻿Model,EN-DE,EN-FR
+GNMT + RL,24.6,39.92
+ConvS2S,25.16,40.46
+MoE,26.03,40.56
+Transformer (base),27.3,38.1
+Transformer (big),28.4,41.0
