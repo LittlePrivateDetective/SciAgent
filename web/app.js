@@ -862,6 +862,21 @@ const app = createApp({
     async loadDocs() {
       const r = await fetch("/api/documents").then((x) => x.json());
       this.docs = (r.documents || []).map((d) => ({ ...d, _sel: this.selection.includes(d.id) }));
+      // 顶栏的「文献 N / 片段 N」原先只等 /api/system/info。那个接口要探一次本地
+      // Ollama（装了但没启动的机器上实测 2.1 s），于是左边列表已经列出 36 篇、
+      // 顶栏还写着「文献 0 / 片段 0」——截图里就是这个样子。
+      // 列表本身就带每篇的片段数，先加总填上；system/info 回来后仍以它的权威值为准。
+      if (this.docs.length) {
+        const prev = this.info || {};
+        this.info = {
+          ...prev,
+          counts: {
+            ...(prev.counts || {}),
+            documents: this.docs.length,
+            chunks: this.docs.reduce((s, d) => s + (d.chunks || 0), 0),
+          },
+        };
+      }
       if (!this.activeDoc && this.docs.length) {
         await this.openDoc(this.docs[0]);
         // 手机版首屏停在「问答」：手机上打开就该能直接提问，而不是先看到一页 PDF。
@@ -3511,3 +3526,12 @@ const app = createApp({
 app.use(ElementPlus, { locale: ElementPlusLocaleZhCn });
 // 暴露实例供 QA 回归台驱动真实方法（生产无副作用，也便于评审现场调试）
 window.__sciagent = app.mount("#app");
+
+// 首屏骨架收尾：mount 之后真实界面已在 DOM 里，但浏览器可能还没绘制这一帧。
+// 连等两次 rAF 再淡出骨架，避免"骨架没了、界面还没画出来"的空白闪烁。
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  const boot = document.getElementById("boot");
+  if (!boot) return;
+  boot.style.opacity = "0";
+  setTimeout(() => boot.remove(), 200);
+}));

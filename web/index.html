@@ -4,20 +4,40 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
-  <link rel="stylesheet" href="/static/vendor/element-plus.css" />
-  <link rel="stylesheet" href="/static/style.css?v=65" />
-  <link rel="stylesheet" href="/static/vendor/katex.min.css" />
-  <script src="/static/vendor/katex.min.js"></script>
-  <script src="/static/vendor/katex-auto-render.min.js"></script>
-  <script src="/static/vendor/vue.global.prod.js"></script>
-  <script src="/static/vendor/element-plus.full.min.js"></script>
-  <script src="/static/vendor/element-plus-zh-cn.min.js"></script>
+  <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
+  <link rel="stylesheet" href="/static/style.css?v=67" />
+  <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
+  <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
+       之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
+       改成 defer 后按文档顺序在 DOM 解析完执行，下载彼此并行，骨架屏先出来。
+       注意 app.js 也必须 defer，否则它会在这些库之前执行、拿不到 Vue。 -->
+  <script defer src="/static/vendor/katex.min.js?v=67"></script>
+  <script defer src="/static/vendor/katex-auto-render.min.js?v=67"></script>
+  <script defer src="/static/vendor/vue.global.prod.js?v=67"></script>
+  <script defer src="/static/vendor/element-plus.full.min.js?v=67"></script>
+  <script defer src="/static/vendor/element-plus-zh-cn.min.js?v=67"></script>
   <!-- echarts（图表/架构图）与 mermaid（流程图）按需加载：
        两个库合计 4.2 MB，而它们只在"写作/图表"面板用到。首屏直接引进来，
        评委点开链接要空等好几秒才看到文献列表——这才是"卡"的主因。
        加载器在 app.js 的 ensureEcharts() / ensureMermaid()，用到时才注入。 -->
 </head>
 <body>
+<!-- 首屏骨架：脚本 defer 之后，HTML 会先解析出来，但 #app 上有 v-cloak
+     （display:none），所以浏览器在这几秒里看到的是一片白——冷启动时更久。
+     这段纯 CSS 的骨架不依赖任何脚本，用来把"白屏"换成"正在加载的三栏界面"。
+     Vue 挂载完成后由 app.js 在下一帧移除（见文件末尾）。 -->
+<div id="boot" aria-hidden="true">
+  <div class="boot-top">
+    <span class="boot-logo">Sci</span><span class="boot-name">SciAgent</span>
+    <span class="boot-sub">锚点可验证的科研智能体</span>
+  </div>
+  <div class="boot-grid">
+    <div class="boot-panel"></div>
+    <div class="boot-panel"></div>
+    <div class="boot-panel"></div>
+  </div>
+  <div class="boot-hint">正在加载界面…</div>
+</div>
 <div id="app" v-cloak>
   <!-- 云端冷启动提示：服务空闲休眠后，第一个访客要等 15–37 秒（实测）。
        不提示的话，评委只会觉得"这作品卡"；提示了就是"在干活"。 -->
@@ -1104,6 +1124,6 @@
   </nav>
 </div>
 
-<script src="/static/app.js?v=65"></script>
+<script defer src="/static/app.js?v=67"></script>
 </body>
 </html>

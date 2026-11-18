@@ -82,7 +82,7 @@ check('静态资源标 x-edge miss',
   staticResp.headers.get('x-edge') === 'miss',
   staticResp.headers.get('x-edge') || '(空)');
 check('Worker 自定义头生效',
-  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261117.1',
+  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261118.1',
   staticResp.headers.get('x-sciagent-worker') || '(空)');
 
 calls.length = 0;

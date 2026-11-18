@@ -3,8 +3,11 @@
  *
  * 部署方式（Cloudflare 控制台，和 EchoMirror 面试助手同一套流程）：
  *   Workers & Pages → 选中 sciagent-proxy → 编辑代码 → 全选粘贴本文件 → Deploy
- *   → Settings → Variables：加 SHARECODE = CHBCOXLVVO（明文即可）
- *   → Settings → Trigger events → Cron Triggers：加 `*/5 * * * *`（每 5 分钟，5 位）
+ *   → Settings → Variables：加 SHARECODE = <你的分享码>（明文即可）
+ *   → Settings → Trigger events → Cron Triggers：添加每 5 分钟一条
+ *      （表达式见本文件末尾的单行注释——不能写在这里，
+ *        注释块里出现「星号斜杠」会提前闭合注释、整份代码语法错误，
+ *        之前就是这一行导致 Cloudflare 部署失败、线上一直跑旧版）
  *   → Settings → Domains & Routes → Add Custom Domain：sciagent.zp-avatar.cn
  *
  * 为什么照抄 EchoMirror 的三件套：
@@ -16,19 +19,22 @@
  *
  * 和 EchoMirror 不同的地方：
  *   - API 与 SSE 一律 no-store，绝不能被边缘缓存，否则"逐字输出"会整段蹦出来；
- *   - 增加 20s 超时 + 重试一次 + 自愈唤醒页：上游冷启动偶发 >100s，
+ *   - 增加 12s 超时 + 重试一次 + 自愈唤醒页：上游冷启动偶发 >100s，
  *     不能把 Cloudflare 的全英文 504 直接丢给评委。
  *
  * 怎么确认新版已生效：
  *   curl -I https://sciagent.zp-avatar.cn/ | grep -i x-sciagent-worker
- *   应看到 x-sciagent-worker: sci-worker-20261117.1
+ *   应看到 x-sciagent-worker: sci-worker-20261118.1
  */
 
 const UPSTREAM = "https://sciagent-research.app.workbuddy.host";
-const WORKER_TAG = "sci-worker-20261117.1";
+const WORKER_TAG = "sci-worker-20261118.1";
 
-/** 单次尝试上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时 */
-const TIMEOUT_GET_MS = 20000;
+/** 单次尝试上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时。
+ *  从 20 s 降到 12 s：实测热态 0.6–4 s，冷唤醒 15–100 s。给 20 s 的结果是
+ *  "冷启动 15.8 s 勉强挤进去、深度休眠 100 s 时用户白盯 40 s"，两头都不讨好。
+ *  12 s 超时后立刻给唤醒页并 3 s 自动刷新，全程有反馈，而热态一次就过。 */
+const TIMEOUT_GET_MS = 12000;
 /** 非 GET（问答/SSE/上传）：首字节确实慢，给宽一点，但只试一次 */
 const TIMEOUT_WRITE_MS = 85000;
 
@@ -61,29 +67,34 @@ function wakingPage() {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<meta http-equiv="refresh" content="6" />
+<meta http-equiv="refresh" content="3" />
 <title>SciAgent · 正在唤醒实例</title>
 <style>
-  :root { color-scheme: light dark; }
+  /* 与主站同一套浅色配色：深色页会让"正在唤醒"看起来像个错误页 */
+  :root { color-scheme: light; }
   body { margin:0; min-height:100dvh; display:grid; place-items:center;
          font:16px/1.7 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
-         background:#0f1115; color:#e6e8ee; }
+         background:#f5f6f8; color:#1f2937; }
   .box { max-width:520px; padding:40px 32px; text-align:center; }
+  .logo { width:44px; height:44px; margin:0 auto 18px; border-radius:11px;
+          background:linear-gradient(135deg,#3b82f6,#6366f1); color:#fff;
+          font-size:15px; font-weight:700; display:grid; place-items:center; }
   h1 { font-size:22px; margin:0 0 12px; font-weight:600; }
-  p { margin:8px 0; color:#9aa3b2; }
+  p { margin:8px 0; color:#6b7280; }
   .bar { height:3px; width:180px; margin:26px auto 0; border-radius:2px;
-         background:#20242e; overflow:hidden; }
+         background:#e5e7eb; overflow:hidden; }
   .bar i { display:block; height:100%; width:40%; border-radius:2px;
-           background:#4f7cff; animation:run 1.4s ease-in-out infinite; }
+           background:#3b82f6; animation:run 1.4s ease-in-out infinite; }
   @keyframes run { 0%{transform:translateX(-100%)} 100%{transform:translateX(250%)} }
-  a { color:#7b98ff; }
+  a { color:#2563eb; }
 </style>
 </head>
 <body>
   <div class="box">
+    <div class="logo">Sci</div>
     <h1>正在唤醒演示实例</h1>
-    <p>这个实例为省资源会休眠，唤醒需要十几秒到一分钟。</p>
-    <p>页面会在 6 秒后自动重试，不用手动刷新。</p>
+    <p>这个实例为省资源会休眠，唤醒通常十几秒，偶尔需要一分钟。</p>
+    <p>页面每 3 秒自动重试，不用手动刷新。</p>
     <div class="bar"><i></i></div>
     <p style="margin-top:26px;font-size:13px">
       等了很久还没进来？<a href="/">点这里立即重试</a>
@@ -96,7 +107,7 @@ function wakingPage() {
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
-      "retry-after": "6",
+      "retry-after": "3",
       "x-sciagent-worker": WORKER_TAG,
     },
   });
@@ -220,3 +231,7 @@ export default {
     }
   },
 };
+
+// Cron Triggers 请填这一行（复制引号里的内容，Cloudflare 控制台是 5 段格式）：
+// "*/5 * * * *"   → 每 5 分钟唤醒一次
+// 这里用行注释是刻意的：写进上面的块注释会让其中的「星号斜杠」提前闭合注释。

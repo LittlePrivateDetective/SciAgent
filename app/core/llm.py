@@ -151,7 +151,7 @@ class RouteOverrideMiddleware:
 _LOCAL_PROBE: dict = {"at": 0.0, "payload": None}
 
 
-def local_model_status(max_age: float = 10.0) -> dict:
+def local_model_status(max_age: float = 30.0) -> dict:
     """本地 Ollama 到底能不能用（带短缓存，避免每次打开页面都去探端口）。
 
     判据三条缺一不可：开关打开、``/api/tags`` 可达、配置的模型名真的在列表里。
@@ -179,7 +179,10 @@ def local_model_status(max_age: float = 10.0) -> dict:
     else:
         t0 = time.time()
         try:
-            with httpx.Client(timeout=2.5) as c:
+            # 0.8 s 而不是 2.5 s：`/api/tags` 是元数据接口，Ollama 正常时 30–80 ms 就回，
+            # 不会因为正在加载模型而变慢。之前给 2.5 s，在"装了 Ollama 但没启动"的
+            # 机器上首屏顶栏要空等 2.1 s（实测），换来的是零收益——连不上就是连不上。
+            with httpx.Client(timeout=0.8) as c:
                 r = c.get(settings.ollama_base_url.rstrip("/") + "/api/tags")
             out["latency_ms"] = int((time.time() - t0) * 1000)
             out["reachable"] = r.status_code == 200

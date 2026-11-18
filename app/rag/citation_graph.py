@@ -18,7 +18,6 @@ import threading
 import time
 from typing import Any
 
-import networkx as nx
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -195,6 +194,11 @@ def build_graph(db: Session, *, force: bool = False, doc_ids: list[str] | None =
         with _LOCK:
             _CACHE.update({"key": key, "data": empty, "ts": time.time()})
         return empty
+
+    # networkx 只在真正建图时需要（本身约 0.8 s）。放模块顶部会让每次冷启动
+    # 都白付这笔钱——首页、问答、阅读器根本用不到图算法。延迟到此处，
+    # 云端容器唤醒时少加载 20 个 networkx 子模块。
+    import networkx as nx
 
     index = _build_index(docs)
     g = nx.DiGraph()
