@@ -92,7 +92,7 @@ check('静态资源标 x-edge miss',
   staticResp.headers.get('x-edge') === 'miss',
   staticResp.headers.get('x-edge') || '(空)');
 check('Worker 自定义头生效',
-  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261119.1',
+  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261119.2',
   staticResp.headers.get('x-sciagent-worker') || '(空)');
 
 calls.length = 0;
@@ -108,7 +108,30 @@ check('写入缓存的副本已剔除 set-cookie（否则 Cache API 拒绝存储
   [...store.values()].every((r) => !r.headers.get('set-cookie')),
   `缓存条目 ${store.size} 条`);
 
-// 5. API 必须 no-store，不能被边缘缓存（否则 SSE 逐字输出会整段蹦出来）
+// 5. HEAD 不能污染 GET 缓存：HEAD 响应没有 body，若用 GET 的键写进去，
+//    后续真正的 GET 会命中空内容 → 页面白屏
+store.clear();
+calls.length = 0;
+await worker.fetch(
+  new Request('https://sciagent.zp-avatar.cn/static/head-probe.js?v=1', { method: 'HEAD' }), ENV);
+check('HEAD 请求不写缓存', store.size === 0, `缓存条目 ${store.size}`);
+
+// 6. 首页 HTML 也走边缘缓存，但返回给浏览器的那份仍是 no-cache
+store.clear();
+calls.length = 0;
+const html1 = await worker.fetch(new Request('https://sciagent.zp-avatar.cn/'), ENV);
+check('HTML 首次回源标 x-edge miss',
+  html1.headers.get('x-edge') === 'miss', html1.headers.get('x-edge') || '(空)');
+check('HTML 返回浏览器侧为 no-cache',
+  (html1.headers.get('cache-control') || '').includes('no-cache'),
+  html1.headers.get('cache-control') || '(空)');
+calls.length = 0;
+const html2 = await worker.fetch(new Request('https://sciagent.zp-avatar.cn/'), ENV);
+check('HTML 第二次命中边缘，不回源',
+  calls.length === 0 && html2.headers.get('x-edge') === 'hit',
+  `calls=${calls.length} x-edge=${html2.headers.get('x-edge')}`);
+
+// 7. API 必须 no-store，不能被边缘缓存（否则 SSE 逐字输出会整段蹦出来）
 calls.length = 0;
 const apiResp = await worker.fetch(
   new Request('https://sciagent.zp-avatar.cn/api/documents'), ENV);

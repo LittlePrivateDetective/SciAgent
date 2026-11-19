@@ -24,11 +24,11 @@
  *
  * 怎么确认新版已生效：
  *   curl -I https://sciagent.zp-avatar.cn/ | grep -i x-sciagent-worker
- *   应看到 x-sciagent-worker: sci-worker-20261119.1
+ *   应看到 x-sciagent-worker: sci-worker-20261119.2
  */
 
 const UPSTREAM = "https://sciagent-research.app.workbuddy.host";
-const WORKER_TAG = "sci-worker-20261119.1";
+const WORKER_TAG = "sci-worker-20261119.2";
 
 /** 单次尝试上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时。
  *  从 20 s 降到 12 s：实测热态 0.6–4 s，冷唤醒 15–100 s。给 20 s 的结果是
@@ -136,7 +136,16 @@ export default {
     // 下面删掉 content-encoding 后浏览器会把 gzip 字节当明文解析。
 
     const isRead = ["GET", "HEAD"].includes(request.method);
-    const isStatic = isRead && CACHEABLE.test(src.pathname);
+    const isGet = request.method === "GET";
+    // 只给 GET 做缓存读写。HEAD 的响应没有 body，若拿它去写 GET 的缓存键，
+    // 后续真正的 GET 命中后就会拿到空内容——页面白屏，且极难查。
+    const isStatic = isGet && CACHEABLE.test(src.pathname);
+    // 首页 HTML 也进边缘缓存。它本身只是一份静态文件，但每次回源要走
+    // Cloudflare → 腾讯云 CLB → 容器，实测 2–3.6 s；命中边缘后 0.2 s 内返回。
+    // 给 60 s TTL：改完前端最多 60 s 就能拿到新版本，而浏览器侧仍是 no-cache，
+    // 所以不会出现"改了 HTML 但用户一直看旧页面"的经典问题。
+    const isHtml = isGet && (src.pathname === "/" || src.pathname === "/index.html");
+    const useCache = isStatic || isHtml;
     const init = {
       method: request.method,
       headers,
@@ -144,8 +153,8 @@ export default {
       redirect: "follow",
     };
 
-    // 静态资源：命中边缘缓存直接返回，不打扰源站
-    if (isStatic) {
+    // 命中边缘缓存直接返回，不打扰源站
+    if (useCache) {
       const cache = caches.default;
       const cacheKey = new Request(dst.toString(), { method: "GET" });
       const hit = await cache.match(cacheKey);
@@ -188,22 +197,25 @@ export default {
       return wakingPage();
     }
 
-    // 静态资源回源成功后写边缘缓存；前端 URL 带 ?v=，改版自动换 key
-    if (isStatic && resp.ok) {
+    // 回源成功后写边缘缓存；前端 URL 带 ?v=，改版自动换 key
+    if (useCache && resp.ok) {
       // 必须先把 body 整体读出来：resp.body 是流，只能消费一次，
       // 而这里要产出两份——一份给浏览器、一份写进边缘缓存。
       const body = await resp.arrayBuffer();
       const base = new Headers(resp.headers);
-      base.set("cache-control", "public, max-age=86400");
+      // 返回给浏览器：HTML 保持 no-cache（每次问边缘），静态资源可长缓存
+      base.set("cache-control", isHtml ? "no-cache, must-revalidate" : "public, max-age=86400");
       base.set("x-sciagent-worker", WORKER_TAG);
       base.set("x-edge", "miss");
 
+      // 写进边缘的那份：HTML 只给 60 s，静态资源给一天
+      const cacheHeaders = new Headers(base);
+      cacheHeaders.set("cache-control", isHtml ? "public, max-age=60" : "public, max-age=86400");
       // 为什么不能直接 clone 后 put：
       //   平台给每个响应都塞了 Set-Cookie: __wb_rsc=…，而 Cache API 会
       //   拒绝存储带 Set-Cookie 的响应（静默失败）。结果是 x-edge 永远是
       //   miss、9 个静态资源每次都回源，白等 2–3 秒。
       //   写缓存的副本去掉 Set-Cookie；返回给浏览器的原样保留，cookie 照常下发。
-      const cacheHeaders = new Headers(base);
       cacheHeaders.delete("set-cookie");
       try {
         await caches.default.put(
