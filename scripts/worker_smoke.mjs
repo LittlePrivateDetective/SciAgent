@@ -26,9 +26,15 @@ const store = new Map();
 
 globalThis.fetch = async (url, init = {}) => {
   calls.push({ url: String(url), method: init.method || 'GET' });
+  // 如实模拟平台行为：每个响应都带 __wb_rsc cookie。
+  // 之前这里返回的是"干净"响应，所以测试一直通过，而线上 x-edge 永远 miss
+  // ——真正的 Cloudflare Cache API 拒绝存储带 Set-Cookie 的响应。
   return new Response('body', {
     status: 200,
-    headers: { 'content-type': 'text/plain' },
+    headers: {
+      'content-type': 'text/plain',
+      'set-cookie': '__wb_rsc=abc123; Path=/; HttpOnly; Secure',
+    },
   });
 };
 
@@ -39,6 +45,10 @@ globalThis.caches = {
       return hit ? hit.clone() : undefined;
     },
     async put(req, res) {
+      // Cloudflare Cache API 的真实约束：带 Set-Cookie 的响应不予缓存
+      if (res.headers.get('set-cookie')) {
+        throw new Error('Cannot cache a response with Set-Cookie');
+      }
       store.set(req.url, res.clone());
     },
   },
@@ -82,7 +92,7 @@ check('静态资源标 x-edge miss',
   staticResp.headers.get('x-edge') === 'miss',
   staticResp.headers.get('x-edge') || '(空)');
 check('Worker 自定义头生效',
-  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261118.1',
+  staticResp.headers.get('x-sciagent-worker') === 'sci-worker-20261119.1',
   staticResp.headers.get('x-sciagent-worker') || '(空)');
 
 calls.length = 0;
@@ -91,6 +101,12 @@ const staticHit = await worker.fetch(
 check('静态资源第二次命中缓存，不回源',
   calls.length === 0 && staticHit.headers.get('x-edge') === 'hit',
   `calls=${calls.length} x-edge=${staticHit.headers.get('x-edge')}`);
+check('返回给浏览器的响应保留 set-cookie',
+  !!staticResp.headers.get('set-cookie'),
+  staticResp.headers.get('set-cookie') || '(空)');
+check('写入缓存的副本已剔除 set-cookie（否则 Cache API 拒绝存储）',
+  [...store.values()].every((r) => !r.headers.get('set-cookie')),
+  `缓存条目 ${store.size} 条`);
 
 // 5. API 必须 no-store，不能被边缘缓存（否则 SSE 逐字输出会整段蹦出来）
 calls.length = 0;

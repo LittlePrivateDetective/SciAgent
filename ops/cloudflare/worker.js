@@ -24,11 +24,11 @@
  *
  * 怎么确认新版已生效：
  *   curl -I https://sciagent.zp-avatar.cn/ | grep -i x-sciagent-worker
- *   应看到 x-sciagent-worker: sci-worker-20261118.1
+ *   应看到 x-sciagent-worker: sci-worker-20261119.1
  */
 
 const UPSTREAM = "https://sciagent-research.app.workbuddy.host";
-const WORKER_TAG = "sci-worker-20261118.1";
+const WORKER_TAG = "sci-worker-20261119.1";
 
 /** 单次尝试上限。两次加起来仍远低于 Cloudflare 的 100 秒边缘超时。
  *  从 20 s 降到 12 s：实测热态 0.6–4 s，冷唤醒 15–100 s。给 20 s 的结果是
@@ -190,15 +190,30 @@ export default {
 
     // 静态资源回源成功后写边缘缓存；前端 URL 带 ?v=，改版自动换 key
     if (isStatic && resp.ok) {
-      const wrapped = mark(resp, {
-        "cache-control": "public, max-age=86400",
-        "x-edge": "miss",
-      });
-      await caches.default.put(
-        new Request(dst.toString(), { method: "GET" }),
-        wrapped.clone(),
-      );
-      return wrapped;
+      // 必须先把 body 整体读出来：resp.body 是流，只能消费一次，
+      // 而这里要产出两份——一份给浏览器、一份写进边缘缓存。
+      const body = await resp.arrayBuffer();
+      const base = new Headers(resp.headers);
+      base.set("cache-control", "public, max-age=86400");
+      base.set("x-sciagent-worker", WORKER_TAG);
+      base.set("x-edge", "miss");
+
+      // 为什么不能直接 clone 后 put：
+      //   平台给每个响应都塞了 Set-Cookie: __wb_rsc=…，而 Cache API 会
+      //   拒绝存储带 Set-Cookie 的响应（静默失败）。结果是 x-edge 永远是
+      //   miss、9 个静态资源每次都回源，白等 2–3 秒。
+      //   写缓存的副本去掉 Set-Cookie；返回给浏览器的原样保留，cookie 照常下发。
+      const cacheHeaders = new Headers(base);
+      cacheHeaders.delete("set-cookie");
+      try {
+        await caches.default.put(
+          new Request(dst.toString(), { method: "GET" }),
+          new Response(body, { status: resp.status, headers: cacheHeaders }),
+        );
+      } catch (err) {
+        console.log(`[cache] put 失败：${err.message}`);
+      }
+      return new Response(body, { status: resp.status, headers: base });
     }
 
     // API / HTML / SSE 一律 no-store，且不能删 body -stream 的流式语义
