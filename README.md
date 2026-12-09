@@ -2,24 +2,46 @@
 
 [![CI](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LittlePrivateDetective/SciAgent)](https://github.com/LittlePrivateDetective/SciAgent/releases)
+![Tests](https://img.shields.io/badge/unit%20tests-184%20passed-brightgreen)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
-> 第九届传智杯「AI 大模型创新应用挑战赛」参赛作品（个人赛 · B 组）
-> 作者：章璞　参赛编号：**2133148**　广东海洋大学 · 自动化 · 本科（2023 级）
+> 第九届传智杯「AI 大模型创新应用挑战赛」参赛作品（个人赛 · B 组）  
+> 作者：章璞　参赛编号：**2133148**　广东海洋大学 · 自动化（2023 级）
 >
-> 技术文档：[docs/技术文档.pdf](docs/技术文档.pdf)（30 页，v2.0）
-> 作品介绍：[docs/作品介绍文档.pdf](docs/作品介绍文档.pdf)（16 页，按提交表 7 项写，含 13 张截图）
-> 更新日志：[CHANGELOG.md](CHANGELOG.md)（当前 v1.2：纯本地模式）
+> - **在线演示**：<https://sciagent.zp-avatar.cn>（云端托管，开箱体验）
+> - **演示视频**：<https://b23.tv/49eBS51>
+> - **作品介绍与技术文档（合订版 v2.0）**：[docs/作品介绍文档-v2.pdf](docs/作品介绍文档-v2.pdf)（含 20 张真实截图）｜[docs/技术文档.pdf](docs/技术文档.pdf)
+> - **核心方法与定量评测**：[AVL 锚定校验回环](docs/方法-Anchored-Verification-Loop.md) · [检索层评测报告](docs/qa/retrieval-eval.md) · [本地 3B 实测](docs/本地模型实测.md) · [更新日志](CHANGELOG.md)
 
-一个**能自我校验引用**的科研助手：上传论文 → 版面感知解析 → 锚点化检索 → 多 Agent 编排作答 →
-每个结论都能点回原文那一块高亮。
+一个**能自我校验引用、把每个结论落到原文矩形坐标**的科研智能体：上传论文 → 版面感知解析 → 混合检索与重排 → LangGraph 多智能体编排与 AVL 四重校验 → 点击 `[n]` 直达原文高亮框。
+
+## 界面与核心效果一览
+
+| 三栏主界面（文献库 · 版式阅读 · 证据问答） | 表格数值溯源（`O(n²·d)` 定位到 Table 1） |
+| :---: | :---: |
+| ![主界面](docs/交付材料/截图/01_home.png) | ![表格问答](docs/交付材料/截图/02_answer.png) |
+| **中英对照阅读（段落级双向联动 + 图表裁剪预览）** | **引用图谱（PageRank 基石论文挖掘 + 子图重算）** |
+| ![中英对照](docs/交付材料/截图/04_bilingual.png) | ![引用图谱](docs/交付材料/截图/05_graph.png) |
+
+## 核心实测指标
+
+| 维度 | 实测结果 | 复现脚本 / 报告 |
+| --- | --- | --- |
+| **跨语言检索（20 题中文问英文）** | R@10 **80%**（纯 BM25 仅 40%），R@20 **95%**，top-8 最终证据命中 **19/20（95%）** | [`scripts/eval_retrieval.py`](scripts/eval_retrieval.py) · [报告](docs/qa/retrieval-eval.md) |
+| **AVL 四重校验（对抗消融）** | 数字篡改 / 越界引用 / 伪造锚点检出 **9/9（100%）**，作者错位检出 **2/2（100%）**，误报 **0%** | [`scripts/ab_verify_gold.py`](scripts/ab_verify_gold.py) · [报告](docs/方法-Anchored-Verification-Loop.md) |
+| **引用物理坐标溯源** | 全库抽样回原文矩形核对，文本层可达 **98/98**，10 条随机精核 **10/10** | [`tests/citation_audit.py`](tests/citation_audit.py) |
+| **写作框架零幻觉引用** | 10 组 idea 生成 **54 条 References 全部来自库内真实元数据，0 编造** | [`tests/qa_suite.py`](tests/qa_suite.py) |
+| **图谱算法交叉校验** | 36 篇去重语料（24,339 块 / 210 边），PageRank 独立幂迭代最大偏差 **4.98e-07** | [`app/rag/citation_graph.py`](app/rag/citation_graph.py) |
+| **纯本地 3B 离线模式** | RTX 2060 6GB + `bge-m3` + 自训 `sciagent-3b-v2`：首字 **114ms**、热态问答 **4.5–6.5s**、0 元成本 | [本地模型实测](docs/本地模型实测.md) · [微调实验](docs/微调实验.md) |
+| **工程回归** | **184 条单元测试全通过**（`pytest tests/unit -q`），CI 自动化检查 + 零密钥泄露扫描 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
+
+![跨语言检索 Recall@k 对比曲线](docs/qa/retrieval_recall_curve.png)
 
 ## 一句话讲清它和"套壳 RAG"的区别
 
 普通 RAG 让模型写"根据文献 [1]"，你无从核对；
 SciAgent 让模型**只能引用检索到的 chunk**，服务端把 chunk 换成 `[p3@120,480,468,512]` 这种物理坐标，
-再用校验器回查这个坐标是否真的存在于解析结果里——**编不出坐标的引用会被判为幻觉并重新作答**。
-
-这是本项目的中心契约，也是答辩时最该讲的一点。
+再用 **AVL（Anchored Verification Loop）** 回查锚点坐标、引用编号、数字溯源与首页作者名单——**编不出坐标或数字对不上的引用会被判为幻觉并触发重规划**。
 
 ## 核心能力（当前完成度）
 
@@ -58,8 +80,9 @@ SciAgent 让模型**只能引用检索到的 chunk**，服务端把 chunk 换成
 | 访问防护 | ✅ | 滑动窗口限流（每 IP 120 次/分，问答类单独 30 次/分）、上传解析并发 1（第二个人得到明确提示而不是干等）、演示令牌三档 `off/warn/enforce`；前端自动透传 `?token=` 并从地址栏抹除 |
 | 数据安全 | ✅ | 删除进回收站（可恢复）+ 审计日志 + 前端二次确认 |
 | 溯源可核验 | ✅ | 100 条全库抽样（`tests/citation_audit.py`）：拿每个块的 bbox 回 PDF 取矩形文本对账，**可达 98/98**、精确高亮 84/98；2 条为图片版 PDF（无文本层）单独归类，不混进分母 |
+| 论文图/表裁剪预览 | ✅ | 对照视图自动按几何边界裁剪论文原图与表格区域嵌入展示（`app/parse/figure_crop.py`），缓存落盘秒开 |
 | 写作 Copilot | ✅ | idea → Abstract / Introduction / Related Work / Research Plan；**References 由服务端按 GB/T 7714 从库内元数据生成，模型只能写 `[n]`**，编造条目结构上不可能（官方 1.6.1） |
-| 多用户 / 协同过滤推荐 | ⏳ 未开始 | 单机单用户定位；`DEMO_ACCESS_TOKEN` 仅留字段 |
+| 多用户 / 协同过滤推荐 | 🚧 规划中 | 当前为单机个人科研工作台；下一版补齐轻量多用户切换与 User-CF 推荐融合 |
 
 ## 架构
 
@@ -89,14 +112,16 @@ pip install -r requirements.txt
 cp .env.example .env
 # 必填：LLM_API_KEY / LLM_MODEL；想要好的检索效果再填 EMB_* 两项
 
-# 3. 启动
+# 3. 拉取公开演示论文集（可选，6 篇经典论文含 v1/v7 去重样本）
+python scripts/fetch_demo_papers.py
+
+# 4. 启动
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
 打开 <http://127.0.0.1:8000> 即界面，<http://127.0.0.1:8000/docs> 是自动生成的 API 文档。
 
-首次进来点左侧**「一键导入官方测试集」**，会把 `data/pdf/` 下 39 篇论文（含 Attention v1/v7、
-扫描件、541 页书籍）后台入库。
+首次进来点左侧**「一键导入官方测试集」**，会把 `data/pdf/` 下论文（含 Attention v1/v7 版本去重样本、扫描件、长文档）后台入库。
 
 ## 三种模型接入方式
 
@@ -236,23 +261,15 @@ python scripts/build_deploy.py            # 生成 deploy/（app + web + SQLite 
 | 沙箱空闲会休眠，唤醒后第一个请求要等 20–30 秒 | 每 5 分钟 GET `/api/warm` 保活（GitHub Actions 定时任务）；页面打开时前端也静默打一次，超过 3 秒显示「正在唤醒模型」提示条 |
 | 冷启动最贵的一步是 jieba 对 2 万个块分词（11.9 秒） | 分词结果落盘 `data/bm25_tokens.txt`（按块 id 序列算指纹，入库后自动失效），构建时一并打包，云端不跑分词 |
 
-## 已知限制
+## 架构边界与演进路线
 
-- `EMB_PROVIDER=hash` 时语义检索退化，属于兜底档，不是交付档；
-- 公式只抽 bbox 不做 LaTeX 重建（刻意选择：可验证 > 花哨）；
-- 541 页书籍首次解析实测 **260 秒**（其中向量化 246 秒），走后台任务不阻塞 UI；
-- 本机无 Docker，`docker build` 与真机图谱帧率标【待实测】，详见 `docs/qa/05_delivery.md`；
-- arXiv API 与 PDF 下载本机实测可达（检索 ~1.7s、下载+入库 11s/篇）；接口抖动时工具层降级到本地语料并标注 `degraded=true`；
-- 阅读器用页图 + 词级透明文本层，不引 PDF.js：排版 100% 还原、无 worker/CMap 依赖，
-  但正文文字位置由 PyMuPDF 的词框决定，个别花体字/连字会略有偏移；
-- 扫描件没有文本层，页面上不能划词、角标也不能点；单页提供「翻译本页」（按段落调翻译并复用浮层），整篇译文走「对照」视图。真正的词级文本层需要本地 OCR 引擎（tesseract），本机未安装；
-- 表格按**文本层的列几何**重建（纵向重叠聚行 + 全表空白切列），对 LaTeX 排版的表格效果好；
-  如果表格本身是图片（例如附录里贴图的表），只能拿到图注，重建不出网格；
-- 中译英演示样本在 `docs/samples/cn_paper_sample.pdf`（自制 1 页中文论文），上传后点阅读器「译英」即可；
-  中文扫描件要先过 OCR 才有可译文本；
-- 论文追踪默认**关闭**：后台有定时器（默认 6 小时，可在控制台改），但演示机不一定有外网，
-  常开只会刷失败日志，所以默认关、演示前手动打开或点「立即扫描」；
-- 多用户与协同过滤推荐未做：当前是单机单用户定位。
+- **检索与离线档位**：云端模式推荐 `EMB_PROVIDER=api`（1024 维语义向量），离线模式走 `bge-m3` 双轨独立向量列；`hash` 仅作零依赖兜底档。
+- **版面与扫描件**：阅读器采用页图 + 词级透明文本层（零 PDF.js worker 依赖、排版 100% 还原）；扫描件走 VLM OCR 入库并提供「翻译本页」与双语对照；表格按列几何重建网格。
+- **近期迭代计划（v2.0 冲刺）**：
+  1. 表格边界防污染与跨文献对比最小文档配额（目标 20 题检索 top-8 命中 `19/20 → 20/20`）；
+  2. 公式块按需 VLM 转 LaTeX 并交由 KaTeX 渲染；
+  3. AVL 数字-实体窗口绑核与本地 3B 正向消融实测；
+  4. 轻量多用户工作区切换 + User-CF 协同过滤推荐与 CI Docker 构建验证。
 
 ## 许可证
 
