@@ -59,6 +59,7 @@ from app.rag.bilingual import (
 )
 from app.rag.citation_graph import build_graph as build_citation_graph
 from app.rag.citation_graph import invalidate as invalidate_graph
+from app.parse.figure_crop import CROP_DPI, cache_path as figure_cache_path, render_figure_png
 from app.parse.structure import render_page_png
 from app.pipeline.ingest import (
     delete_document,
@@ -547,6 +548,67 @@ def _page_cache_path(doc_id: str, page: int, dpi: int):
         return root / f"{doc_id}_{page}_{dpi}.png"
     except Exception:  # noqa: BLE001
         return None
+
+
+@router.get("/documents/{doc_id}/figures/{chunk_id}.png")
+def get_figure_image(doc_id: str, chunk_id: str, db: Session = Depends(get_db)):
+    """裁出图注对应的图/表本体 PNG，供中英对照段落内嵌显示。
+
+    对照视图只读 chunks.text（纯文字），矢量图与表格线框根本不在文本里。
+    这里按图注 bbox + 同页矢量路径现裁一张，缓存到 data/cache/figures/。
+    """
+    doc = db.get(Document, doc_id)
+    if not doc:
+        raise HTTPException(404, "文档不存在")
+    chunk = db.get(Chunk, chunk_id)
+    if not chunk or chunk.doc_id != doc_id:
+        raise HTTPException(404, "图注块不存在")
+    if chunk.kind not in {"figure", "table"}:
+        raise HTTPException(400, "该段落不是图/表")
+
+    cache = figure_cache_path(settings.data_path, doc_id, chunk_id, CROP_DPI)
+    if cache is not None and cache.exists():
+        try:
+            return Response(content=cache.read_bytes(), media_type="image/png",
+                            headers={"Cache-Control": "public, max-age=86400"})
+        except OSError:
+            pass
+
+    # 同页相邻块的 y 边界：防止把下一张图/表裁进来
+    sibs = db.scalars(
+        select(Chunk).where(Chunk.doc_id == doc_id, Chunk.page == chunk.page)
+        .order_by(Chunk.idx)
+    ).all()
+    neighbor_top = neighbor_bottom = None
+    for i, c in enumerate(sibs):
+        if c.id != chunk_id:
+            continue
+        if i + 1 < len(sibs):
+            ny = [float(v) for v in sibs[i + 1].bbox.split(",")]
+            neighbor_top = ny[1]
+        if i > 0:
+            py = [float(v) for v in sibs[i - 1].bbox.split(",")]
+            neighbor_bottom = py[3]
+        break
+
+    try:
+        src = resolve_doc_file(doc)
+        png = render_figure_png(str(src), chunk.page, chunk.bbox, chunk.kind,
+                                neighbor_top, neighbor_bottom)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("图/表裁剪失败 doc=%s chunk=%s: %s", doc_id, chunk_id, exc)
+        raise HTTPException(400, f"图/表裁剪失败：{exc}") from exc
+
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_suffix(".tmp")
+            tmp.write_bytes(png)
+            tmp.replace(cache)
+        except OSError as exc:  # noqa: BLE001 缓存失败不影响出图
+            log.debug("图/表缓存写入失败 %s：%s", cache, exc)
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/documents/{doc_id}/pages")

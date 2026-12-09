@@ -269,7 +269,12 @@ def node_retrieve(state: dict) -> dict:
     # 而 16 秒的等待里相当一部分是在等 prefill。
     k = budget.top_k(query, mode)
     kn = budget.stitch_n(query, mode)
-    hits = search_with_rerank(expanded, state.get("doc_ids"), top_k=k, stitch_n=kn)
+    hits = search_with_rerank(
+        expanded, state.get("doc_ids"), top_k=k, stitch_n=kn,
+        # 三路异构召回：改写后的 expanded 走语义路，原问题 query 走词法路与结构路。
+        # 开关默认关，保持线上行为不变，验证有收益后再开。
+        multi=settings.retrieval_multi, raw_query=query,
+    )
     evidence = [h.to_dict() for h in hits]
     state["evidence"] = evidence
     state["retrieval_query"] = expanded

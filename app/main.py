@@ -194,8 +194,21 @@ async def _shutdown() -> None:
 
 
 @app.get("/health")
-def health():
-    return {"ok": True, "service": "sciagent", "version": app.version}
+def health(deep: bool = False):
+    """`deep=1` 时额外做向量库全量对账（数万行，耗几百毫秒，默认关闭）。
+
+    向量库为空时检索会**静默**退化成纯 BM25，服务本身完全正常，所以
+    `ok` 仍为 True（避免托管平台误判后重启），用 `vectors.degraded`
+    单独暴露问题。
+    """
+    out = {"ok": True, "service": "sciagent", "version": app.version}
+    try:
+        from app.rag.store import vector_health
+
+        out["vectors"] = vector_health(deep=deep)
+    except Exception as exc:  # noqa: BLE001 健康检查不能因为自身出错而 500
+        out["vectors"] = {"error": str(exc)}
+    return out
 
 
 # 首页 HTML 必须每次回源校验：JS/CSS 都挂了 ?v=N 版本号，唯独这个 HTML 没有，

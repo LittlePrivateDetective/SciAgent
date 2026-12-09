@@ -1,0 +1,632 @@
+{
+  "meta": {
+    "mode": "cloud",
+    "emb": "api",
+    "rerank": "auto",
+    "retrieval_multi": false,
+    "n_cases": 20,
+    "ks": [
+      5,
+      10,
+      20,
+      40
+    ],
+    "elapsed_s": 65.5
+  },
+  "summary": {
+    "bm25": {
+      "recall": {
+        "5": 30.0,
+        "10": 40.0,
+        "20": 40.0,
+        "40": 50.0
+      },
+      "mrr": 0.155,
+      "by_group": {
+        "L": 14.3,
+        "F": 57.1,
+        "M": 50.0
+      }
+    },
+    "fused": {
+      "recall": {
+        "5": 65.0,
+        "10": 80.0,
+        "20": 95.0,
+        "40": 95.0
+      },
+      "mrr": 0.402,
+      "by_group": {
+        "L": 71.4,
+        "F": 71.4,
+        "M": 100.0
+      }
+    },
+    "multi": {
+      "recall": {
+        "5": 65.0,
+        "10": 80.0,
+        "20": 95.0,
+        "40": 95.0
+      },
+      "mrr": 0.402,
+      "by_group": {
+        "L": 71.4,
+        "F": 71.4,
+        "M": 100.0
+      }
+    }
+  },
+  "final": {
+    "fused": {
+      "hit": 19,
+      "n": 20
+    },
+    "multi": {
+      "hit": 19,
+      "n": 20
+    }
+  },
+  "rows": [
+    {
+      "id": "L1",
+      "group": "L",
+      "q": "GPT-3 这篇论文认为自己的工作存在哪些局限",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "L2",
+      "group": "L",
+      "q": "CLIP 有什么局限性",
+      "bm25": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 15
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "L3",
+      "group": "L",
+      "q": "Codex 的作者提到模型还有哪些不足",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 12
+      },
+      "multi": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 12
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "L4",
+      "group": "L",
+      "q": "Scaling Laws 那篇论文的讨论部分得出了什么结论",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 16
+      },
+      "multi": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 16
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "L5",
+      "group": "L",
+      "q": "Switch Transformer 未来打算往哪些方向继续做",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 8
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 8
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "L6",
+      "group": "L",
+      "q": "InstructGPT 在讨论部分怎么看待对齐对象这个问题",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": true,
+        "rank": 24
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "L7",
+      "group": "L",
+      "q": "ViT 和当时最好的模型比较结果如何",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 7
+      },
+      "multi": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 7
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "F1",
+      "group": "F",
+      "q": "Transformer 用了多少个注意力头",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 17
+      },
+      "multi": {
+        "@5": false,
+        "@10": false,
+        "@20": true,
+        "@40": true,
+        "rank": 17
+      },
+      "fused_final": 3,
+      "multi_final": 3
+    },
+    {
+      "id": "F2",
+      "group": "F",
+      "q": "Llama 2 预训练总共花了多少 GPU 小时",
+      "bm25": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 11
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "F3",
+      "group": "F",
+      "q": "DeepSeek-V3 的总参数量是多少",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 9
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "F4",
+      "group": "F",
+      "q": "QLoRA 用了哪种量化数据类型",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 4
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "F5",
+      "group": "F",
+      "q": "T5 的预训练目标函数是什么",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "multi": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused_final": 0,
+      "multi_final": 0
+    },
+    {
+      "id": "F6",
+      "group": "F",
+      "q": "PPO 的超参数设置里 clip 参数取多少",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 3
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 2
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 2
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "F7",
+      "group": "F",
+      "q": "Transformer 的模型维度 d_model 是多少",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 7
+      },
+      "multi": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 7
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "M1",
+      "group": "M",
+      "q": "LoRA 把低秩矩阵加在哪些权重矩阵上",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": true,
+        "rank": 32
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 4
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 4
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "M2",
+      "group": "M",
+      "q": "DeepSeek-V3 怎么解决 MoE 专家负载不均衡",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused_final": 2,
+      "multi_final": 2
+    },
+    {
+      "id": "M3",
+      "group": "M",
+      "q": "Chain-of-Thought 的消融实验说明了什么",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 6
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "M4",
+      "group": "M",
+      "q": "ViT 是怎么把图片切成 patch 的",
+      "bm25": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 1
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "M5",
+      "group": "M",
+      "q": "为什么 Transformer 要用多头注意力而不是单头",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 11
+      },
+      "multi": {
+        "@5": false,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 11
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    },
+    {
+      "id": "M6",
+      "group": "M",
+      "q": "LoRA 相比全参数微调在显存上节省多少",
+      "bm25": {
+        "@5": false,
+        "@10": false,
+        "@20": false,
+        "@40": false,
+        "rank": 0
+      },
+      "fused": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 4
+      },
+      "multi": {
+        "@5": true,
+        "@10": true,
+        "@20": true,
+        "@40": true,
+        "rank": 4
+      },
+      "fused_final": 1,
+      "multi_final": 1
+    }
+  ]
+}

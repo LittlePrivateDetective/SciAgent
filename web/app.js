@@ -3241,6 +3241,11 @@ const app = createApp({
       await this.jump({ page: seg.page, bbox: [x0, y0, x1, y1], doc_id: this.activeDocId, text: seg.en });
     },
 
+    // 图/表段落的裁剪预览：图注文字由段落渲染，这里只出图形本体
+    figureUrl(docId, chunkId) {
+      return `/api/documents/${docId}/figures/${chunkId}.png`;
+    },
+
     // 图谱的文献筛选（只把勾选的文献送进建图，不是把别的节点藏起来：
     // 后端在子图上重算 PageRank 与角色，否则被选中的边缘节点会继承库外的影响力）
     openGraphPick() {

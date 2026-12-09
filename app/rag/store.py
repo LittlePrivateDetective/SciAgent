@@ -154,6 +154,49 @@ _STORE = None
 _STORE_OFFLINE = None
 
 
+def vector_health(deep: bool = False) -> dict:
+    """向量库对账。存在的理由：Chroma 曾在 count=0 的状态下让服务照常启动，
+    `search` 返回空、融合退化成纯 BM25，而日志一行错都没有——检索质量悄悄掉了
+    一个档，没人发现。所以把"索引是否落后于事实来源"做成可查询的状态。
+
+    `deep=False` 只读 Chroma 自己的计数（毫秒级），适合健康检查高频调用；
+    `deep=True` 再数一遍 SQLite 的云端向量做完整对账（万行级，按需触发）。
+    """
+    store = get_store()
+    out: dict = {"backend": store.name}
+    if store.name == "chroma":
+        try:
+            n = int(store._col.count())
+        except Exception as exc:  # noqa: BLE001
+            return {**out, "error": str(exc), "degraded": True}
+        out["indexed"] = n
+        if deep:
+            with SessionLocal() as db:
+                want = db.scalar(
+                    select(func.count(Chunk.id)).where(Chunk.embedding.is_not(None))
+                )
+            out["expected"] = int(want or 0)
+            out["degraded"] = n < int(want or 0) * 0.99
+            out["missing"] = max(0, int(want or 0) - n)
+        else:
+            out["degraded"] = n == 0
+        return out
+
+    # SQLite 后端：向量和块在同一张表里，天然一致，只需确认非空
+    with SessionLocal() as db:
+        col = Chunk.embedding_local if _is_offline() else Chunk.embedding
+        n = db.scalar(select(func.count(Chunk.id)).where(col.is_not(None)))
+    out["indexed"] = int(n or 0)
+    out["degraded"] = not n
+    return out
+
+
+def _is_offline() -> bool:
+    from app.core import runtime
+
+    return runtime.is_offline()
+
+
 def get_store():
     """按配置选择后端；auto 模式下 Chroma 不可用则静默降级。
 

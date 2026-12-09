@@ -320,8 +320,14 @@
               <div class="bi-meta">
                 <span class="bi-page" :title="'跳到原文第 ' + s.page + ' 页'">p{{ s.page }}</span>
                 <span class="bi-sec" v-if="s.section">{{ s.section }}</span>
+                <span class="bi-kind" v-if="s.kind === 'figure'">图</span>
+                <span class="bi-kind" v-else-if="s.kind === 'table'">表</span>
               </div>
-              <p class="bi-text">{{ s.en }}</p>
+              <img v-if="s.kind === 'figure' || s.kind === 'table'"
+                   class="bi-figure" :src="figureUrl(activeDoc.id, s.chunk_id)"
+                   :alt="s.kind === 'figure' ? '论文配图' : '论文表格'"
+                   loading="lazy" @click.stop="biJump(s)" />
+              <p class="bi-text" :class="{'bi-caption': s.kind === 'figure' || s.kind === 'table'}">{{ s.en }}</p>
             </div>
             <div class="bi-more" v-if="bi.loadingMore">正在载入第 {{ bi.loaded + 1 }} 页…</div>
             <div class="bi-end" v-else-if="bi.loaded >= pageCount && bi.segs.length">— 全文结束 —</div>
@@ -335,8 +341,14 @@
               <div class="bi-meta">
                 <span class="bi-page" :title="'跳到原文第 ' + s.page + ' 页'">p{{ s.page }}</span>
                 <span class="bi-sec" v-if="s.section">{{ s.section }}</span>
+                <span class="bi-kind" v-if="s.kind === 'figure'">图</span>
+                <span class="bi-kind" v-else-if="s.kind === 'table'">表</span>
               </div>
-              <p class="bi-text zh" v-if="s.zh">{{ s.zh }}</p>
+              <img v-if="s.kind === 'figure' || s.kind === 'table'"
+                   class="bi-figure" :src="figureUrl(activeDoc.id, s.chunk_id)"
+                   :alt="s.kind === 'figure' ? '论文配图' : '论文表格'"
+                   loading="lazy" @click.stop="biJump(s)" />
+              <p class="bi-text zh" :class="{'bi-caption': s.kind === 'figure' || s.kind === 'table'}" v-if="s.zh">{{ s.zh }}</p>
               <p class="bi-text pending" v-else-if="s.kind === 'reference'">参考文献条目 · 保留原文不译</p>
               <p class="bi-text pending" v-else>译文生成中…</p>
             </div>

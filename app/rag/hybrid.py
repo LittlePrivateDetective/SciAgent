@@ -389,6 +389,28 @@ def _doc_boost_map(query: str) -> dict[str, float]:
 
 
 # ---------------- 融合检索 ----------------
+_DENSE_WARNED: set[str] = set()
+
+
+def _warn_empty_dense(n_chunks: int) -> None:
+    """稠密路返回空时报警，每个进程序只报一次。
+
+    为什么值得单独报：Chroma 集合为空时 `search` 正常返回空列表，
+    融合公式里稠密那一项退化成 0，排序完全由 BM25 和语料顺序决定——
+    服务不报错、接口 200、答案还像模像样，只有检索质量悄悄掉档。
+    这种情况必须留痕，否则"线上效果突然变差"永远查不出原因。
+    """
+    key = "local" if runtime.is_offline() else "embedding"
+    if key in _DENSE_WARNED:
+        return
+    _DENSE_WARNED.add(key)
+    log.warning(
+        "稠密检索返回 0 条（语料 %d 块，列=%s）——向量索引可能是空的，"
+        "检索已退化为纯 BM25。用 scripts/rebuild_chroma.py 回灌后重启。",
+        n_chunks, key,
+    )
+
+
 def search(
     query: str,
     doc_ids: list[str] | None = None,
@@ -443,6 +465,8 @@ def search(
     emb_col = "local" if runtime.is_offline() else "embedding"
     dense_hits = dict(get_store().search(qvec, doc_ids, top_k=max(30, top_k * 3),
                                          column=emb_col))
+    if not dense_hits and id_list:
+        _warn_empty_dense(len(id_list))
     dense = np.array([dense_hits.get(cid, 0.0) for cid in id_list])
     mark("dense")
 
@@ -818,7 +842,8 @@ def _ensure_table_slot(query: str, final: list[Hit], pool: list[Hit], top_k: int
 
 
 def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int | None = None,
-                       stitch_n: int = 3, profile: dict | None = None) -> list[Hit]:
+                       stitch_n: int = 3, profile: dict | None = None,
+                       multi: bool = False, raw_query: str | None = None) -> list[Hit]:
     """召回 → 重排。优先用重排模型，不可用时用「关键词覆盖率 + 位置先验」兜底。
 
     候选池为什么是 top_k×4（而不是原来的 ×2）：cross-encoder 是唯一能把
@@ -837,7 +862,12 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     _t = time.perf_counter()
     top_k = top_k or settings.top_k
     cand_n = max(top_k * 4, 40)
-    hits = search(query, doc_ids, top_k=cand_n, profile=prof)
+    # multi=True 时走三路异构召回：`query` 是改写后的检索式（用于重排与展示），
+    # `raw_query` 是用户原话（词法路和结构路要走原话，改写会把术语磨平）。
+    if multi:
+        hits = search_multi(raw_query or query, doc_ids, top_k=cand_n, expanded=query)
+    else:
+        hits = search(query, doc_ids, top_k=cand_n, profile=prof)
     prof["recall_ms"] = round((time.perf_counter() - _t) * 1000, 1)
     prof["candidates"] = len(hits)
     if not hits:
@@ -886,3 +916,215 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     out = _ensure_table_slot(query, out, reranked, top_k)
     scoped = _stitch(out, stitch_n) if stitch_n else out
     return _scope_hits(scoped, doc_ids)
+
+
+# ---------------- 三路异构召回（Agent 协作层）----------------
+# 为什么是"三路"而不是让模型自己多轮追问：
+# 本机 3B 一次作答约 10s，串两次就是 20s，演示时观众以为卡死；而且 3B 自己
+# 判断"该换个检索式"并不可靠。三路的意义是**把三种不同的看问题方式并行摆出来**，
+# 各自在自己的分数空间里排序，再用 RRF 合并——每个通道的输入空间不同，
+# 这才是"异构"，而不是同一个检索器重跑三次。
+#
+# 代价几乎为零：语料（_load_corpus）和倒排（_get_bm25）都带缓存，
+# 三路只多算一次 BM25 打分（本地 numpy）和一次向量查询（本来就要发）。
+_SECTION_RULES: list[tuple[re.Pattern, tuple[str, ...]]] = [
+    # 位置型提问：答案在论文的固定章节里，不该靠字面相似度去猜
+    (re.compile(r"(实验|数据集|训练|超参|学习率|批次|轮数|优化器|消融|实现细节|设置)"),
+     ("experiment", "experimental", "setup", "implementation",
+      "training", "hyperparam", "ablation", "pre-train")),
+    (re.compile(r"(结果|性能|准确率|分数|指标|效果|提升|benchmark|BLEU)", re.IGNORECASE),
+     ("result", "evaluation", "performance", "benchmark", "metric")),
+    (re.compile(r"(方法|模型结构|架构|算法|机制|怎么实现|框架)"),
+     ("method", "approach", "architecture", "model", "algorithm", "framework")),
+    (re.compile(r"(局限|不足|缺点|未来工作|改进方向)"),
+     ("limitation", "discussion", "future", "weakness")),
+    (re.compile(r"(结论|总结)"), ("conclusion", "summary")),
+    (re.compile(r"(相关工作|研究现状|背景)"), ("related work", "background", "introduction")),
+]
+
+# 附录章节（"A xxx"/"B. xxx"/"Appendix"）同名词命中时降权：
+# 问"实验结果"会同时命中正文 Results 和附录 "E Full Experimental Results"，
+# 后者动辄几千块，不压一下会把正文挤出候选池。
+_APPENDIX_RE = re.compile(r"^(?:[A-Z]\s|[A-Z]\.|appendix)", re.IGNORECASE)
+
+
+def _section_targets(query: str) -> tuple[str, ...]:
+    """问题 → 该去哪些章节找。纯规则表，零模型调用。"""
+    hits: list[str] = []
+    for pat, words in _SECTION_RULES:
+        if pat.search(query):
+            hits.extend(w for w in words if w not in hits)
+    return tuple(hits)
+
+
+def _structural_hits(query: str, doc_ids: list[str] | None, top_k: int) -> list[Hit]:
+    """结构路：只在章节名命中的块里排序。
+
+    这一路救的是"问参数却检到引言"的经典失败：BM25 和向量都会命中正文里
+    顺带提到该术语的句子，而正确答案在 Experiments 章节。
+    """
+    targets = _section_targets(query)
+    if not targets:
+        return []
+
+    bm25, id_list = _get_bm25(doc_ids)
+    chunks, names = _load_corpus(doc_ids)
+    if not id_list or len(chunks) != len(id_list):
+        return []
+
+    sparse = bm25.scores(tokenize(query))
+    cand: list[tuple[float, str]] = []
+    for i, c in enumerate(chunks):
+        sec = (c.section_path or "").lower()
+        if not sec or not any(t in sec for t in targets):
+            continue
+        # 附录降权而不是直接排除：有些论文把关键超参只放在附录里
+        w = 0.5 if _APPENDIX_RE.match(c.section_path or "") else 1.0
+        cand.append((float(sparse[i]) * w - i * 1e-6, c.id))
+
+    if not cand:
+        return []
+    cand.sort(reverse=True)
+
+    by_id = {c.id: c for c in chunks}
+    out: list[Hit] = []
+    for score, cid in cand[:top_k]:
+        c = by_id.get(cid)
+        if c is None:
+            continue
+        out.append(Hit(
+            chunk_id=c.id, doc_id=c.doc_id, doc_name=names.get(c.doc_id, c.doc_id),
+            page=c.page, bbox=c.bbox, text=c.text, section_path=c.section_path,
+            kind=c.kind, score=score, sparse_score=score, idx=int(c.idx),
+        ))
+    return out
+
+
+def _rrf_merge(routes: list[tuple[float, list[Hit]]], top_k: int, k: int = 60) -> list[Hit]:
+    """多路名次融合。`routes` 是 (权重, 该路结果)，权重体现可信度差异。
+
+    只用名次不用分数：三路的分数量纲完全不同（BM25 可能是 12.7，向量余弦是
+    0.63，结构路是带降权的 BM25），加权求和必须调三个权重且换语料就失效。
+    RRF 只看"排第几"，天然可比。
+
+    为什么不给每路同权（实测教训）：K 路（alpha=0.25）与 S 路（alpha=0.75）的
+    top-8 零重合——两套排序完全分裂。等权融合会把单路 alpha=0.6 已经调好的
+    精准排名打散：BLEU 那道题裸召回从第 1 名掉到第 3 名。主路给 2.0 的权重后，
+    "原本答得对的"不会被稀释，其余三路只负责补它没捞到的东西。
+    """
+    score: dict[str, float] = {}
+    best: dict[str, Hit] = {}
+    support: dict[str, int] = {}
+
+    for weight, hits in routes:
+        for rank, h in enumerate(hits):
+            cid = h.chunk_id
+            score[cid] = score.get(cid, 0.0) + weight / (k + rank + 1)
+            support[cid] = support.get(cid, 0) + 1
+            prev = best.get(cid)
+            # 保留各通道里分数最高的那份 Hit：后续表格补位要看 sparse_score
+            if prev is None or h.score > prev.score:
+                best[cid] = h
+
+    # 多路共识加成：两路以上独立召回同一块，可信度更高
+    for cid, n in support.items():
+        if n >= 2:
+            score[cid] *= 1.0 + 0.12 * (n - 1)
+
+    ordered = sorted(score.items(), key=lambda kv: -kv[1])
+    out: list[Hit] = []
+    seen_page: set[tuple[str, int]] = set()
+    for cid, sc in ordered:
+        h = best[cid]
+        h.score = round(float(sc), 6)
+        key = (h.doc_id, h.page)
+        # 同页去重与单路检索保持一致：只压正文块，图表是独立被引对象
+        if h.kind == "text" and key in seen_page and len(out) >= top_k:
+            continue
+        seen_page.add(key)
+        out.append(h)
+        if len(out) >= top_k:
+            break
+    return out
+
+
+def search_multi(
+    query: str,
+    doc_ids: list[str] | None = None,
+    top_k: int | None = None,
+    expanded: str | None = None,
+) -> list[Hit]:
+    """三路异构召回 → RRF 融合。`query` 是原问题，`expanded` 是改写后的检索式。"""
+    top_k = top_k or settings.top_k
+    n = max(top_k * 3, 30)
+    exp = expanded or query
+
+    # 为什么串行而不是并行：热态单次检索 33ms，四路并行最多省 100ms，对一条
+    # 10s 的问答链路毫无意义；而向量库客户端（Chroma）不是线程安全的，并发调用
+    # 会打断连接并静默降级到 SQLite 后端——检索质量悄悄下降，且只在日志里留一
+    # 行 warning（实测踩过）。稳定性优于这点微优化。
+    routes: list[tuple[float, list[Hit], str]] = []
+    lanes = (
+        # 主路必须用与单路完全相同的 top_k 调用。用 n（3×top_k）取回来再切前
+        # top_k 条并不等价：search 内部的同页去重、表格补位都按 top_k 计算，
+        # 取宽一点会让前几条的顺序轻微变化——那就是"零回归"承诺的漏洞。
+        (2.0, "main", lambda: search(exp, doc_ids, top_k, None)),
+        # 词法：alpha=0，纯 BM25 排序。术语、编号、专有名词只有精确匹配才靠得住，
+        # 掺一点向量进来就会把"字面精确"的优势削掉。
+        (0.9, "k", lambda: search(query, doc_ids, n, 0.0)),
+        # 语义：alpha=1，纯向量排序。口语化提问（"这东西怎么省显存的"）字面完全
+        # 对不上，只有向量能召回到。
+        (0.9, "s", lambda: search(exp, doc_ids, n, 1.0)),
+        # 结构：只在章节名命中的块里排序
+        (0.9, "t", lambda: _structural_hits(query, doc_ids, n)),
+    )
+    for w, name, fn in lanes:
+        try:
+            got = fn()
+        except Exception as exc:  # noqa: BLE001 单路失败不拖垮整条检索
+            log.warning("检索通道 %s 失败，忽略该路：%s", name, exc)
+            got = []
+        if got:
+            routes.append((w, got, name))
+
+    if not routes:
+        return []
+    if len(routes) == 1:
+        return routes[0][1][:top_k]
+    return _merge_keep_main(routes, top_k)
+
+
+def _merge_keep_main(routes: list[tuple[float, list[Hit], str]], top_k: int) -> list[Hit]:
+    """主路全保留 + 补充通道只追加到尾部。
+
+    这里的策略是被数据打回来的第三版。演进过程值得记下：
+
+    1. 纯 RRF 等权融合：主路本来排第 1 的答案被稀释到第 3。理由是 K 路
+       （alpha=0.25）与 S 路（0.75）的 top-8 零重合——两套排序完全分裂，
+       等权平均等于对同一个问题求均值。
+    2. 主路保留前一半、其余名额给补充通道：在 top_k=5 时只留主路前 2 条，
+       把主路排第 3-5 的正确答案直接挤掉了。实测 R@5 从 65% 掉到 55%——
+       三路比单路更差，等于花钱买了个负优化。
+    3. 就是现在这版：主路一条不动，补充通道只往后追加，只在主路条数不够
+       时才会露出。零回归是硬约束，召回池的宽度另算。
+
+    代价要说清楚：top_k 之内 multi 与单路完全一致，三路真正的价值只剩
+    "主路返回条数不足时兜底"和"候选池扩大"。这也是为什么 `retrieval_multi`
+    默认关闭——它在当前语料上没有可测的正收益。
+    """
+    main = routes[0][1]
+    out: list[Hit] = list(main[:top_k])
+    seen = {h.chunk_id for h in out}
+    if len(out) >= top_k:
+        return out
+
+    extras = [(w, hits) for w, hits, name in routes if name != "main"]
+    if extras:
+        for h in _rrf_merge(extras, top_k * 3):
+            if h.chunk_id in seen:
+                continue
+            seen.add(h.chunk_id)
+            out.append(h)
+            if len(out) >= top_k:
+                break
+    return out
