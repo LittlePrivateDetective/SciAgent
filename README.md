@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LittlePrivateDetective/SciAgent)](https://github.com/LittlePrivateDetective/SciAgent/releases)
-![Tests](https://img.shields.io/badge/unit%20tests-184%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-191%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 > 第九届传智杯「AI 大模型创新应用挑战赛」参赛作品（个人赛 · B 组）  
@@ -33,7 +33,7 @@
 | **写作框架零幻觉引用** | 10 组 idea 生成 **54 条 References 全部来自库内真实元数据，0 编造** | [`tests/qa_suite.py`](tests/qa_suite.py) |
 | **图谱算法交叉校验** | 36 篇去重语料（24,339 块 / 210 边），PageRank 独立幂迭代最大偏差 **4.98e-07** | [`app/rag/citation_graph.py`](app/rag/citation_graph.py) |
 | **纯本地 3B 离线模式** | RTX 2060 6GB + `bge-m3` + 自训 `sciagent-3b-v2`：首字 **114ms**、热态问答 **4.5–6.5s**、0 元成本 | [本地模型实测](docs/本地模型实测.md) · [微调实验](docs/微调实验.md) |
-| **工程回归** | **184 条单元测试全通过**（`pytest tests/unit -q`），CI 自动化检查 + 零密钥泄露扫描 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
+| **工程回归** | **191 条单元测试全通过**（`pytest tests/unit -q`），CI 自动化检查（单测 + 密钥扫描 + Docker 构建） | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
 
 ![跨语言检索 Recall@k 对比曲线](docs/qa/retrieval_recall_curve.png)
 
@@ -80,9 +80,10 @@ SciAgent 让模型**只能引用检索到的 chunk**，服务端把 chunk 换成
 | 访问防护 | ✅ | 滑动窗口限流（每 IP 120 次/分，问答类单独 30 次/分）、上传解析并发 1（第二个人得到明确提示而不是干等）、演示令牌三档 `off/warn/enforce`；前端自动透传 `?token=` 并从地址栏抹除 |
 | 数据安全 | ✅ | 删除进回收站（可恢复）+ 审计日志 + 前端二次确认 |
 | 溯源可核验 | ✅ | 100 条全库抽样（`tests/citation_audit.py`）：拿每个块的 bbox 回 PDF 取矩形文本对账，**可达 98/98**、精确高亮 84/98；2 条为图片版 PDF（无文本层）单独归类，不混进分母 |
+| 公式按需转 LaTeX | ✅ | 公式块按 bbox 高清裁剪后按需走 VLM 识别为标准 LaTeX 并落盘缓存（`/api/documents/{id}/formulas/{cid}/latex`），离线优雅降级 |
 | 论文图/表裁剪预览 | ✅ | 对照视图自动按几何边界裁剪论文原图与表格区域嵌入展示（`app/parse/figure_crop.py`），缓存落盘秒开 |
 | 写作 Copilot | ✅ | idea → Abstract / Introduction / Related Work / Research Plan；**References 由服务端按 GB/T 7714 从库内元数据生成，模型只能写 `[n]`**，编造条目结构上不可能（官方 1.6.1） |
-| 多用户 / 协同过滤推荐 | 🚧 规划中 | 当前为单机个人科研工作台；下一版补齐轻量多用户切换与 User-CF 推荐融合 |
+| 多用户 / 协同过滤推荐 | ✅ | 支持多研究者画像切换与按用户反馈隔离（`/api/discover/users`），基于 User-CF 余弦相似度与 TF-IDF 兴趣画像加权融合（`/api/discover/cf`，官方 1.4.3） |
 
 ## 架构
 
@@ -265,11 +266,12 @@ python scripts/build_deploy.py            # 生成 deploy/（app + web + SQLite 
 
 - **检索与离线档位**：云端模式推荐 `EMB_PROVIDER=api`（1024 维语义向量），离线模式走 `bge-m3` 双轨独立向量列；`hash` 仅作零依赖兜底档。
 - **版面与扫描件**：阅读器采用页图 + 词级透明文本层（零 PDF.js worker 依赖、排版 100% 还原）；扫描件走 VLM OCR 入库并提供「翻译本页」与双语对照；表格按列几何重建网格。
-- **近期迭代计划（v2.0 冲刺）**：
-  1. 表格边界防污染与跨文献对比最小文档配额（目标 20 题检索 top-8 命中 `19/20 → 20/20`）；
-  2. 公式块按需 VLM 转 LaTeX 并交由 KaTeX 渲染；
-  3. AVL 数字-实体窗口绑核与本地 3B 正向消融实测；
-  4. 轻量多用户工作区切换 + User-CF 协同过滤推荐与 CI Docker 构建验证。
+- **近期已完成升级（v2.0 冲刺）**：
+  1. ✅ 表格纯数字行与正文隔离防污染 + 多篇对比最小文档配额；
+  2. ✅ 公式块按需 VLM 转 LaTeX 并落盘缓存；
+  3. ✅ AVL 最近角色距离数字-实体绑核（拦截 `671B/37B` 等张冠李戴）；
+  4. ✅ 轻量多用户工作区 + User-CF 协同过滤推荐融合 + CI Docker 镜像构建校验。
+  5. ⏳ 待本机启动 Ollama 后补跑 `scripts/ab_verify.py` 本地 3B 正向消融数据并更新 PDF 终版。
 
 ## 许可证
 

@@ -1966,6 +1966,7 @@ class DiscoverFeedbackIn(BaseModel):
     arxiv_id: str = ""
     action: str = "like"
     reason: str = ""
+    user_id: str = ""
 
 
 def _mark_in_library(db: Session, items: list[dict]) -> list[dict]:
@@ -2060,20 +2061,37 @@ def discover_job(job_id: str):
 @router.get("/discover/recommend")
 def discover_recommend(limit: int = Query(6, ge=1, le=12), days: int = Query(180, ge=7, le=3650),
                        doc_id: str = Query("", description="以某篇文献为种子（可选）"),
+                       user_id: str = Query("", description="用户标识，用于多用户个性化与 User-CF 协同过滤"),
                        db: Session = Depends(get_db)):
-    """按库内兴趣找近期 arXiv 新论文，附中文推荐理由与 GitHub 代码标记。"""
-    return discover_mod.recommend(db, limit=limit, days=days, doc_id=doc_id)
+    """按库内兴趣 + 多用户协同过滤找近期 arXiv 新论文，附中文推荐理由与 GitHub 代码标记。"""
+    return discover_mod.recommend(db, limit=limit, days=days, doc_id=doc_id, user_id=user_id)
 
 
 @router.post("/discover/feedback")
 def discover_feedback(body: DiscoverFeedbackIn, db: Session = Depends(get_db)):
-    """赞 / 踩 / 点开：下一次推荐里 dislike 直接过滤、like 参与加权。"""
-    return discover_mod.feedback(db, body.arxiv_id, body.action, body.reason)
+    """赞 / 踩 / 点开：按用户写入反馈，影响个人过滤与多用户 User-CF 协同推荐。"""
+    return discover_mod.feedback(db, body.arxiv_id, body.action, body.reason, actor=body.user_id)
 
 
 @router.get("/discover/feedback")
-def discover_feedback_stats(db: Session = Depends(get_db)):
-    return discover_mod.feedback_stats(db)
+def discover_feedback_stats(user_id: str = Query("", description="按用户筛选反馈统计（留空返回全局）"),
+                            db: Session = Depends(get_db)):
+    return discover_mod.feedback_stats(db, user_id=user_id)
+
+
+@router.get("/discover/users")
+def discover_users(db: Session = Depends(get_db)):
+    """列出多用户推荐的预设研究者画像与已有交互用户。"""
+    return {"users": discover_mod.list_users(db)}
+
+
+@router.get("/discover/cf")
+def discover_cf_scores(user_id: str = Query("default", description="目标用户标识"),
+                       db: Session = Depends(get_db)):
+    """查看指定用户的 User-CF 协同过滤候选打分（用于透明核验协同过滤生效）。"""
+    scores = discover_mod.cf_scores(db, user_id=user_id)
+    ranked = sorted(scores.items(), key=lambda kv: -kv[1])
+    return {"user_id": user_id, "count": len(ranked), "scores": [{"arxiv_id": k, "cf_score": v} for k, v in ranked]}
 
 
 @router.get("/discover/watch")

@@ -65,3 +65,13 @@ jobs:
             echo "::error::疑似真实密钥"; exit 1
           fi
           echo "未发现明文密钥 ✓"
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 验证 Dockerfile 镜像构建与零密钥启动
+        run: |
+          docker build -t sciagent:ci .
+          docker run --rm -e LLM_MOCK=1 sciagent:ci \
+            python -c "import app.main as m; print('routes:', len(m.app.openapi()['paths']))"

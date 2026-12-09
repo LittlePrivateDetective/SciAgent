@@ -595,22 +595,132 @@ def _domains(text: str) -> set[str]:
     return {name for name, rule in _DOMAIN_RULES.items() if rule.search(text or "")}
 
 
-def _disliked(db: Session) -> set[str]:
-    rows = db.scalars(
-        select(RecommendFeedback.arxiv_id).where(RecommendFeedback.action == "dislike")
+_ACTION_WEIGHT = {"like": 1.0, "click": 0.4, "dislike": -1.0}
+_PRESET_USERS: list[dict[str, str]] = [
+    {"id": "default", "label": "默认研究者"},
+    {"id": "nlp_researcher", "label": "NLP / 大模型研究者"},
+    {"id": "multimodal_researcher", "label": "多模态研究者"},
+    {"id": "agent_researcher", "label": "Agent / RAG 研究者"},
+]
+
+
+def _norm_user(user_id: str) -> str:
+    return (user_id or "").strip() or "default"
+
+
+def _disliked(db: Session, user_id: str = "") -> set[str]:
+    stmt = select(RecommendFeedback.arxiv_id).where(RecommendFeedback.action == "dislike")
+    if user_id:
+        u = _norm_user(user_id)
+        if u == "default":
+            stmt = stmt.where(RecommendFeedback.actor.in_(["", "default"]))
+        else:
+            stmt = stmt.where(RecommendFeedback.actor == u)
+    return {r for r in db.scalars(stmt).all()}
+
+
+def _liked(db: Session, user_id: str = "") -> set[str]:
+    stmt = select(RecommendFeedback.arxiv_id).where(RecommendFeedback.action == "like")
+    if user_id:
+        u = _norm_user(user_id)
+        if u == "default":
+            stmt = stmt.where(RecommendFeedback.actor.in_(["", "default"]))
+        else:
+            stmt = stmt.where(RecommendFeedback.actor == u)
+    return {r for r in db.scalars(stmt).all()}
+
+
+def cf_scores(db: Session, user_id: str = "default",
+              candidate_ids: list[str] | None = None) -> dict[str, float]:
+    """基于 User-CF 余弦相似度的轻量协同过滤推荐打分（官方 1.4.3 第 4 点）。
+
+    利用 RecommendFeedback(actor, arxiv_id, action) 构造用户-论文偏好矩阵：
+    like=+1.0、click=+0.4、dislike=-1.0；对同一 (user, item) 取最新一次动作。
+    找出与目标用户品味相似的其他研究者（sim > 0），加权预测候选论文的协同分。
+    """
+    target = _norm_user(user_id)
+    rows = db.execute(
+        select(RecommendFeedback.actor, RecommendFeedback.arxiv_id, RecommendFeedback.action)
+        .order_by(RecommendFeedback.id.asc())
     ).all()
-    return {r for r in rows}
+    if not rows:
+        return {}
+
+    matrix: dict[str, dict[str, float]] = defaultdict(dict)
+    for actor, aid, action in rows:
+        w = _ACTION_WEIGHT.get((action or "").lower(), 0.0)
+        if w != 0.0 and aid:
+            matrix[_norm_user(actor)][aid] = w
+
+    t_vec = matrix.get(target)
+    if not t_vec or len(matrix) < 2:
+        return {}
+
+    t_norm = math.sqrt(sum(v * v for v in t_vec.values()))
+    if t_norm <= 0:
+        return {}
+
+    sims: dict[str, float] = {}
+    for other, o_vec in matrix.items():
+        if other == target:
+            continue
+        common = set(t_vec) & set(o_vec)
+        if not common:
+            continue
+        dot = sum(t_vec[k] * o_vec[k] for k in common)
+        o_norm = math.sqrt(sum(v * v for v in o_vec.values()))
+        if o_norm <= 0:
+            continue
+        sim = dot / (t_norm * o_norm)
+        if sim > 0:
+            sims[other] = sim
+
+    if not sims:
+        return {}
+
+    pool = set(candidate_ids) if candidate_ids is not None else {
+        aid for u in sims for aid in matrix[u] if aid not in t_vec
+    }
+    scores: dict[str, float] = {}
+    for aid in pool:
+        num = 0.0
+        den = 0.0
+        for other, sim in sims.items():
+            if aid in matrix[other]:
+                num += sim * matrix[other][aid]
+                den += sim
+        if den > 0:
+            scores[aid] = round(num / den, 4)
+    return scores
 
 
-def _liked(db: Session) -> set[str]:
-    rows = db.scalars(
-        select(RecommendFeedback.arxiv_id).where(RecommendFeedback.action == "like")
+def list_users(db: Session) -> list[dict]:
+    """列出内置科研方向预设用户 + 数据库中已有交互记录的用户。"""
+    rows = db.execute(
+        select(RecommendFeedback.actor, RecommendFeedback.action)
     ).all()
-    return {r for r in rows}
+    counts: dict[str, dict[str, int]] = defaultdict(lambda: {"like": 0, "dislike": 0, "click": 0})
+    for actor, action in rows:
+        u = _norm_user(actor)
+        if action in counts[u]:
+            counts[u][action] += 1
+
+    known = {p["id"]: p["label"] for p in _PRESET_USERS}
+    out: list[dict] = []
+    seen: set[str] = set()
+    for p in _PRESET_USERS:
+        uid = p["id"]
+        seen.add(uid)
+        out.append({"id": uid, "label": p["label"], **counts[uid]})
+    for uid in sorted(counts):
+        if uid not in seen:
+            out.append({"id": uid, "label": known.get(uid, uid), **counts[uid]})
+    return out
 
 
-def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "") -> dict:
-    """按库内兴趣主题找近期 arXiv 新论文，附推荐理由与 GitHub 代码标记。"""
+def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "",
+              user_id: str = "") -> dict:
+    """按库内兴趣主题 + 多用户 User-CF 协同过滤找近期 arXiv 新论文，附推荐理由与 GitHub 标记。"""
     t0 = time.time()
     topics = topics_from_library(db, doc_id)
     if not topics:
@@ -620,7 +730,8 @@ def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "") ->
     lib_titles = [d.title or d.filename for d in docs if (d.title or d.filename)]
     profile, idf = _interest_profile(db, doc_id)
     lib_idx = library_index(db)
-    disliked, liked = _disliked(db), _liked(db)
+    disliked, liked = _disliked(db, user_id), _liked(db, user_id)
+    cf_map = cf_scores(db, user_id) if user_id else cf_scores(db, "default")
 
     end = datetime.now()
     start = end - timedelta(days=max(7, min(days, 3650)))
@@ -677,11 +788,17 @@ def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "") ->
         it["in_library"] = False
         fresh.append(it)
 
-    # 有代码的加分而不是硬排序：官方要求"有代码优先推荐"，但一条遥感论文有 GitHub
-    # 也不该压过相关性 6.0 的 transformer 论文，所以是加权、不是分档。
+    # 有代码的加分 + User-CF 协同过滤加权融合
     for it in fresh:
-        it["score"] = round(it["relevance"] + (0.8 if it["github"] else 0.0)
-                            + (0.5 if it["liked"] else 0.0), 2)
+        cf_val = float(cf_map.get(it["arxiv_id"], 0.0))
+        it["cf_score"] = cf_val
+        it["score"] = round(
+            it["relevance"]
+            + (0.8 if it["github"] else 0.0)
+            + (0.5 if it["liked"] else 0.0)
+            + cf_val * 1.2,
+            2,
+        )
     fresh.sort(key=lambda x: x["score"], reverse=True)
     # 词法与摘要语义双门槛。实测网球负例 semantic=0.376、遥感负例=0.412，
     # 长文档 RAG 正例=0.499；低于阈值时宁可返回空，不再回退到弱相关候选。
@@ -701,6 +818,8 @@ def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "") ->
         "ok": True,
         "topics": topics,
         "window_days": days,
+        "user_id": _norm_user(user_id),
+        "cf_active": bool(cf_map),
         "items": fresh,
         "ms": int((time.time() - t0) * 1000),
         "source": "arxiv.org",
@@ -714,20 +833,27 @@ def feedback(db: Session, arxiv_id: str, action: str, reason: str = "", actor: s
         return {"ok": False, "error": "action 只能是 like / dislike / click"}
     if not arxiv_id:
         return {"ok": False, "error": "缺少 arXiv 编号"}
+    user_norm = _norm_user(actor)
     db.add(RecommendFeedback(arxiv_id=arxiv_id, action=action,
-                             reason=reason[:300], actor=actor))
+                             reason=reason[:300], actor=user_norm))
     db.commit()
-    return {"ok": True, "arxiv_id": arxiv_id, "action": action}
+    return {"ok": True, "arxiv_id": arxiv_id, "action": action, "user_id": user_norm}
 
 
-def feedback_stats(db: Session) -> dict:
-    rows = db.execute(
-        select(RecommendFeedback.action, RecommendFeedback.arxiv_id)
-    ).all()
+def feedback_stats(db: Session, user_id: str = "") -> dict:
+    stmt = select(RecommendFeedback.action, RecommendFeedback.arxiv_id)
+    if user_id:
+        u = _norm_user(user_id)
+        if u == "default":
+            stmt = stmt.where(RecommendFeedback.actor.in_(["", "default"]))
+        else:
+            stmt = stmt.where(RecommendFeedback.actor == u)
+    rows = db.execute(stmt).all()
     by_action: dict[str, set[str]] = defaultdict(set)
     for action, aid in rows:
         by_action[action].add(aid)
     return {
+        "user_id": _norm_user(user_id) if user_id else "all",
         "like": len(by_action["like"]),
         "dislike": len(by_action["dislike"]),
         "click": len(by_action["click"]),
