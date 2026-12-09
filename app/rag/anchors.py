@@ -93,6 +93,83 @@ def _supported(value: float, pool: list[float]) -> bool:
     return any(abs(v - value) <= tol for v in pool)
 
 
+# 互相对照的指标/角色词对：用于检测"数字都在原文里，但归属张冠李戴"的幻觉
+# 例如原文写"总参数 671B、激活 37B"，答案写"总参数 37B、激活 671B"。
+_CONTRAST_PAIRS: list[tuple[tuple[str, ...], tuple[str, ...]]] = [
+    (("总参数", "total parameter", "total params"), ("激活", "activated", "active parameter")),
+    (("β1", "beta1", "beta_1", "beta 1"), ("β2", "beta2", "beta_2", "beta 2")),
+    (("base 模型", "base model", "base版本", "base 版"), ("big 模型", "big model", "big版本", "big 版")),
+]
+
+
+def _nearest_role(text_low: str, start: int, end: int,
+                  role_a: tuple[str, ...], role_b: tuple[str, ...],
+                  radius: int) -> str | None:
+    """在数字位置 [start, end) 附近 ±radius 字符内找最近的对照角色（'a' 或 'b'）。"""
+    lo = max(0, start - radius)
+    hi = min(len(text_low), end + radius)
+    win = text_low[lo:hi]
+    rel_s = start - lo
+    rel_e = end - lo
+
+    def best_dist(keys: tuple[str, ...]) -> int | None:
+        best: int | None = None
+        for k in keys:
+            pos = win.find(k)
+            while pos != -1:
+                k_end = pos + len(k)
+                dist = 0 if (pos <= rel_e and k_end >= rel_s) else min(abs(pos - rel_e), abs(rel_s - k_end))
+                if best is None or dist < best:
+                    best = dist
+                pos = win.find(k, pos + 1)
+        return best
+
+    da = best_dist(role_a)
+    db = best_dist(role_b)
+    if da is None and db is None:
+        return None
+    if da is not None and (db is None or da < db):
+        return "a"
+    if db is not None and (da is None or db < da):
+        return "b"
+    return None
+
+
+def _check_number_bindings(answer_body: str, pool_text: str) -> list[str]:
+    """轻量数字-实体窗口绑核：按最近角色距离判定，仅当证据明确把该数字绑定到对立角色时才判错。"""
+    ans_low = answer_body.lower()
+    ev_low = pool_text.lower()
+    mismatches: list[str] = []
+
+    for m in _NUM_RE.finditer(answer_body):
+        raw = m.group(0)
+        val = _to_float(raw)
+        if val is None:
+            continue
+
+        for role_a, role_b in _CONTRAST_PAIRS:
+            claimed = _nearest_role(ans_low, m.start(), m.end(), role_a, role_b, radius=18)
+            if claimed is None:
+                continue
+            opposite = "b" if claimed == "a" else "a"
+
+            ev_roles: list[str] = []
+            for em in _NUM_RE.finditer(pool_text):
+                ev_val = _to_float(em.group(0))
+                if ev_val is not None and abs(ev_val - val) <= max(1e-6, 0.005 * abs(val)):
+                    r = _nearest_role(ev_low, em.start(), em.end(), role_a, role_b, radius=28)
+                    if r is not None:
+                        ev_roles.append(r)
+            if not ev_roles:
+                continue
+            if opposite in ev_roles and claimed not in ev_roles:
+                c_name = role_a[0] if claimed == "a" else role_b[0]
+                o_name = role_b[0] if claimed == "a" else role_a[0]
+                mismatches.append(f"{raw}({c_name}↔{o_name})")
+                break
+    return mismatches
+
+
 def verify(answer: str, evidence: list[dict], question: str = "") -> dict:
     """三重校验，返回可量化指标。
 
@@ -148,12 +225,19 @@ def verify(answer: str, evidence: list[dict], question: str = "") -> dict:
     pool = [v for _, v in _numbers(pool_text)] + _number_words(pool_text)
     q_pool = [v for _, v in _numbers(question)] if question else []
 
-    for raw, val in _numbers(_QUOTE_RE.sub(" ", answer)):
+    ans_clean_quotes = _QUOTE_RE.sub(" ", answer)
+    for raw, val in _numbers(ans_clean_quotes):
         checks += 1
         if _supported(val, pool) or _supported(val, q_pool):
             valid += 1
         else:
             bad_numbers.append(raw)
+
+    # ---- 3b) 数字-实体窗口绑核（对抗 671B/37B 或 β1/β2 张冠李戴） ----
+    ans_for_bind = _RE_FILENAME.sub(" ", _RE_ARXIV_LIKE.sub(" ", REF_RE.sub(" ", ANCHOR_RE.sub(" ", ans_clean_quotes))))
+    bad_bindings = _check_number_bindings(ans_for_bind, pool_text)
+    if bad_bindings:
+        checks += len(bad_bindings)
 
     total = checks
     return {
@@ -164,6 +248,7 @@ def verify(answer: str, evidence: list[dict], question: str = "") -> dict:
         "invalid_anchors": bad_anchors,
         "invalid_refs": bad_refs,
         "bad_numbers": bad_numbers[:12],
+        "bad_bindings": bad_bindings[:8],
         "cleaned": cleaned,
         "has_citation": bool(refs or anchors),
     }

@@ -84,8 +84,38 @@ def render_figure_png(pdf_path: str, page_no: int, caption_bbox: str, kind: str,
         doc.close()
 
 
+def render_bbox_png(pdf_path: str, page_no: int, bbox: str,
+                    pad: float = 8.0, dpi: int = 200) -> bytes:
+    """按任意块 bbox 裁剪高清 PNG（供公式 VLM 转 LaTeX 等按需识别使用）。"""
+    x0, y0, x1, y1 = (float(v) for v in (bbox or "0,0,0,0").split(","))
+    doc = pymupdf.open(pdf_path)
+    try:
+        if not (1 <= page_no <= doc.page_count):
+            raise ValueError(f"页码越界：{page_no}/{doc.page_count}")
+        page = doc[page_no - 1]
+        clip = pymupdf.Rect(
+            max(page.rect.x0, x0 - pad),
+            max(page.rect.y0, y0 - pad),
+            min(page.rect.x1, x1 + pad),
+            min(page.rect.y1, y1 + pad),
+        )
+        if clip.is_empty or clip.width < 2 or clip.height < 2:
+            raise ValueError("公式区域 bbox 无效")
+        pix = page.get_pixmap(clip=clip, dpi=dpi, colorspace=pymupdf.csRGB, alpha=False)
+        return pix.tobytes("png")
+    finally:
+        doc.close()
+
+
 def cache_path(root: Path, doc_id: str, chunk_id: str, dpi: int = CROP_DPI) -> Path | None:
     try:
         return root / "cache" / "figures" / f"{doc_id}_{chunk_id}_{dpi}.png"
     except Exception:  # noqa: BLE001 不可写目录退化成每次现裁
+        return None
+
+
+def formula_cache_path(root: Path, doc_id: str, chunk_id: str) -> Path | None:
+    try:
+        return root / "cache" / "formula_latex" / f"{doc_id}_{chunk_id}.tex"
+    except Exception:  # noqa: BLE001
         return None

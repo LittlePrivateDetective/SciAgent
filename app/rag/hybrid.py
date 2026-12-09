@@ -646,46 +646,85 @@ def _scope_hits(hits: list[Hit], doc_ids: list[str] | None) -> list[Hit]:
 
 
 def _ensure_mentioned_docs(hits: list[Hit], query: str, top_k: int,
-                           doc_ids: list[str] | None = None) -> list[Hit]:
-    """问题点名了某几篇（GPT-1/2/3、BERT、T5…）时，保证每篇都进证据。
+                           doc_ids: list[str] | None = None,
+                           pool: list[Hit] | None = None) -> list[Hit]:
+    """多篇对比或问题点名多篇（GPT-1/2/3、BERT、T5…）时，保证每篇达到最小证据配额。
 
     为什么不能只靠召回加权：加权发生在重排之前，而 cross-encoder 只看"这段文字
     与问题的字面相关性"——GPT-1 原文从不自称 GPT-1，重排会给它低分，把加权效果
-    全部抵消。对比题恰恰要求"点到的每篇都得有证据"，否则只能答"未提及"。
+    全部抵消。对比题恰恰要求"涉及的每篇都得有保底证据"，否则只能答"未提及"。
     """
-    wanted = _alias_boosts(query)
+    wanted_order: list[str] = list(_alias_boosts(query).keys())
     if doc_ids:
-        wanted = {d: score for d, score in wanted.items() if d in set(doc_ids)}
-    if not wanted:
+        allowed = set(doc_ids)
+        wanted_order = [d for d in wanted_order if d in allowed]
+        # 用户显式限定 2–6 篇文献做对比时，即使问句未写别名也给每篇保底配额
+        if 2 <= len(doc_ids) <= 6:
+            for d in doc_ids:
+                if d not in wanted_order:
+                    wanted_order.append(d)
+    if not wanted_order:
         return _scope_hits(hits, doc_ids)
 
-    present = {h.doc_id for h in hits}
-    missing = [d for d in wanted if d not in present]
-    if not missing:
-        return hits
+    # 2–4 篇对比且预算充足时，每篇保底 2 条；否则每篇保底 1 条
+    min_per_doc = 2 if (2 <= len(wanted_order) <= 4 and top_k >= len(wanted_order) * 2) else 1
+
+    counts: dict[str, int] = {}
+    for h in hits:
+        counts[h.doc_id] = counts.get(h.doc_id, 0) + 1
+
+    need_docs = [d for d in wanted_order if counts.get(d, 0) < min_per_doc]
+    if not need_docs:
+        return _scope_hits(hits, doc_ids)
+
+    existing_ids = {h.chunk_id for h in hits}
+    pool_by_doc: dict[str, list[Hit]] = {}
+    for h in (pool or []):
+        if h.chunk_id not in existing_ids:
+            pool_by_doc.setdefault(h.doc_id, []).append(h)
 
     extra: list[Hit] = []
-    for doc_id in missing[:4]:
-        got = search(query, [doc_id], top_k=2)
-        extra.extend(got[:2])
+    for doc_id in need_docs[:6]:
+        deficit = min_per_doc - counts.get(doc_id, 0)
+        picked = pool_by_doc.get(doc_id, [])[:deficit]
+        if len(picked) < deficit:
+            got = search(query, [doc_id], top_k=max(2, min_per_doc))
+            picked_ids = existing_ids | {h.chunk_id for h in picked}
+            for g in got:
+                if g.chunk_id not in picked_ids:
+                    picked.append(g)
+                    picked_ids.add(g.chunk_id)
+                if len(picked) >= deficit:
+                    break
+        extra.extend(picked[:deficit])
 
     if not extra:
-        return hits
+        return _scope_hits(hits, doc_ids)
 
-    merged = hits + extra
-    merged.sort(key=lambda h: h.score, reverse=True)
-    # 点名文献至少保 1 条，再按分数补满
-    forced = [h for h in extra if h.doc_id not in present]
-    keep = forced[: len(missing)] + [h for h in merged if h not in forced]
-    seen: set[str] = set()
-    out: list[Hit] = []
-    for h in keep:
+    # 先按每篇目标文献保底 min_per_doc 条挑出必留集合，剩余名额按原顺序/分数补齐
+    merged = list(hits) + extra
+    forced: list[Hit] = []
+    forced_ids: set[str] = set()
+    kept_counts: dict[str, int] = {}
+    for d in wanted_order:
+        for h in merged:
+            if h.doc_id != d or h.chunk_id in forced_ids:
+                continue
+            forced.append(h)
+            forced_ids.add(h.chunk_id)
+            kept_counts[d] = kept_counts.get(d, 0) + 1
+            if kept_counts[d] >= min_per_doc:
+                break
+
+    out: list[Hit] = list(forced[:top_k])
+    seen: set[str] = {h.chunk_id for h in out}
+    for h in merged:
+        if len(out) >= top_k:
+            break
         if h.chunk_id in seen:
             continue
         seen.add(h.chunk_id)
         out.append(h)
-        if len(out) >= top_k:
-            break
     return _scope_hits(out, doc_ids)
 
 
@@ -883,7 +922,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     prof["rerank_hits"] = len(remote or [])
     prof["rerank_by"] = "api" if remote else "local" 
     if remote:
-        final = _ensure_mentioned_docs(remote[:top_k], query, top_k, doc_ids)
+        final = _ensure_mentioned_docs(remote[:top_k], query, top_k, doc_ids, pool=remote)
         # 补位用的表格池：优先用重排给过分数的，其次退回召回阶段的词法分。
         # 不能只从 remote 里挑——实测 Table 1 在重排前 24 名之外，
         # 只认 remote 的话这条规则等于没生效（D-67 复测发现的第二轮问题）。
@@ -912,7 +951,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     reranked = sorted(hits, key=local_score, reverse=True)
     for h in reranked:
         h.score = local_score(h)
-    out = _ensure_mentioned_docs(reranked[:top_k], query, top_k, doc_ids)
+    out = _ensure_mentioned_docs(reranked[:top_k], query, top_k, doc_ids, pool=reranked)
     out = _ensure_table_slot(query, out, reranked, top_k)
     scoped = _stitch(out, stitch_n) if stitch_n else out
     return _scope_hits(scoped, doc_ids)

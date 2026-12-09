@@ -86,6 +86,55 @@ def _ocr_tesseract(png: bytes) -> str:
         return ""
 
 
+def _clean_latex(raw: str) -> str:
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        lines = [ln for ln in s.splitlines() if not ln.strip().startswith("```")]
+        s = "\n".join(lines).strip()
+    if s.startswith("$$") and s.endswith("$$") and len(s) > 4:
+        s = s[2:-2].strip()
+    elif s.startswith("$") and s.endswith("$") and len(s) > 2:
+        s = s[1:-1].strip()
+    return s
+
+
+def ocr_formula_latex(png: bytes) -> str:
+    """将裁剪后的公式图片转为纯 LaTeX 表达式（按需调用 VLM，不配置时返回空串）。"""
+    if not (settings.vlm_base_url and settings.vlm_api_key and settings.vlm_model):
+        return ""
+    b64 = base64.b64encode(png).decode()
+    payload = {
+        "model": settings.vlm_model,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": (
+                            "请把图片中的数学公式精确转写为标准 LaTeX 公式源码。"
+                            "只输出公式本身，不要包含 $$、$、Markdown 代码块标记、编号或任何解释。"
+                        ),
+                    },
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}},
+                ],
+            }
+        ],
+        "temperature": 0,
+        "max_tokens": 512,
+    }
+    with httpx.Client(timeout=60) as client:
+        resp = client.post(
+            f"{settings.vlm_base_url.rstrip('/')}/chat/completions",
+            headers={"Authorization": f"Bearer {settings.vlm_api_key}"},
+            json=payload,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        raw = (data.get("choices") or [{}])[0].get("message", {}).get("content", "") or ""
+        return _clean_latex(raw)
+
+
 def ocr_page(path: str, page_no: int) -> str:
     """返回该页 OCR 文本；三者都不可用时返回空串（上层据此标记"需人工核对"）。"""
     png = _render_png(path, page_no)

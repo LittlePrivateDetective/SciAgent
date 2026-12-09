@@ -59,7 +59,14 @@ from app.rag.bilingual import (
 )
 from app.rag.citation_graph import build_graph as build_citation_graph
 from app.rag.citation_graph import invalidate as invalidate_graph
-from app.parse.figure_crop import CROP_DPI, cache_path as figure_cache_path, render_figure_png
+from app.parse.figure_crop import (
+    CROP_DPI,
+    cache_path as figure_cache_path,
+    formula_cache_path,
+    render_bbox_png,
+    render_figure_png,
+)
+from app.parse.ocr import ocr_formula_latex
 from app.parse.structure import render_page_png
 from app.pipeline.ingest import (
     delete_document,
@@ -609,6 +616,74 @@ def get_figure_image(doc_id: str, chunk_id: str, db: Session = Depends(get_db)):
             log.debug("图/表缓存写入失败 %s：%s", cache, exc)
     return Response(content=png, media_type="image/png",
                     headers={"Cache-Control": "public, max-age=86400"})
+
+
+@router.get("/documents/{doc_id}/formulas/{chunk_id}/latex")
+def get_formula_latex(
+    doc_id: str,
+    chunk_id: str,
+    refresh: bool = False,
+    force: bool = False,
+    db: Session = Depends(get_db),
+):
+    """按需将公式块裁剪并经 VLM 识别为标准 LaTeX 源码（落盘缓存）。
+
+    未配置 VLM 或处于离线模式时优雅降级为原始文本，绝不报错 500。
+    """
+    doc = db.get(Document, doc_id)
+    if not doc:
+        raise HTTPException(404, "文档不存在")
+    chunk = db.get(Chunk, chunk_id)
+    if not chunk or chunk.doc_id != doc_id:
+        raise HTTPException(404, "公式块不存在")
+    if chunk.kind != "formula" and not force:
+        raise HTTPException(400, "该段落不是公式块（如需强制识别请传 force=true）")
+
+    cache = formula_cache_path(settings.data_path, doc_id, chunk_id)
+    if not refresh and cache is not None and cache.exists():
+        try:
+            cached_tex = cache.read_text(encoding="utf-8").strip()
+            if cached_tex:
+                return {
+                    "doc_id": doc_id,
+                    "chunk_id": chunk_id,
+                    "page": chunk.page,
+                    "latex": cached_tex,
+                    "raw_text": chunk.text,
+                    "cached": True,
+                    "source": "vlm",
+                }
+        except OSError:
+            pass
+
+    latex = ""
+    source = "text_fallback"
+    if not runtime.is_offline() and not settings.llm_mock:
+        try:
+            src = resolve_doc_file(doc)
+            if src is not None:
+                png = render_bbox_png(str(src), chunk.page, chunk.bbox)
+                latex = ocr_formula_latex(png)
+                if latex:
+                    source = "vlm"
+                    if cache is not None:
+                        try:
+                            cache.parent.mkdir(parents=True, exist_ok=True)
+                            cache.write_text(latex, encoding="utf-8")
+                        except OSError:
+                            pass
+        except Exception as exc:  # noqa: BLE001 VLM 失败降级为原文
+            log.warning("公式 LaTeX 识别失败 doc=%s chunk=%s: %s", doc_id, chunk_id, exc)
+
+    return {
+        "doc_id": doc_id,
+        "chunk_id": chunk_id,
+        "page": chunk.page,
+        "latex": latex or chunk.text,
+        "raw_text": chunk.text,
+        "cached": False,
+        "source": source,
+    }
 
 
 @router.get("/documents/{doc_id}/pages")

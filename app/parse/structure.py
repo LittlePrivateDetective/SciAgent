@@ -604,6 +604,28 @@ def _dedupe_adjacent_headings(blocks: list[Block]) -> list[Block]:
     return out
 
 
+def _is_numeric_table_line(txt: str) -> bool:
+    """判断单行是不是纯表格数值行（如 `82.05 72.23 26.88`、`9.65 27.62`）。
+
+    T5 论文第 24 页实测：大表格下方的正文段落与上方纯数值行垂直距离很近，
+    若不切断，数值行会和正文粘进同一个 chunk，导致向量/BM25 检索严重污染。
+    """
+    s = (txt or "").strip()
+    if not s:
+        return False
+    compact = re.sub(r"\s+", "", s)
+    if len(compact) < 3:
+        return False
+    nums = re.findall(r"\d+(?:\.\d+)?%?", s)
+    if not nums:
+        return False
+    has_decimal = any("." in n for n in nums)
+    if not has_decimal and len(nums) < 2:
+        return False
+    alpha_cjk = len(re.findall(r"[A-Za-z\u4e00-\u9fff]", compact))
+    return alpha_cjk <= 4 and (alpha_cjk / len(compact)) <= 0.25
+
+
 def _merge_lines(lines: list[Line], width: float, two_col: bool) -> list[Block]:
     """同栏、同字号、垂直相邻的行合并为一个区块。
 
@@ -696,6 +718,11 @@ def _merge_lines(lines: list[Line], width: float, two_col: bool) -> list[Block]:
         # 只差一个 bold，不断开的话"3.2 Fine-tuning BERT"会被并进正文而消失。
         # 作者名同样是加粗短行，但它们在"题目—摘要"区间里，已由版面规则排除。
         if heading_like and not ln.bold:
+            flush()
+            buf.append(ln)
+            continue
+        # 表格纯数字行与正常正文之间硬切分，防止大表格数值污染相邻正文块
+        if not same_line and _is_numeric_table_line(prev.text) != _is_numeric_table_line(ln.text):
             flush()
             buf.append(ln)
             continue
