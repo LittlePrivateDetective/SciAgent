@@ -1503,6 +1503,21 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 .whist-title { font-size: 14px; font-weight: 700; color: #0f172a; line-height: 1.45; margin-bottom: 4px; }
 .whist-meta { font-size: 12px; color: #64748b; margin-bottom: 10px; }
 .whist-acts { display: flex; gap: 8px; }
+
+/* 右栏空状态「正在阅读」文献下拉选择器：长标题优雅省略号 + 支持搜索一键切换 */
+.ceg-doc-pick {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 6px;
+}
+.ceg-doc-lbl {
+  flex: none; font-size: 12.5px; font-weight: 700; color: #0f172a; white-space: nowrap;
+}
+.ceg-doc-sel { flex: 1; min-width: 0; }
+.ceg-doc-sel .el-select__wrapper {
+  border-radius: 7px; background: #fff; font-weight: 600;
+}
+.ceg-doc-sel .el-select__selected-item {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .cap-trend-t { font-weight: 700; margin-right: 8px; }
 .cap-warn {
   margin-top: 10px; font-size: 12.5px; line-height: 1.65; color: #b42318;

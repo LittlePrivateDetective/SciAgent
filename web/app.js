@@ -3715,6 +3715,11 @@ const app = createApp({
       await this.openDoc(d);
     },
 
+    async openDocById(id) {
+      const d = this.docs.find((x) => x.id === id);
+      if (d && d.id !== this.activeDocId) await this.openDoc(d);
+    },
+
     /* ---------------- 架构拓扑图（官方 1.6.2） ----------------
      * 后端只回四个格式的代码字符串，这里负责"选格式 → 复制/下载 → ECharts 预览 + 增量微调"。
      */

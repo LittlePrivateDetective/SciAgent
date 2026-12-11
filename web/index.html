@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=76" />
+  <link rel="stylesheet" href="/static/style.css?v=77" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -904,11 +904,18 @@
       <div class="chat-list" ref="chatList" :style="{ '--chat-scale': chatZoom / 100 }">
         <!-- 空状态引导：根据当前打开论文或已勾选多篇自动提供一键提问胶囊 -->
         <div v-if="!messages.length && !loading" class="chat-empty-guide">
-          <div class="ceg-title">
-            {{ selection.length >= 2
-               ? `已勾选 ${selection.length} 篇文献 · 支持跨文献对比问答`
-               : (activeDoc ? `正在阅读《${(activeDoc.title || activeDoc.filename).slice(0, 36)}》` : '选择一个问题开始科研问答') }}
+          <div v-if="selection.length >= 2" class="ceg-title">
+            已勾选 {{ selection.length }} 篇文献 · 支持跨文献对比问答
           </div>
+          <div v-else-if="docs.length" class="ceg-doc-pick">
+            <span class="ceg-doc-lbl">正在阅读</span>
+            <el-select :model-value="activeDocId" size="small" filterable class="ceg-doc-sel"
+                       :title="activeDoc ? (activeDoc.title || activeDoc.filename) : ''"
+                       placeholder="选择一篇文献开始提问" @change="openDocById">
+              <el-option v-for="d in docs" :key="d.id" :label="d.title || d.filename" :value="d.id"></el-option>
+            </el-select>
+          </div>
+          <div v-else class="ceg-title">选择一个问题开始科研问答</div>
           <div class="ceg-sub">所有回答均附原文句级锚点与数值核验，支持多轮追问与划词问 AI</div>
           <div class="ceg-chips">
             <button v-for="(p, idx) in quickPrompts" :key="idx" type="button" class="ceg-chip"
@@ -1494,6 +1501,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=87"></script>
+<script defer src="/static/app.js?v=88"></script>
 </body>
 </html>
