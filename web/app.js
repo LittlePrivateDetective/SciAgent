@@ -313,6 +313,19 @@ const app = createApp({
       thinkDeep: true,
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
       wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
+      // 写作多会话工作区 + 生成记录历史（自动持久化到 localStorage）
+      wrSessions: [],
+      wrActiveId: "",
+      wrHistory: [],
+      wrHistOpen: false,
+      wrHistFilter: "all",
+      // 全界面阅读字号 / 视图缩放（%）
+      writeZoom: 100,
+      chatZoom: 100,
+      graphZoom: 100,
+      // 右侧智能问答多开会话
+      chatSessions: [],
+      chatActiveId: "",
       // 架构拓扑图（1.6.2）+ 数据图表与图注（1.6.3）：两块共用一套代码/预览布局
       wv: {
         idea: "", tLang: "zh", refine: "", rLoading: false,
@@ -542,6 +555,10 @@ const app = createApp({
       const f = (CHART_FMTS[c.kind] || []).find((x) => x.k === c.format);
       return `${kind} · ${f ? f.label : c.format}`;
     },
+    filteredWriteHistory() {
+      if (this.wrHistFilter === "all") return this.wrHistory;
+      return this.wrHistory.filter((x) => x.kind === this.wrHistFilter);
+    },
   },
   mounted() {
     // 冷启动预热：云平台上服务空闲会休眠，唤醒后第一个请求要多等 20–40 秒。
@@ -571,6 +588,8 @@ const app = createApp({
     }
     this.loadInfo();
     this.loadDocs();
+    this.restoreZooms();
+    this.restoreWriteWorkspace();
     this.restoreChatState();
     // 回答正文内 [pN ▸] 锚点徽标悬停预览原句（类似 Perplexity / NotebookLM 体验）
     document.addEventListener("mouseover", (e) => {
@@ -2641,32 +2660,157 @@ const app = createApp({
           meta: m.meta || "",
           evidence: (m.evidence || []).slice(0, 14),
           verify: m.verify || {},
+          avlFixed: !!m.avlFixed,
           thinking: (m.thinking || []).slice(0, 8),
           showAllEv: false,
         }));
-        localStorage.setItem("sciagent.chat.v1", JSON.stringify(keep));
+        const cur = this.chatSessions.find((s) => s.id === this.chatActiveId);
+        if (cur) {
+          cur.messages = keep;
+          const firstUser = keep.find((m) => m.role === "user" && (m.rawText || "").trim());
+          if (firstUser) cur.title = firstUser.rawText.trim().slice(0, 18);
+          cur.updatedAt = Date.now();
+        }
+        localStorage.setItem("sciagent.chat.sessions.v2", JSON.stringify({
+          activeId: this.chatActiveId,
+          sessions: this.chatSessions.slice(0, 10),
+        }));
       } catch (e) {
         /* 隐私模式或配额满时静默忽略 */
       }
     },
 
+    _hydrateChatMsgs(arr) {
+      const list = (Array.isArray(arr) ? arr : []).map((m) => reactive({
+        ...m,
+        id: m.id || ++this.msgSeq,
+        reasonText: "",
+        reasonChars: 0,
+        reasonOpen: false,
+        showAllEv: false,
+      }));
+      if (list.length) {
+        this.msgSeq = Math.max(this.msgSeq, ...list.map((m) => Number(m.id) || 0));
+      }
+      return list;
+    },
+
     restoreChatState() {
       try {
-        const raw = localStorage.getItem("sciagent.chat.v1");
-        if (!raw) return;
-        const arr = JSON.parse(raw);
-        if (!Array.isArray(arr) || !arr.length) return;
-        this.messages = arr.map((m) => reactive({
-          ...m,
-          id: m.id || ++this.msgSeq,
-          reasonText: "",
-          reasonChars: 0,
-          reasonOpen: false,
-          showAllEv: false,
-        }));
-        this.msgSeq = Math.max(this.msgSeq, ...this.messages.map((m) => Number(m.id) || 0));
+        const rawV2 = localStorage.getItem("sciagent.chat.sessions.v2");
+        if (rawV2) {
+          const parsed = JSON.parse(rawV2);
+          if (parsed && Array.isArray(parsed.sessions) && parsed.sessions.length) {
+            this.chatSessions = parsed.sessions;
+            const target = this.chatSessions.find((s) => s.id === parsed.activeId) || this.chatSessions[0];
+            this.chatActiveId = target.id;
+            this.messages = this._hydrateChatMsgs(target.messages);
+            return;
+          }
+        }
+        let legacy = [];
+        const rawV1 = localStorage.getItem("sciagent.chat.v1");
+        if (rawV1) {
+          const arr = JSON.parse(rawV1);
+          if (Array.isArray(arr) && arr.length) legacy = arr;
+        }
+        const firstUser = legacy.find((m) => m.role === "user" && (m.rawText || "").trim());
+        const s0 = {
+          id: "c_" + Date.now().toString(36),
+          title: firstUser ? firstUser.rawText.trim().slice(0, 18) : "对话 1",
+          updatedAt: Date.now(),
+          messages: legacy,
+        };
+        this.chatSessions = [s0];
+        this.chatActiveId = s0.id;
+        this.messages = this._hydrateChatMsgs(legacy);
       } catch (e) {
-        /* 缓存格式异常时静默跳过 */
+        const s0 = { id: "c_" + Date.now().toString(36), title: "对话 1", updatedAt: Date.now(), messages: [] };
+        this.chatSessions = [s0];
+        this.chatActiveId = s0.id;
+        this.messages = [];
+      }
+    },
+
+    newChatSession() {
+      if (this.loading) {
+        ElementPlus.ElMessage.warning("请等待当前回答完成后再新开对话");
+        return;
+      }
+      this.saveChatState();
+      const idx = this.chatSessions.length + 1;
+      const s = {
+        id: "c_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        title: `对话 ${idx}`,
+        updatedAt: Date.now(),
+        messages: [],
+      };
+      this.chatSessions.push(s);
+      this.chatActiveId = s.id;
+      this.messages = [];
+      this.saveChatState();
+    },
+
+    switchChatSession(id) {
+      if (id === this.chatActiveId) return;
+      if (this.loading) {
+        ElementPlus.ElMessage.warning("正在生成回答，请稍后再切换对话");
+        return;
+      }
+      this.saveChatState();
+      const target = this.chatSessions.find((s) => s.id === id);
+      if (!target) return;
+      this.chatActiveId = target.id;
+      this.messages = this._hydrateChatMsgs(target.messages);
+      this.scrollChat();
+    },
+
+    closeChatSession(id) {
+      if (this.chatSessions.length <= 1) return;
+      if (this.loading && id === this.chatActiveId) {
+        ElementPlus.ElMessage.warning("正在生成回答，无法关闭当前对话");
+        return;
+      }
+      const idx = this.chatSessions.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      this.chatSessions.splice(idx, 1);
+      if (id === this.chatActiveId) {
+        const next = this.chatSessions[Math.max(0, idx - 1)] || this.chatSessions[0];
+        this.chatActiveId = next.id;
+        this.messages = this._hydrateChatMsgs(next.messages);
+      }
+      this.saveChatState();
+    },
+
+    /* ---------------- 全界面缩放控制（写作 / 问答 / 图谱） ---------------- */
+    restoreZooms() {
+      try {
+        const z = JSON.parse(localStorage.getItem("sciagent.zooms.v1") || "{}");
+        if (z.write >= 80 && z.write <= 140) this.writeZoom = z.write;
+        if (z.chat >= 85 && z.chat <= 135) this.chatZoom = z.chat;
+        if (z.graph >= 60 && z.graph <= 180) this.graphZoom = z.graph;
+      } catch (e) { /* ignore */ }
+    },
+    saveZooms() {
+      try {
+        localStorage.setItem("sciagent.zooms.v1", JSON.stringify({
+          write: this.writeZoom, chat: this.chatZoom, graph: this.graphZoom,
+        }));
+      } catch (e) { /* ignore */ }
+    },
+    setWriteZoom(v) {
+      this.writeZoom = Math.max(80, Math.min(140, Math.round(v)));
+      this.saveZooms();
+    },
+    setChatZoom(v) {
+      this.chatZoom = Math.max(85, Math.min(135, Math.round(v)));
+      this.saveZooms();
+    },
+    setGraphZoom(v) {
+      this.graphZoom = Math.max(60, Math.min(180, Math.round(v)));
+      this.saveZooms();
+      if (_chart && this.centerView === "graph") {
+        _chart.setOption({ series: [{ zoom: this.graphZoom / 100 }] });
       }
     },
 
@@ -3152,27 +3296,308 @@ const app = createApp({
       if (v === "reader" && this.activeDoc && this.tl.page !== this.page) this.loadTextLayer();
     },
 
+    /* ---------------- 写作多会话工作区 & 生成历史记录 ---------------- */
+    _blankWriteSession(num = 1) {
+      return {
+        id: "w_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        title: `写作 ${num}`,
+        updatedAt: Date.now(),
+        tab: "outline",
+        idea: "",
+        lang: "en",
+        outlineResult: null,
+        topoIdea: "",
+        tLang: "zh",
+        tFmt: "mermaid",
+        topoResult: null,
+        csv: "",
+        cKind: "bar",
+        cFmt: "mermaid",
+        cTitle: "实验结果",
+        chartResult: null,
+      };
+    },
+
+    _deriveWriteTitle(s) {
+      const t = (s.outlineResult && s.outlineResult.title)
+        || (s.topoResult && s.topoResult.title)
+        || (s.chartResult && s.chartResult.title)
+        || (s.idea || "").trim()
+        || (s.topoIdea || "").trim();
+      return t ? t.slice(0, 18) : (s.title || "新建写作");
+    },
+
+    _syncActiveWriteSession() {
+      const cur = this.wrSessions.find((s) => s.id === this.wrActiveId);
+      if (!cur) return;
+      cur.tab = this.wr.tab;
+      cur.idea = this.wr.idea;
+      cur.lang = this.wr.lang;
+      cur.outlineResult = this.wr.result;
+      cur.topoIdea = this.wv.idea;
+      cur.tLang = this.wv.tLang;
+      cur.tFmt = this.wv.tFmt;
+      cur.topoResult = this.wv.topology;
+      cur.csv = this.wv.csv;
+      cur.cKind = this.wv.cKind;
+      cur.cFmt = this.wv.cFmt;
+      cur.cTitle = this.wv.cTitle;
+      cur.chartResult = this.wv.chart;
+      cur.title = this._deriveWriteTitle(cur);
+      cur.updatedAt = Date.now();
+    },
+
+    _applyWriteSession(s) {
+      if (!s) return;
+      this.wr.tab = s.tab || "outline";
+      this.wr.idea = s.idea || "";
+      this.wr.lang = s.lang || "en";
+      this.wr.result = s.outlineResult || null;
+      this.wr.error = "";
+      this.wv.idea = s.topoIdea || "";
+      this.wv.tLang = s.tLang || "zh";
+      this.wv.tFmt = s.tFmt || "mermaid";
+      this.wv.topology = s.topoResult || null;
+      this.wv.tError = "";
+      this.wv.refine = "";
+      this.wv.csv = s.csv || "";
+      this.wv.cKind = s.cKind || "bar";
+      this.wv.cFmt = s.cFmt || "mermaid";
+      this.wv.cTitle = s.cTitle || "实验结果";
+      this.wv.chart = s.chartResult || null;
+      this.wv.cError = "";
+      this.wv.chartStale = false;
+      this.$nextTick(() => {
+        if (this.wr.tab === "topology" && this.wv.topology) this.renderTopoChart();
+        if (this.wr.tab === "chart" && this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
+      });
+    },
+
+    saveWriteSessions() {
+      try {
+        this._syncActiveWriteSession();
+        localStorage.setItem("sciagent.write.sessions.v1", JSON.stringify({
+          activeId: this.wrActiveId,
+          sessions: this.wrSessions.slice(0, 8),
+        }));
+      } catch (e) { /* 配额满时静默忽略 */ }
+    },
+
+    restoreWriteWorkspace() {
+      try {
+        const rawH = localStorage.getItem("sciagent.write.history.v1");
+        if (rawH) {
+          const arr = JSON.parse(rawH);
+          if (Array.isArray(arr)) this.wrHistory = arr.slice(0, 25);
+        }
+      } catch (e) { this.wrHistory = []; }
+      try {
+        const rawS = localStorage.getItem("sciagent.write.sessions.v1");
+        if (rawS) {
+          const parsed = JSON.parse(rawS);
+          if (parsed && Array.isArray(parsed.sessions) && parsed.sessions.length) {
+            this.wrSessions = parsed.sessions;
+            const cur = this.wrSessions.find((s) => s.id === parsed.activeId) || this.wrSessions[0];
+            this.wrActiveId = cur.id;
+            this._applyWriteSession(cur);
+            return;
+          }
+        }
+      } catch (e) { /* ignore */ }
+      const s0 = this._blankWriteSession(1);
+      this.wrSessions = [s0];
+      this.wrActiveId = s0.id;
+    },
+
+    newWriteSession(patch = null) {
+      this.saveWriteSessions();
+      const s = Object.assign(this._blankWriteSession(this.wrSessions.length + 1), patch || {});
+      s.title = this._deriveWriteTitle(s);
+      this.wrSessions.push(s);
+      this.wrActiveId = s.id;
+      this._applyWriteSession(s);
+      this.saveWriteSessions();
+    },
+
+    switchWriteSession(id) {
+      if (id === this.wrActiveId) return;
+      this.saveWriteSessions();
+      const target = this.wrSessions.find((s) => s.id === id);
+      if (!target) return;
+      this.wrActiveId = target.id;
+      this._applyWriteSession(target);
+      this.saveWriteSessions();
+    },
+
+    closeWriteSession(id) {
+      if (this.wrSessions.length <= 1) return;
+      const idx = this.wrSessions.findIndex((s) => s.id === id);
+      if (idx < 0) return;
+      this.wrSessions.splice(idx, 1);
+      if (id === this.wrActiveId) {
+        const next = this.wrSessions[Math.max(0, idx - 1)] || this.wrSessions[0];
+        this.wrActiveId = next.id;
+        this._applyWriteSession(next);
+      }
+      this.saveWriteSessions();
+    },
+
+    pushWriteHistory(kind, title, meta, payload) {
+      const item = {
+        id: "h_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        kind,
+        title: (title || "未命名生成").slice(0, 60),
+        meta: meta || "",
+        ts: Date.now(),
+        payload,
+      };
+      this.wrHistory.unshift(item);
+      if (this.wrHistory.length > 25) this.wrHistory.length = 25;
+      this.saveWriteHistory();
+    },
+
+    saveWriteHistory() {
+      try {
+        localStorage.setItem("sciagent.write.history.v1", JSON.stringify(this.wrHistory.slice(0, 25)));
+      } catch (e) {
+        try {
+          localStorage.setItem("sciagent.write.history.v1", JSON.stringify(this.wrHistory.slice(0, 10)));
+        } catch (_) { /* ignore */ }
+      }
+    },
+
+    deleteWriteHistory(id) {
+      this.wrHistory = this.wrHistory.filter((x) => x.id !== id);
+      this.saveWriteHistory();
+    },
+
+    clearWriteHistory() {
+      this.wrHistory = [];
+      this.saveWriteHistory();
+      ElementPlus.ElMessage.success("已清空写作生成记录");
+    },
+
+    restoreWriteHistory(item, openNew = false) {
+      if (!item || !item.payload) return;
+      const p = item.payload;
+      if (openNew) {
+        const patch = { tab: item.kind };
+        if (item.kind === "outline") {
+          patch.idea = p.idea || "";
+          patch.lang = p.lang || "en";
+          patch.outlineResult = p.result;
+        } else if (item.kind === "topology") {
+          patch.topoIdea = p.idea || "";
+          patch.tLang = p.lang || "zh";
+          patch.topoResult = p.result;
+        } else {
+          patch.csv = p.csv || "";
+          patch.cKind = p.cKind || "bar";
+          patch.cFmt = p.cFmt || "mermaid";
+          patch.cTitle = p.cTitle || "实验结果";
+          patch.chartResult = p.result;
+        }
+        this.newWriteSession(patch);
+      } else {
+        this.wr.tab = item.kind;
+        if (item.kind === "outline") {
+          this.wr.idea = p.idea || this.wr.idea;
+          this.wr.lang = p.lang || "en";
+          this.wr.result = p.result;
+        } else if (item.kind === "topology") {
+          this.wv.idea = p.idea || this.wv.idea;
+          this.wv.tLang = p.lang || "zh";
+          this.wv.topology = p.result;
+          this.$nextTick(() => this.renderTopoChart());
+        } else {
+          this.wv.csv = p.csv || this.wv.csv;
+          this.wv.cKind = p.cKind || "bar";
+          this.wv.cFmt = p.cFmt || "mermaid";
+          this.wv.cTitle = p.cTitle || "实验结果";
+          this.wv.chart = p.result;
+          this.wv.chartStale = false;
+          this.$nextTick(() => {
+            if (this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
+          });
+        }
+        this.saveWriteSessions();
+      }
+      this.wrHistOpen = false;
+      ElementPlus.ElMessage.success(openNew ? "已在新会话中打开该记录" : "已恢复到当前写作会话");
+    },
+
+    fmtHistTime(ts) {
+      if (!ts) return "";
+      const d = new Date(ts);
+      const pad = (n) => String(n).padStart(2, "0");
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    },
+
     /* ---------------- 写作 Copilot（官方 1.6.1） ---------------- */
 
     switchWriteTab(tab) {
       this.wr.tab = tab;
+      this.saveWriteSessions();
       this.$nextTick(() => {
         if (tab === "topology" && this.wv.topology) this.renderTopoChart();
         if (tab === "chart" && this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
       });
     },
 
-    /// 正文里的 [n] 变成可点徽章：悬停显示 GB/T 7714 条目，点一下直达原文或滚到 References。
+    /// 正文学术排版渲染：分段 + 要点列表 + 行内 [n] 可点徽章（悬停显示 GB/T 7714 条目）。
     citeHtml(text) {
-      const html = mdToHtml(text || "");
       const refMap = {};
       ((this.wr.result && this.wr.result.references) || []).forEach((r) => {
         refMap[String(r.index)] = r.gbt || r.title || "";
       });
-      return html.replace(/\[(\d{1,3})\]/g, (m, n) => {
-        const tip = refMap[n] ? ` title="${escHtml(refMap[n])}"` : "";
-        return `<span class="wcite" data-i="${n}"${tip}>[${n}]</span>`;
-      });
+      const inline = (raw) => {
+        let s = escHtml(raw || "");
+        s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+        s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+        // 支持 [1] 与 [1, 2] 组合引用，逐个拆成可点小徽章
+        s = s.replace(/\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/g, (m, grp) => {
+          return grp.split(/\s*,\s*/).map((n) => {
+            const tip = refMap[n] ? ` title="${escHtml(refMap[n])}"` : "";
+            return `<span class="wcite" data-i="${n}"${tip}>[${n}]</span>`;
+          }).join("");
+        });
+        return s;
+      };
+      const lines = String(text || "").split(/\r?\n/);
+      const out = [];
+      let para = [];
+      let listBuf = [];
+      const flushPara = () => {
+        if (!para.length) return;
+        out.push(`<p class="wp">${inline(para.join(" "))}</p>`);
+        para = [];
+      };
+      const flushList = () => {
+        if (!listBuf.length) return;
+        out.push(`<ul class="wp-list">${listBuf.join("")}</ul>`);
+        listBuf = [];
+      };
+      for (const rawLine of lines) {
+        const ln = rawLine.trim();
+        if (!ln) {
+          flushPara();
+          flushList();
+          continue;
+        }
+        const mBul = /^(?:[-•*]|\d+[.)、])\s+(.+)$/.exec(ln);
+        if (mBul) {
+          flushPara();
+          const mNum = /^(\d+[.)、])\s+/.exec(ln);
+          const lead = mNum ? `<span class="wp-li-num">${escHtml(mNum[1])}</span>` : `<span class="wp-li-dot"></span>`;
+          listBuf.push(`<li class="wp-li">${lead}<span class="wp-li-body">${inline(mBul[1])}</span></li>`);
+        } else {
+          flushList();
+          para.push(ln);
+        }
+      }
+      flushPara();
+      flushList();
+      return out.join("") || `<p class="wp">${inline(text || "")}</p>`;
     },
 
     jumpToRef(idx) {
@@ -3209,6 +3634,14 @@ const app = createApp({
           this.wr.result = null;
         } else {
           this.wr.result = r;
+          const ck = r.checks || {};
+          this.pushWriteHistory(
+            "outline",
+            r.title || idea,
+            `${this.wr.lang === "zh" ? "中文期刊" : "英文顶会"} · 命中 ${ck.cited_refs || 0}/${ck.refs_from_library || 0} 篇库内文献`,
+            { idea, lang: this.wr.lang || "en", result: r }
+          );
+          this.saveWriteSessions();
         }
       } catch (e) {
         this.wr.error = "请求失败，请检查服务是否在运行";
@@ -3272,6 +3705,14 @@ const app = createApp({
         } else {
           this.wv.topology = r;
           this.wv.tFmt = "mermaid";
+          const ck = r.checks || {};
+          this.pushWriteHistory(
+            "topology",
+            r.title || idea,
+            `${this.wv.tLang === "en" ? "英文顶会" : "中文节点"} · ${ck.node_count || 0} 节点 / ${ck.edge_count || 0} 边`,
+            { idea, lang: this.wv.tLang || "zh", result: r }
+          );
+          this.saveWriteSessions();
           await this.$nextTick();
           this.renderTopoChart();
         }
@@ -3316,6 +3757,14 @@ const app = createApp({
         } else {
           this.wv.topology = r;
           this.wv.refine = "";
+          const ck = r.checks || {};
+          this.pushWriteHistory(
+            "topology",
+            `${r.title || "架构图"}（微调）`,
+            `指令：${instruction.slice(0, 28)} · ${ck.node_count || 0} 节点`,
+            { idea: body.idea, lang: this.wv.tLang || "zh", result: r }
+          );
+          this.saveWriteSessions();
           await this.$nextTick();
           this.renderTopoChart();
           ElementPlus.ElMessage.success("已按指令微调架构图");
@@ -3593,6 +4042,13 @@ const app = createApp({
           this.wv.chart = r;
           this.wv.chartSvg = "";
           this.wv.chartStale = false;
+          this.pushWriteHistory(
+            "chart",
+            r.title || (this.wv.cTitle || "实验结果"),
+            `${r.rows || 0} 行 × ${(r.columns || []).length} 列 · ${this.chartResultLabel}`,
+            { csv, cKind: this.wv.cKind, cFmt: this.wv.cFmt, cTitle: this.wv.cTitle, result: r }
+          );
+          this.saveWriteSessions();
           await this.$nextTick();
           this.renderChartChart();
         }

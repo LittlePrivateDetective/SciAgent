@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=72" />
+  <link rel="stylesheet" href="/static/style.css?v=74" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -409,6 +409,11 @@
           </el-button>
           <el-button size="small" text @click="genSurvey" :loading="survey.loading">生成领域综述</el-button>
           <el-button size="small" text @click="openFutureWork" :loading="fw.loading">未来工作方向</el-button>
+          <div class="zoom-ctrl" title="图谱缩放（点击百分比复位 100%）">
+            <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
+            <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
+            <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
+          </div>
           <span v-if="graphLoading" class="graph-loading">计算中…</span>
         </div>
 
@@ -441,21 +446,60 @@
         </div>
       </div>
 
-      <!-- 写作 Copilot：idea → 论文框架（1.6.1）+ 架构拓扑图（1.6.2）+ 数据图表与图注（1.6.3） -->
+      <!-- 写作 Copilot：多会话工作台 + 生成记录 + 论文框架 / 架构图 / 数据图表 -->
       <div class="write-wrap" v-show="centerView === 'write'">
+        <!-- 多开写作会话栏：支持同时维护多个写作课题，自动持久化到浏览器 -->
+        <div class="wsess-bar">
+          <div class="wsess-tabs">
+            <div v-for="s in wrSessions" :key="s.id" class="wsess-tab"
+                 :class="{ on: s.id === wrActiveId }"
+                 :title="s.title" @click="switchWriteSession(s.id)">
+              <span class="wsess-dot"></span>
+              <span class="wsess-name">{{ s.title }}</span>
+              <button v-if="wrSessions.length > 1" type="button" class="wsess-x"
+                      title="关闭此写作会话" @click.stop="closeWriteSession(s.id)">×</button>
+            </div>
+            <button type="button" class="wsess-new" title="新开一个独立的写作工作区" @click="newWriteSession()">
+              ＋ 新建写作
+            </button>
+          </div>
+          <div class="wsess-right">
+            <button type="button" class="hist-trigger" @click="wrHistOpen = true"
+                    title="查看并一键恢复历史生成的论文框架、架构图与数据图表">
+              历史记录
+              <span class="hist-count" v-if="wrHistory.length">{{ wrHistory.length }}</span>
+            </button>
+          </div>
+        </div>
+
         <div class="wtabs">
-          <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">论文框架</span>
-          <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">架构图</span>
-          <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">数据图表</span>
-          <span class="wtabs-note">官方 1.6.1 / 1.6.2 / 1.6.3</span>
+          <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
+            <em class="wtab-num">01</em>论文框架
+          </span>
+          <span class="wtab-sep">›</span>
+          <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">
+            <em class="wtab-num">02</em>架构图
+          </span>
+          <span class="wtab-sep">›</span>
+          <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">
+            <em class="wtab-num">03</em>数据图表
+          </span>
+          <div class="wtabs-right">
+            <span class="wtabs-note">字号缩放</span>
+            <div class="zoom-ctrl" title="写作区阅读字号缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom - 10)" :disabled="writeZoom <= 80">−</button>
+              <button type="button" class="zoom-val" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
+              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom + 10)" :disabled="writeZoom >= 140">+</button>
+            </div>
+          </div>
         </div>
 
         <template v-if="wr.tab === 'outline'">
         <div class="write-head">
-          <el-input v-model="wr.idea" type="textarea" :rows="2" resize="none"
+          <el-input v-model="wr.idea" type="textarea" :rows="2" resize="none" class="write-idea-input"
                     placeholder="一句话描述你的研究想法，例如：把稀疏注意力用到长文档 RAG 上，降低显存占用同时保持检索质量"></el-input>
           <div class="write-actions">
-            <span class="write-hint">模型只负责组织论述并标注 [n]；条目文本由服务端按 GB/T 7714 / BibTeX 从库内元数据拼出</span>
+            <span class="write-hint">模型只组织论述与 [n] 引用；GB/T 7714 与 BibTeX 全部由服务端基于库内真实文献生成</span>
             <div class="write-act-right">
               <el-radio-group v-model="wr.lang" size="small">
                 <el-radio-button label="en">英文顶会</el-radio-button>
@@ -468,66 +512,88 @@
           </div>
         </div>
 
-        <div class="write-body">
-          <div v-if="wr.error" class="write-error">{{ wr.error }}</div>
-          <div v-if="!wr.result" class="empty big">
-            写一句研究想法 → 自动生成 Abstract / Introduction / Related Work / Research Plan<br>
-            <small>References 只引用库内真实文献，支持一键导出 LaTeX / BibTeX 并联动生成架构图</small>
+        <div class="write-body" :style="{ '--write-scale': writeZoom / 100 }">
+          <div class="write-canvas">
+            <div v-if="wr.error" class="write-error">{{ wr.error }}</div>
+            <div v-if="!wr.result" class="write-empty">
+              <div class="we-badge">STEP 01 · ZERO-HALLUCINATION OUTLINE</div>
+              <h3 class="we-title">一句话研究想法 → 可直接投稿的论文框架</h3>
+              <p class="we-sub">自动检索文献库真实论文，生成 Abstract / Introduction / Related Work / Research Plan，所有参考文献均来自库内真实元数据，支持一键导出 LaTeX 与 BibTeX。</p>
+              <div class="we-chips">
+                <button type="button" class="we-chip" @click="wr.idea = '把块稀疏注意力与多路重排结合用于超长学术论文 RAG，兼顾显存开销与跨页检索精度'">
+                  示例：块稀疏注意力 + 长文档 RAG
+                </button>
+                <button type="button" class="we-chip" @click="wr.idea = '基于视觉-语言协同验证的科研图表数值幻觉检测与自动纠错方法'">
+                  示例：科研图表数值幻觉自纠
+                </button>
+              </div>
+            </div>
+
+            <template v-else>
+              <!-- 顶部校验指标 + 导出联动栏 -->
+              <div class="write-toolbar">
+                <div class="write-checks">
+                  <span class="wc-item ok">库内真实文献 <b>{{ wr.result.checks.refs_from_library }}</b> 篇</span>
+                  <span class="wc-item ok">编造条目 <b>{{ wr.result.checks.refs_generated_by_llm }}</b></span>
+                  <span class="wc-item" :class="wr.result.checks.citations_invalid.length ? 'bad' : 'ok'">
+                    越界引用 <b>{{ wr.result.checks.citations_invalid.length }}</b>
+                  </span>
+                  <span class="wc-item">正文引用 <b>{{ wr.result.checks.citations_total }}</b> 处 · 命中 <b>{{ wr.result.checks.cited_refs }}</b> 篇</span>
+                </div>
+
+                <div class="write-export-bar" v-if="wr.result.exports">
+                  <el-button size="small" plain @click="copyText(wr.result.exports.markdown, 'Markdown 论文框架')">复制 Markdown</el-button>
+                  <el-button size="small" plain @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
+                  <el-button size="small" plain @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
+                  <el-button size="small" text @click="copyText(wr.result.exports.bibtex, 'BibTeX 条目')">复制 BibTeX</el-button>
+                  <el-button size="small" type="primary" class="write-flow-btn" @click="sendOutlineToTopology">
+                    基于此框架生成架构图 →
+                  </el-button>
+                </div>
+              </div>
+
+              <!-- 论文手稿纸张视图：拉大标题/章节/正文层级，提升学术阅读体验 -->
+              <article class="write-paper">
+                <header class="write-paper-head">
+                  <div class="write-paper-kicker">RESEARCH PAPER DRAFT · {{ wr.lang === 'zh' ? '中文期刊结构' : 'ACADEMIC CONFERENCE DRAFT' }}</div>
+                  <h1 class="write-title">{{ wr.result.title }}</h1>
+                </header>
+
+                <section v-for="(s, idx) in wr.result.sections" :key="s.key"
+                         class="write-sec" :class="{ 'is-abstract': s.key === 'abstract' || /^abstract|摘要/i.test(s.name || '') }">
+                  <div class="write-sec-head">
+                    <span class="write-sec-num">{{ String(idx + 1).padStart(2, '0') }}</span>
+                    <h2 class="write-sec-title">{{ s.name }}</h2>
+                    <span class="write-sec-cites" v-if="s.citations.length">{{ s.citations.join(' ') }}</span>
+                  </div>
+                  <div class="write-sec-text" v-html="citeHtml(s.text)"></div>
+                </section>
+
+                <section class="write-refs">
+                  <div class="write-refs-head">
+                    <h3>References</h3>
+                    <span class="write-refs-badge">GB/T 7714-2015</span>
+                    <small>点击条目直接打开库内原文 PDF</small>
+                  </div>
+                  <div v-for="r in wr.result.references" :key="r.index" class="write-ref"
+                       :class="{dim: !r.cited}" @click="openFromWrite(r)">
+                    <span class="write-ref-idx">[{{ r.index }}]</span>
+                    <span class="write-ref-text">{{ r.gbt }}</span>
+                    <span class="write-ref-go">原文 →</span>
+                  </div>
+                </section>
+              </article>
+            </template>
           </div>
-
-          <template v-else>
-            <!-- 这排数字就是这个功能的立论，放在最显眼处 -->
-            <div class="write-checks">
-              <span class="wc-item ok">References {{ wr.result.checks.refs_from_library }} 条，全部来自库内</span>
-              <span class="wc-item ok">模型编造条目 {{ wr.result.checks.refs_generated_by_llm }} 条</span>
-              <span class="wc-item" :class="wr.result.checks.citations_invalid.length ? 'bad' : 'ok'">
-                越界引用 {{ wr.result.checks.citations_invalid.length }} 处
-              </span>
-              <span class="wc-item">正文引用 {{ wr.result.checks.citations_total }} 处 · 命中文献 {{ wr.result.checks.cited_refs }} 篇</span>
-            </div>
-
-            <!-- 导出与联动工作流条：Markdown / LaTeX / BibTeX + 一键联动 Tab 2 架构图 -->
-            <div class="write-export-bar" v-if="wr.result.exports">
-              <el-button size="small" text @click="copyText(wr.result.exports.markdown, 'Markdown 论文框架')">复制 Markdown</el-button>
-              <el-button size="small" text @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
-              <el-button size="small" text @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
-              <el-button size="small" text @click="copyText(wr.result.exports.bibtex, 'BibTeX 条目')">复制 BibTeX</el-button>
-              <el-button size="small" type="primary" plain class="write-flow-btn" @click="sendOutlineToTopology">
-                基于此框架生成架构图 →
-              </el-button>
-            </div>
-
-            <h2 class="write-title">{{ wr.result.title }}</h2>
-
-            <div v-for="s in wr.result.sections" :key="s.key" class="write-sec">
-              <div class="write-sec-head">
-                <span>{{ s.name }}</span>
-                <span class="write-sec-cites" v-if="s.citations.length">{{ s.citations.join(' ') }}</span>
-              </div>
-              <p class="write-sec-text" v-html="citeHtml(s.text)"></p>
-            </div>
-
-            <div class="write-refs">
-              <div class="write-refs-head">
-                References
-                <small>GB/T 7714-2015 · 仅列正文实际引用到的条目</small>
-              </div>
-              <div v-for="r in wr.result.references" :key="r.index" class="write-ref"
-                   :class="{dim: !r.cited}" @click="openFromWrite(r)">
-                <span class="write-ref-idx">[{{ r.index }}]</span>
-                <span class="write-ref-text">{{ r.gbt }}</span>
-              </div>
-            </div>
-          </template>
         </div>
         </template>
 
         <template v-else-if="wr.tab === 'topology'">
         <div class="write-head">
-          <el-input v-model="wv.idea" type="textarea" :rows="2" resize="none"
+          <el-input v-model="wv.idea" type="textarea" :rows="2" resize="none" class="write-idea-input"
                     placeholder="一句话描述你的研究思路，例如：把块稀疏注意力用到长文档 RAG 上，用重排保住检索质量"></el-input>
           <div class="write-actions">
-            <span class="write-hint">模型只产出节点与边，四种绘图代码由渲染层生成 —— 支持中文/英文顶会与增量微调</span>
+            <span class="write-hint">模型产出结构化节点与边，渲染层保证四套代码语法 100% 合法 —— 支持中文/英文顶会与局部微调</span>
             <div class="write-act-right">
               <el-radio-group v-model="wv.tLang" size="small">
                 <el-radio-button label="zh">中文节点</el-radio-button>
@@ -540,64 +606,77 @@
           </div>
         </div>
 
-        <div class="write-body">
-          <div v-if="wv.tError" class="write-error">{{ wv.tError }}</div>
-          <div v-if="!wv.topology" class="empty big">
-            写一句研究思路 → 同一张架构图同时给出 Mermaid / Graphviz DOT / TikZ / Matplotlib 四种代码<br>
-            <small>支持直接下载高分辨率 PNG，并可通过自然语言局部微调增删模块与连线</small>
+        <div class="write-body" :style="{ '--write-scale': writeZoom / 100 }">
+          <div class="write-canvas">
+            <div v-if="wv.tError" class="write-error">{{ wv.tError }}</div>
+            <div v-if="!wv.topology" class="write-empty">
+              <div class="we-badge">STEP 02 · ARCHITECTURE TOPOLOGY</div>
+              <h3 class="we-title">自动生成分层系统架构图 + 四套可编译源码</h3>
+              <p class="we-sub">同一拓扑结构同步导出 Mermaid、Graphviz DOT、LaTeX TikZ 与 Matplotlib 代码，支持高清 PNG 导出与自然语言局部微调。</p>
+              <div class="we-chips">
+                <button type="button" class="we-chip" @click="wv.idea = '双路混合检索 + 交叉重排 + AVL 数值自纠闭环的可验证科研智能体架构'">
+                  示例：混合检索 + AVL 自纠架构
+                </button>
+              </div>
+            </div>
+
+            <template v-else>
+              <div class="viz-header-card">
+                <div class="viz-header-top">
+                  <h2 class="viz-title">{{ wv.topology.title }}</h2>
+                  <div class="viz-meta">
+                    <span class="wc-item ok"><b>{{ wv.topology.checks.node_count }}</b> 节点</span>
+                    <span class="wc-item"><b>{{ wv.topology.checks.edge_count }}</b> 条边</span>
+                    <span class="wc-item"><b>{{ wv.topology.checks.group_count }}</b> 层</span>
+                    <span class="wc-item" :class="wv.topology.source === 'llm' ? 'ok' : 'bad'">
+                      {{ wv.topology.source === 'llm' ? '模型结构' : '离线模板' }}
+                    </span>
+                    <span class="wc-item bad" v-if="wv.topology.checks.dropped_edges">
+                      丢弃 {{ wv.topology.checks.dropped_edges }} 非法边
+                    </span>
+                  </div>
+                </div>
+
+                <!-- 增量微调输入条：不重画整张图，按指令局部增删节点/连线 -->
+                <div class="topo-refine-row">
+                  <el-input v-model="wv.refine" size="small" clearable
+                            placeholder="局部微调指令，例如：在编码器后增加残差连接，或将检索模块拆为稠密与稀疏两路"
+                            @keydown.enter.prevent="refineTopology"></el-input>
+                  <el-button size="small" type="primary" plain :loading="wv.rLoading" @click="refineTopology">
+                    {{ wv.rLoading ? '微调中…' : '微调更新' }}
+                  </el-button>
+                </div>
+              </div>
+
+              <!-- 预览优先：先看清晰的分层架构图，下方再放四套可复制源码 -->
+              <div class="viz-split">
+                <div class="viz-pane viz-pane-preview">
+                  <div class="viz-bar">
+                    <span class="viz-bar-t">分层架构预览</span>
+                    <div class="viz-acts">
+                      <span class="viz-note">四种导出格式严格同源</span>
+                      <el-button size="small" plain @click="downloadTopoPng">下载 PNG</el-button>
+                    </div>
+                  </div>
+                  <div ref="topoChart" class="topo-chart"></div>
+                </div>
+
+                <div class="viz-pane">
+                  <div class="viz-bar">
+                    <div class="viz-fmts">
+                      <span v-for="f in topoFmts" :key="f.k" class="viz-fmt"
+                            :class="{ on: wv.tFmt === f.k }" @click="pickTopoFmt(f.k)">{{ f.label }}</span>
+                    </div>
+                    <div class="viz-acts">
+                      <el-button size="small" text @click="copyText(topoCode, '架构图代码')">复制代码</el-button>
+                      <el-button size="small" text @click="downloadText(topoCode, 'architecture', wv.tFmt)">下载源码</el-button>
+                    </div>
+                  </div>
+                  <pre class="viz-pre">{{ topoCode }}</pre>
+                </div>
+              </div>
+            </template>
           </div>
-
-          <template v-else>
-            <div class="viz-meta">
-              <span class="wc-item ok">{{ wv.topology.checks.node_count }} 个节点</span>
-              <span class="wc-item">{{ wv.topology.checks.edge_count }} 条边</span>
-              <span class="wc-item">{{ wv.topology.checks.group_count }} 层</span>
-              <span class="wc-item" :class="wv.topology.source === 'llm' ? 'ok' : 'bad'">
-                {{ wv.topology.source === 'llm' ? '模型生成的结构' : '离线模板（模型不可用）' }}
-              </span>
-              <span class="wc-item bad" v-if="wv.topology.checks.dropped_edges">
-                丢弃 {{ wv.topology.checks.dropped_edges }} 条非法边
-              </span>
-            </div>
-
-            <div class="viz-title">{{ wv.topology.title }}</div>
-
-            <!-- 增量微调输入条：不重画整张图，按指令局部增删节点/连线 -->
-            <div class="topo-refine-row">
-              <el-input v-model="wv.refine" size="small" clearable
-                        placeholder="局部微调指令，例如：在编码器后增加残差连接，或将检索模块拆为稠密与稀疏两路"
-                        @keydown.enter.prevent="refineTopology"></el-input>
-              <el-button size="small" type="primary" plain :loading="wv.rLoading" @click="refineTopology">
-                {{ wv.rLoading ? '微调中…' : '微调更新' }}
-              </el-button>
-            </div>
-
-            <div class="viz-split">
-              <div class="viz-pane">
-                <div class="viz-bar">
-                  <div class="viz-fmts">
-                    <span v-for="f in topoFmts" :key="f.k" class="viz-fmt"
-                          :class="{ on: wv.tFmt === f.k }" @click="pickTopoFmt(f.k)">{{ f.label }}</span>
-                  </div>
-                  <div class="viz-acts">
-                    <el-button size="small" text @click="copyText(topoCode, '架构图代码')">复制</el-button>
-                    <el-button size="small" text @click="downloadText(topoCode, 'architecture', wv.tFmt)">下载</el-button>
-                  </div>
-                </div>
-                <pre class="viz-pre">{{ topoCode }}</pre>
-              </div>
-              <div class="viz-pane">
-                <div class="viz-bar">
-                  <span class="viz-bar-t">预览</span>
-                  <div class="viz-acts">
-                    <span class="viz-note">四种格式描述的是同一张图</span>
-                    <el-button size="small" text @click="downloadTopoPng">下载 PNG</el-button>
-                  </div>
-                </div>
-                <div ref="topoChart" class="topo-chart"></div>
-              </div>
-            </div>
-          </template>
         </div>
         </template>
 
@@ -644,75 +723,94 @@
           </div>
         </div>
 
-        <div class="write-body">
-          <div v-if="wv.cError" class="write-error">{{ wv.cError }}</div>
-          <div v-if="!wv.chart" class="empty big">
-            粘贴 CSV / Excel / Markdown 表格，或从当前论文一键抽表 → 生成 Mermaid / TikZ / Matplotlib / LaTeX 三线表（自动加粗最优值）<br>
-            <small>图注由模型按数值统计撰写，写完全部数字回查原表，查不到的直接列出来</small>
+        <div class="write-body" :style="{ '--write-scale': writeZoom / 100 }">
+          <div class="write-canvas">
+            <div v-if="wv.cError" class="write-error">{{ wv.cError }}</div>
+            <div v-if="!wv.chart" class="write-empty">
+              <div class="we-badge">STEP 03 · PUBLICATION FIGURES &amp; TABLES</div>
+              <h3 class="we-title">实验数据 → 顶会级图表 / 三线表 + 数值核验图注</h3>
+              <p class="we-sub">支持直接粘贴 CSV、Excel 或 Markdown 表格，或一键抽取当前论文实验表；生成 LaTeX 三线表时自动识别指标方向加粗最优值，图注逐字回查原表防数值幻觉。</p>
+              <div class="we-chips">
+                <button type="button" class="we-chip" @click="wv.csv = wv.sampleCsv">填入示例实验数据</button>
+                <button type="button" class="we-chip" v-if="activeDoc" @click="loadDocTables">抽取当前论文实验表</button>
+              </div>
+            </div>
+
+            <template v-else>
+              <div class="viz-header-card">
+                <div class="viz-header-top">
+                  <h2 class="viz-title">{{ wv.chart.title || wv.cTitle || '实验结果' }}</h2>
+                  <div class="viz-meta">
+                    <span class="wc-item ok"><b>{{ wv.chart.rows }}</b> 行 × <b>{{ wv.chart.columns.length }}</b> 列</span>
+                    <span class="wc-item"><b>{{ wv.chart.labels.length }}</b> 个刻度</span>
+                    <span class="wc-item" v-if="wv.chart.caption"
+                          :class="wv.chart.caption.source === 'llm' ? 'ok' : 'bad'">
+                      {{ wv.chart.caption.source === 'llm' ? '模型图注' : '统计图注' }}
+                    </span>
+                    <span class="wc-item" v-if="wv.chart.caption && wv.chart.caption.checks"
+                          :class="wv.chart.caption.checks.foreign.length ? 'bad' : 'ok'">
+                      数字核对 <b>{{ wv.chart.caption.checks.verified }}/{{ wv.chart.caption.checks.checked }}</b>
+                    </span>
+                    <span class="wc-item bad" v-if="wv.chartStale">参数已改，点「生成图表 + 图注」更新</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 预览优先：上方直接展示高清图表 / 学术三线表，中间展示中英双语图注，下方给源码 -->
+              <div class="viz-split">
+                <div class="viz-pane viz-pane-preview">
+                  <div class="viz-bar">
+                    <span class="viz-bar-t">{{ wv.chart.kind === 'table' ? '学术三线表预览（最优值自动加粗）' : '图表可视化预览' }}</span>
+                    <div class="viz-acts">
+                      <span class="viz-note" v-if="wv.chart.kind === 'table'">{{ fmtHint(wv.chart.format) }}</span>
+                      <el-button v-else size="small" plain @click="downloadChartPng">下载 PNG</el-button>
+                    </div>
+                  </div>
+                  <div class="viz-prev" v-if="wv.chart.kind === 'table'"
+                       v-html="chartTableHtml(wv.chart)"></div>
+                  <div class="viz-prev" v-else>
+                    <div ref="chartChart" class="chart-chart"></div>
+                  </div>
+                </div>
+
+                <div class="cap-card" v-if="wv.chart.caption">
+                  <div class="cap-head">
+                    <span class="cap-title">Figure Caption · 学术图注</span>
+                    <small>写完全部数值回查原表</small>
+                    <div class="cap-acts">
+                      <el-button size="small" plain
+                                 @click="copyText(wv.chart.caption.zh + '\n\n' + wv.chart.caption.en, '图注')">复制中英</el-button>
+                    </div>
+                  </div>
+                  <div class="cap-block">
+                    <span class="cap-lang">ZH</span>
+                    <p class="cap-zh">{{ wv.chart.caption.zh }}</p>
+                  </div>
+                  <div class="cap-block">
+                    <span class="cap-lang en">EN</span>
+                    <p class="cap-en">{{ wv.chart.caption.en }}</p>
+                  </div>
+                  <div class="cap-trend" v-if="wv.chart.caption.trend_zh">
+                    <span class="cap-trend-t">核心趋势</span>{{ wv.chart.caption.trend_zh }}
+                  </div>
+                  <div class="cap-warn" v-if="wv.chart.caption.checks && wv.chart.caption.checks.foreign.length">
+                    以下数字在原表里找不到，请人工核对：{{ wv.chart.caption.checks.foreign.join('、') }}
+                  </div>
+                </div>
+
+                <div class="viz-pane">
+                  <div class="viz-bar">
+                    <span class="viz-bar-t">{{ chartResultLabel }}</span>
+                    <div class="viz-acts">
+                      <el-button size="small" text @click="copyText(wv.chart.code, '图表代码')">复制代码</el-button>
+                      <el-button size="small" text @click="downloadText(wv.chart.code, 'figure', wv.chart.format)">下载源码</el-button>
+                    </div>
+                  </div>
+                  <pre class="viz-pre">{{ wv.chart.code }}</pre>
+                </div>
+              </div>
+            </template>
           </div>
-
-          <template v-else>
-            <div class="viz-meta">
-              <span class="wc-item ok">{{ wv.chart.rows }} 行 × {{ wv.chart.columns.length }} 列</span>
-              <span class="wc-item">{{ wv.chart.labels.length }} 个横轴刻度</span>
-              <span class="wc-item" v-if="wv.chart.caption"
-                    :class="wv.chart.caption.source === 'llm' ? 'ok' : 'bad'">
-                图注{{ wv.chart.caption.source === 'llm' ? '由模型撰写' : '由统计规则生成' }}
-              </span>
-              <span class="wc-item" v-if="wv.chart.caption && wv.chart.caption.checks"
-                    :class="wv.chart.caption.checks.foreign.length ? 'bad' : 'ok'">
-                图注数字核对 {{ wv.chart.caption.checks.verified }}/{{ wv.chart.caption.checks.checked }}
-              </span>
-              <span class="wc-item bad" v-if="wv.chartStale">参数已改，点「生成图表 + 图注」更新</span>
-            </div>
-
-            <div class="viz-split">
-              <div class="viz-pane">
-                <div class="viz-bar">
-                  <span class="viz-bar-t">{{ chartResultLabel }}</span>
-                  <div class="viz-acts">
-                    <el-button size="small" text @click="copyText(wv.chart.code, '图表代码')">复制</el-button>
-                    <el-button size="small" text @click="downloadText(wv.chart.code, 'figure', wv.chart.format)">下载</el-button>
-                  </div>
-                </div>
-                <pre class="viz-pre">{{ wv.chart.code }}</pre>
-              </div>
-              <div class="viz-pane">
-                <div class="viz-bar">
-                  <span class="viz-bar-t">预览</span>
-                  <div class="viz-acts">
-                    <span class="viz-note" v-if="wv.chart.kind === 'table'">{{ fmtHint(wv.chart.format) }}</span>
-                    <el-button v-else size="small" text @click="downloadChartPng">下载 PNG</el-button>
-                  </div>
-                </div>
-                <!-- 表格统一渲染真实三线表预览（LaTeX 三线表也能直观核对加粗最优值） -->
-                <div class="viz-prev" v-if="wv.chart.kind === 'table'"
-                     v-html="chartTableHtml(wv.chart)"></div>
-                <div class="viz-prev" v-else>
-                  <div ref="chartChart" class="chart-chart"></div>
-                </div>
-              </div>
-            </div>
-
-            <div class="cap-card" v-if="wv.chart.caption">
-              <div class="cap-head">
-                <span>Figure Caption</span>
-                <small>模型只看到数值统计；写完逐个回查原表</small>
-                <div class="cap-acts">
-                  <el-button size="small" text
-                             @click="copyText(wv.chart.caption.zh + '\n\n' + wv.chart.caption.en, '图注')">复制中英</el-button>
-                </div>
-              </div>
-              <p class="cap-zh">{{ wv.chart.caption.zh }}</p>
-              <p class="cap-en">{{ wv.chart.caption.en }}</p>
-              <div class="cap-trend" v-if="wv.chart.caption.trend_zh">
-                <span class="cap-trend-t">核心趋势</span>{{ wv.chart.caption.trend_zh }}
-              </div>
-              <div class="cap-warn" v-if="wv.chart.caption.checks && wv.chart.caption.checks.foreign.length">
-                以下数字在原表里找不到，请人工核对：{{ wv.chart.caption.checks.foreign.join('、') }}
-              </div>
-            </div>
-          </template>
         </div>
         </template>
       </div>
@@ -732,7 +830,11 @@
                      :title="streamMode
                        ? '流式：边检索边输出，能看到规划 / 检索 / 通读 / 推理的过程；关掉则一次性返回整段答案'
                        : '当前为一次性返回，看不到中间过程；打开可看到检索与推理步骤'"></el-switch>
-          <!-- 聊天记录只存在内存里，刷新即空；这条入口是给"演示时想重新开一轮"用的 -->
+          <div class="zoom-ctrl compact" title="问答区字号缩放（点击百分比复位 100%）">
+            <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom - 10)" :disabled="chatZoom <= 85">−</button>
+            <button type="button" class="zoom-val" @click="setChatZoom(100)">{{ chatZoom }}%</button>
+            <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom + 10)" :disabled="chatZoom >= 135">+</button>
+          </div>
           <button v-if="messages.length" type="button" class="chat-clear"
                   :disabled="loading"
                   :title="'清空当前对话（共 ' + messages.length + ' 条）'"
@@ -740,7 +842,22 @@
         </div>
       </div>
 
-      <div class="chat-list" ref="chatList">
+      <!-- 多开对话栏：支持并行开启多个科研问答上下文 -->
+      <div class="csess-bar">
+        <div class="csess-tabs">
+          <div v-for="c in chatSessions" :key="c.id" class="csess-tab"
+               :class="{ on: c.id === chatActiveId }"
+               :title="c.title" @click="switchChatSession(c.id)">
+            <span class="csess-name">{{ c.title }}</span>
+            <button v-if="chatSessions.length > 1" type="button" class="csess-x"
+                    title="关闭此对话" @click.stop="closeChatSession(c.id)">×</button>
+          </div>
+        </div>
+        <button type="button" class="csess-new" :disabled="loading"
+                title="开启一个新的独立问答会话" @click="newChatSession()">＋ 新对话</button>
+      </div>
+
+      <div class="chat-list" ref="chatList" :style="{ '--chat-scale': chatZoom / 100 }">
         <!-- 空状态引导：根据当前打开论文或已勾选多篇自动提供一键提问胶囊 -->
         <div v-if="!messages.length && !loading" class="chat-empty-guide">
           <div class="ceg-title">
@@ -1301,6 +1418,38 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=84"></script>
+  <!-- 写作生成历史抽屉 -->
+  <el-drawer v-model="wrHistOpen" title="写作生成记录" size="460px" direction="rtl">
+    <div class="whist-bar">
+      <div class="whist-filters">
+        <button v-for="f in [{k:'all',l:'全部'},{k:'outline',l:'论文框架'},{k:'topology',l:'架构图'},{k:'chart',l:'数据图表'}]"
+                :key="f.k" type="button" class="whist-fbtn" :class="{ on: wrHistFilter === f.k }"
+                @click="wrHistFilter = f.k">{{ f.l }}</button>
+      </div>
+      <button v-if="wrHistory.length" type="button" class="whist-clear" @click="clearWriteHistory">清空记录</button>
+    </div>
+    <div v-if="!filteredWriteHistory.length" class="empty">
+      暂无生成记录；在写作工作台生成论文框架、架构图或数据图表后会自动归档到这里。
+    </div>
+    <div v-else class="whist-list">
+      <div v-for="item in filteredWriteHistory" :key="item.id" class="whist-card">
+        <div class="whist-top">
+          <span class="whist-kind" :class="item.kind">
+            {{ item.kind === 'outline' ? '论文框架' : (item.kind === 'topology' ? '架构图' : '数据图表') }}
+          </span>
+          <span class="whist-time">{{ fmtHistTime(item.ts) }}</span>
+          <button type="button" class="whist-del" title="删除这条记录" @click="deleteWriteHistory(item.id)">删除</button>
+        </div>
+        <div class="whist-title">{{ item.title }}</div>
+        <div class="whist-meta" v-if="item.meta">{{ item.meta }}</div>
+        <div class="whist-acts">
+          <el-button size="small" type="primary" plain @click="restoreWriteHistory(item, false)">载入当前会话</el-button>
+          <el-button size="small" plain @click="restoreWriteHistory(item, true)">新开会话打开</el-button>
+        </div>
+      </div>
+    </div>
+  </el-drawer>
+
+<script defer src="/static/app.js?v=86"></script>
 </body>
 </html>
