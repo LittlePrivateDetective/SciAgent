@@ -313,6 +313,10 @@ const app = createApp({
       thinkDeep: true,
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
       wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
+      // 文献库实时筛选关键词
+      docQuery: "",
+      // 写作助手 Tab 04（论文译英 1.6.4）：中文摘要/段落即时学术英译
+      wt: { src: "", out: "", loading: false, error: "" },
       // 写作多会话工作区 + 生成记录历史（自动持久化到 localStorage）
       wrSessions: [],
       wrActiveId: "",
@@ -558,6 +562,21 @@ const app = createApp({
     filteredWriteHistory() {
       if (this.wrHistFilter === "all") return this.wrHistory;
       return this.wrHistory.filter((x) => x.kind === this.wrHistFilter);
+    },
+    filteredDocs() {
+      const q = (this.docQuery || "").trim().toLowerCase();
+      if (!q) return this.docs;
+      return this.docs.filter((d) => {
+        const hay = `${d.title || ""} ${d.filename || ""} ${d.authors || ""}`.toLowerCase();
+        return hay.includes(q);
+      });
+    },
+    activeDocLabel() {
+      const d = this.activeDoc;
+      if (!d) return "";
+      const raw = (d.title || "").trim();
+      if (raw) return raw;
+      return String(d.filename || "").replace(/^[0-9a-f]{6,12}_/i, "");
     },
   },
   mounted() {
@@ -2810,7 +2829,36 @@ const app = createApp({
       this.graphZoom = Math.max(60, Math.min(180, Math.round(v)));
       this.saveZooms();
       if (_chart && this.centerView === "graph") {
-        _chart.setOption({ series: [{ zoom: this.graphZoom / 100 }] });
+        _chart.setOption({ series: [{ zoom: Number(((this.graphZoom / 100) * 0.74).toFixed(2)) }] });
+      }
+    },
+
+    async translateWriteEn() {
+      const text = (this.wt.src || "").trim();
+      if (!text) {
+        ElementPlus.ElMessage.warning("请先粘贴需要译成英文的中文摘要或段落");
+        return;
+      }
+      if (this.wt.loading) return;
+      this.wt.loading = true;
+      this.wt.error = "";
+      try {
+        const r = await fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text, to: "en" }),
+        }).then((x) => x.json());
+        if (r && r.translation) {
+          this.wt.out = r.translation;
+        } else {
+          this.wt.error = (r && (r.error || r.detail)) || "翻译失败，请重试";
+          ElementPlus.ElMessage.error(this.wt.error);
+        }
+      } catch (e) {
+        this.wt.error = "请求失败，请检查服务是否在运行";
+        ElementPlus.ElMessage.error(this.wt.error);
+      } finally {
+        this.wt.loading = false;
       }
     },
 
@@ -4749,18 +4797,19 @@ const app = createApp({
         layout: "force",
         roam: true,
         draggable: true,
-        // 39 篇 213 条边，原来的 repulsion 260 / edgeLength 60–160 会把节点挤成一团，
-        // 中间几个大点直接叠在一起。拉开斥力与边长，并把重力调低，让外圈的边缘节点
-        // 真正散到外围去，结构才看得出来。
-        force: { repulsion: [700, 1400], edgeLength: [130, 300], gravity: 0.035 },
+        zoom: Number(((this.graphZoom / 100) * 0.74).toFixed(2)),
+        // 39 篇 213 条边，适当收敛初始缩放让整张图完整落在画布内不被边缘裁切
+        force: { repulsion: [520, 1050], edgeLength: [105, 230], gravity: 0.055 },
         scaleLimit: { min: 0.35, max: 3 },
         emphasis: { focus: "adjacency", lineStyle: { width: 2.5 } },
-        // 不启用 hideOverlap：那个选项会在标签重叠时把一部分直接隐藏，
-        // 与本项目"每个圆圈都要有名字"的要求冲突。挤的时候应该少选几篇文献，
-        // 而不是让图悄悄少显示几个名字。
-        labelLayout: { hideOverlap: false },
-        label: { position: "right", fontSize: 10, formatter: (p) => (p.name || "").slice(0, 26) },
-        lineStyle: { color: "#c2c9d4", width: 1, curveness: 0.12, opacity: 0.75 },
+        // 保留所有节点标题，同时用 shiftY 垂直避让重叠，既不隐藏也不互相压字
+        labelLayout: { hideOverlap: false, moveOverlap: "shiftY" },
+        label: {
+          position: "right", fontSize: 10.5, color: "#1e293b",
+          textBorderColor: "#ffffff", textBorderWidth: 2.5,
+          formatter: (p) => (p.name || "").slice(0, 24),
+        },
+        lineStyle: { color: "#cbd5e1", width: 1, curveness: 0.12, opacity: 0.72 },
         edgeSymbol: ["none", "arrow"],
         edgeSymbolSize: [0, 6],
         data,

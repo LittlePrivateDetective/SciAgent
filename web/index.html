@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=74" />
+  <link rel="stylesheet" href="/static/style.css?v=75" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -80,9 +80,11 @@
       <el-tag v-else size="small" :type="info.llm && info.llm.mock ? 'warning' : 'success'" effect="plain">
         {{ info.llm ? (info.llm.mock ? '模型未配置（模拟）' : info.llm.model) : '加载中' }}
       </el-tag>
-      <el-tag size="small" effect="plain">向量库 {{ info.vector_backend || '-' }}</el-tag>
-      <el-tag size="small" effect="plain">文献 {{ info.counts ? info.counts.documents : 0 }}</el-tag>
-      <el-tag size="small" effect="plain" title="全部文献解析后可定位的原文片段总数">片段 {{ info.counts ? info.counts.chunks : 0 }}</el-tag>
+      <div class="stat-group" title="当前知识库状态（只读）">
+        <span class="stat-chip">向量库 <b>{{ info.vector_backend || '-' }}</b></span>
+        <span class="stat-chip">文献 <b>{{ info.counts ? info.counts.documents : 0 }}</b></span>
+        <span class="stat-chip" title="全部文献解析后可定位的原文片段总数">片段 <b>{{ info.counts ? info.counts.chunks : 0 }}</b></span>
+      </div>
       <a class="admin-link" href="/admin" target="_blank" rel="noopener" title="参数中心：模型 / 检索 / 分块 / 服务配置">控制台</a>
     </div>
   </header>
@@ -103,15 +105,20 @@
       </div>
 
       <div class="upload-area">
-        <el-upload :show-file-list="false" :http-request="doUpload" accept=".pdf" multiple
-                   :disabled="uploading">
-          <el-button type="primary" size="small" style="width:100%" :loading="uploading">
-            {{ uploading ? "解析入库中…" : "上传 PDF" }}
+        <div class="upload-btns">
+          <el-upload class="upload-grow" :show-file-list="false" :http-request="doUpload" accept=".pdf" multiple
+                     :disabled="uploading">
+            <el-button type="primary" size="small" style="width:100%" :loading="uploading">
+              {{ uploading ? "解析入库中…" : "＋ 上传 PDF" }}
+            </el-button>
+          </el-upload>
+          <el-button size="small" plain class="rescan-btn" @click="rescan" :loading="rescanning"
+                     :title="`一键导入官方测试集（${info.official_pdfs || 0} 篇）`">
+            导入测试集
           </el-button>
-        </el-upload>
-        <el-button size="small" style="width:100%;margin-top:6px" @click="rescan" :loading="rescanning">
-          一键导入官方测试集（{{ info.official_pdfs || 0 }} 篇）
-        </el-button>
+        </div>
+        <el-input v-model="docQuery" size="small" clearable class="doc-search"
+                  placeholder="筛选文献标题 / 文件名…"></el-input>
       </div>
 
       <!-- 勾选既限定问答范围（原有语义），也是批量删除的入口。
@@ -137,7 +144,8 @@
 
       <div class="doc-list">
         <div v-if="!docs.length" class="empty">还没有文献，先上传或一键导入</div>
-        <div v-for="d in docs" :key="d.id" class="doc-item" :class="{active: activeDocId===d.id}">
+        <div v-else-if="!filteredDocs.length" class="empty">未找到匹配 “{{ docQuery }}” 的文献</div>
+        <div v-for="d in filteredDocs" :key="d.id" class="doc-item" :class="{active: activeDocId===d.id}">
           <el-checkbox v-model="d._sel" @change="syncSelection"></el-checkbox>
           <div class="doc-main" @click="openDoc(d)">
             <div class="doc-title" :title="d.title || d.filename">{{ d.title || d.filename }}</div>
@@ -166,59 +174,57 @@
           <el-radio-button label="graph">图谱</el-radio-button>
           <el-radio-button label="write">写作</el-radio-button>
         </el-radio-group>
-        <span class="ph-title">{{ viewTitle }}
-          <small v-if="(centerView === 'reader' || centerView === 'bilingual') && activeDoc">{{ activeDoc.filename }}</small>
+        <span class="ph-title" :title="activeDoc ? (activeDoc.title || activeDoc.filename) : viewTitle">
+          <template v-if="(centerView === 'reader' || centerView === 'bilingual') && activeDoc">
+            {{ activeDocLabel }}
+          </template>
+          <template v-else>{{ viewTitle }}</template>
         </span>
         <div class="viewer-tools">
           <template v-if="centerView === 'reader'">
-            <el-button size="small" text @click="toggleTree">章节树</el-button>
-            <!-- 悬停翻译（官方 1.3.3.1）：默认关。开着的时候鼠标每停一句就打一次模型，
-                 随手划过整页会连发十几次请求，所以必须是显式开关而不是默认行为。 -->
+            <el-button size="small" text :class="{ 'is-on': showTree }" @click="toggleTree">目录</el-button>
             <el-switch v-model="hover.on" size="small" active-text="悬停译"
                        class="hover-switch" @change="saveHoverPref"
                        title="鼠标在正文上停留 0.4 秒，自动翻译所在整句"></el-switch>
-            <!-- 上一页/页码/下一页绑成一组：手机上工具条换行时，
-                 这三个被拆到两行是最难用的（要来回看） -->
-            <span class="pager-group">
-              <el-button size="small" text :disabled="page<=1" @click="goPage(page-1)">上一页</el-button>
-              <span class="pager">{{ page }} / {{ pageCount }}</span>
-              <el-button size="small" text :disabled="page>=pageCount" @click="goPage(page+1)">下一页</el-button>
-            </span>
-            <!-- 页面宽度固定"铺满"："一页一屏"档位已去掉（按屏高反算宽度会把正文压得太小），
-                 要调字号用右边的缩放，不再有第二个切换按钮。 -->
-            <!-- 缩放：- / 百分比 / + 。百分比本身可点，恢复 100%。
-                 工具条已经很挤，所以不做下拉，只保留最常用的这三个动作。 -->
-            <span class="zoom-group">
-              <el-button size="small" text :disabled="zoom <= 50" @click="zoomBy(-1)"
-                         title="缩小（Ctrl + 滚轮向下，或 Ctrl + -）">−</el-button>
-              <span class="zoom-pct" @click="setZoom(100)" title="点击恢复 100%">{{ zoom }}%</span>
-              <el-button size="small" text :disabled="zoom >= 300" @click="zoomBy(1)"
-                         title="放大（Ctrl + 滚轮向上，或 Ctrl + +）">＋</el-button>
-            </span>
+            <div class="zoom-ctrl" title="翻页">
+              <button type="button" class="zoom-btn" :disabled="page<=1" @click="goPage(page-1)" title="上一页">‹</button>
+              <span class="zoom-val static">{{ page }}/{{ pageCount }}</span>
+              <button type="button" class="zoom-btn" :disabled="page>=pageCount" @click="goPage(page+1)" title="下一页">›</button>
+            </div>
+            <div class="zoom-ctrl" title="页面缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" :disabled="zoom <= 50" @click="zoomBy(-1)">−</button>
+              <button type="button" class="zoom-val" @click="setZoom(100)">{{ zoom }}%</button>
+              <button type="button" class="zoom-btn" :disabled="zoom >= 300" @click="zoomBy(1)">+</button>
+            </div>
             <el-button size="small" text :loading="en.running" @click="openEn" title="把中文论文译成学术英文（官方 1.6.4）">
               {{ en.running ? `译英 ${en.done}/${en.total}` : '译英' }}
             </el-button>
           </template>
           <template v-else-if="centerView === 'bilingual'">
-            <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 8px"></el-switch>
-            <el-button size="small" text @click="translateAll" :loading="bi.job.running"
-                       :title="biTranslateTitle">
+            <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 4px"></el-switch>
+            <el-button size="small" text :class="{ 'is-done': !bi.job.running && bi.cached.total > 0 && bi.cached.done >= bi.cached.total }"
+                       @click="translateAll" :loading="bi.job.running" :title="biTranslateTitle">
               {{ biTranslateLabel }}
             </el-button>
-            <!-- 整篇译文的可读性输出（官方 1.3.3.2）：已译段落拼成 Markdown，可预览可下载 -->
             <el-button size="small" text :loading="zh.loading" @click="openZh"
                        title="把已缓存的译文导出成 Markdown">导出中译</el-button>
-            <!-- 对照区缩放：只放大两栏正文字号，不动布局（栅格一改，联动锚点会漂） -->
-            <span class="zoom-group">
-              <el-button size="small" text :disabled="bi.zoom <= 70" @click="biZoomBy(-1)"
-                         title="缩小正文（Ctrl + 滚轮向下）">−</el-button>
-              <span class="zoom-pct" @click="biSetZoom(100)" title="点击恢复 100%">{{ bi.zoom }}%</span>
-              <el-button size="small" text :disabled="bi.zoom >= 200" @click="biZoomBy(1)"
-                         title="放大正文（Ctrl + 滚轮向上）">＋</el-button>
-            </span>
+            <div class="zoom-ctrl" title="对照字号缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" :disabled="bi.zoom <= 70" @click="biZoomBy(-1)">−</button>
+              <button type="button" class="zoom-val" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
+              <button type="button" class="zoom-btn" :disabled="bi.zoom >= 200" @click="biZoomBy(1)">+</button>
+            </div>
           </template>
           <template v-else-if="centerView === 'write'">
-            <span class="pager" style="margin-right:6px">References 只取自库内真实文献</span>
+            <div class="zoom-ctrl" title="写作区阅读字号缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom - 10)" :disabled="writeZoom <= 80">−</button>
+              <button type="button" class="zoom-val" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
+              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom + 10)" :disabled="writeZoom >= 140">+</button>
+            </div>
+            <button type="button" class="hist-trigger" @click="wrHistOpen = true"
+                    title="查看并一键恢复历史生成的论文框架、架构图与数据图表">
+              历史记录
+              <span class="hist-count" v-if="wrHistory.length">{{ wrHistory.length }}</span>
+            </button>
           </template>
           <template v-else>
             <el-button size="small" text @click="loadGraph(false)">刷新</el-button>
@@ -394,27 +400,31 @@
       <!-- 引用图谱视图 -->
       <div class="graph-wrap" v-show="centerView === 'graph'">
         <div class="graph-bar">
-          <span v-if="graph.stats" class="graph-stat">
-            {{ graph.stats.nodes }} 篇 · {{ graph.stats.edges }} 条互引边 ·
-            参考文献 {{ graph.stats.total_reference_entries }} 条，命中库内 {{ graph.stats.matched }} 条
-          </span>
-          <span class="legend">
-            <i class="dot cornerstone"></i>基石
-            <i class="dot bridge"></i>桥接
-            <i class="dot normal"></i>普通
-            <i class="dot peripheral"></i>边缘
-          </span>
-          <el-button size="small" text @click="openGraphPick">
-            选择文献（{{ graphPick.applied.length || docs.length }}/{{ docs.length }}）
-          </el-button>
-          <el-button size="small" text @click="genSurvey" :loading="survey.loading">生成领域综述</el-button>
-          <el-button size="small" text @click="openFutureWork" :loading="fw.loading">未来工作方向</el-button>
-          <div class="zoom-ctrl" title="图谱缩放（点击百分比复位 100%）">
-            <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
-            <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
-            <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
+          <div class="graph-bar-row">
+            <span v-if="graph.stats" class="graph-stat">
+              <b>{{ graph.stats.nodes }}</b> 篇 · <b>{{ graph.stats.edges }}</b> 条互引 ·
+              命中库内 <b>{{ graph.stats.matched }}</b> / {{ graph.stats.total_reference_entries }} 引文
+            </span>
+            <span class="legend">
+              <span class="lg-item"><i class="dot cornerstone"></i>基石</span>
+              <span class="lg-item"><i class="dot bridge"></i>桥接</span>
+              <span class="lg-item"><i class="dot normal"></i>普通</span>
+              <span class="lg-item"><i class="dot peripheral"></i>边缘</span>
+            </span>
           </div>
-          <span v-if="graphLoading" class="graph-loading">计算中…</span>
+          <div class="graph-bar-row acts">
+            <el-button size="small" text @click="openGraphPick">
+              选择文献（{{ graphPick.applied.length || docs.length }}/{{ docs.length }}）
+            </el-button>
+            <el-button size="small" text @click="genSurvey" :loading="survey.loading">生成领域综述</el-button>
+            <el-button size="small" text @click="openFutureWork" :loading="fw.loading">未来工作方向</el-button>
+            <span v-if="graphLoading" class="graph-loading">计算中…</span>
+            <div class="zoom-ctrl" style="margin-left:auto" title="图谱缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
+              <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
+              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
+            </div>
+          </div>
         </div>
 
         <div class="graph-body">
@@ -446,9 +456,9 @@
         </div>
       </div>
 
-      <!-- 写作 Copilot：多会话工作台 + 生成记录 + 论文框架 / 架构图 / 数据图表 -->
+      <!-- 写作 Copilot：多会话工作台 + 生成记录 + 1.6.1~1.6.4 四大模块 -->
       <div class="write-wrap" v-show="centerView === 'write'">
-        <!-- 多开写作会话栏：支持同时维护多个写作课题，自动持久化到浏览器 -->
+        <!-- 紧凑单条多开会话栏 -->
         <div class="wsess-bar">
           <div class="wsess-tabs">
             <div v-for="s in wrSessions" :key="s.id" class="wsess-tab"
@@ -463,34 +473,19 @@
               ＋ 新建写作
             </button>
           </div>
-          <div class="wsess-right">
-            <button type="button" class="hist-trigger" @click="wrHistOpen = true"
-                    title="查看并一键恢复历史生成的论文框架、架构图与数据图表">
-              历史记录
-              <span class="hist-count" v-if="wrHistory.length">{{ wrHistory.length }}</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="wtabs">
-          <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
-            <em class="wtab-num">01</em>论文框架
-          </span>
-          <span class="wtab-sep">›</span>
-          <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">
-            <em class="wtab-num">02</em>架构图
-          </span>
-          <span class="wtab-sep">›</span>
-          <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">
-            <em class="wtab-num">03</em>数据图表
-          </span>
-          <div class="wtabs-right">
-            <span class="wtabs-note">字号缩放</span>
-            <div class="zoom-ctrl" title="写作区阅读字号缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom - 10)" :disabled="writeZoom <= 80">−</button>
-              <button type="button" class="zoom-val" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
-              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom + 10)" :disabled="writeZoom >= 140">+</button>
-            </div>
+          <div class="wtabs-inline">
+            <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
+              <em class="wtab-num">01</em>论文框架
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">
+              <em class="wtab-num">02</em>架构图
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">
+              <em class="wtab-num">03</em>数据图表
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'translate' }" @click="switchWriteTab('translate')">
+              <em class="wtab-num">04</em>论文译英
+            </span>
           </div>
         </div>
 
@@ -680,17 +675,17 @@
         </div>
         </template>
 
-        <template v-else>
+        <template v-else-if="wr.tab === 'chart'">
         <div class="write-head">
           <div class="csv-row">
             <el-input v-model="wv.csv" type="textarea" :rows="4" resize="none" class="csv-input"
                       placeholder="支持直接粘贴 CSV、Excel 表格（TSV）或 Markdown 表格（| Col1 | Col2 |）&#10;Model,BLEU,Params&#10;Transformer,28.4,65"></el-input>
             <div class="csv-side">
-              <el-button size="small" @click="$refs.csvFile.click()">选择文件</el-button>
+              <el-button size="small" plain @click="$refs.csvFile.click()">选择文件</el-button>
               <el-button size="small" plain :disabled="!activeDoc" :loading="wv.docTablesLoading"
                          :title="activeDoc ? '从当前打开的 PDF 中提取实验表格转为 CSV' : '请先在左侧打开一篇论文'"
                          @click="loadDocTables">从当前论文抽表</el-button>
-              <el-button size="small" text @click="wv.csv = wv.sampleCsv">示例数据</el-button>
+              <el-button size="small" plain @click="wv.csv = wv.sampleCsv">填入示例数据</el-button>
               <input ref="csvFile" type="file" accept=".csv,.tsv,.txt,.md" @change="onCsvFile" hidden />
             </div>
           </div>
@@ -810,6 +805,55 @@
                 </div>
               </div>
             </template>
+          </div>
+        </div>
+        </template>
+
+        <!-- 04 论文译英（官方 1.6.4）：支持粘贴中文摘要/段落学术英译 + 当前 PDF 整篇译英 -->
+        <template v-else>
+        <div class="write-head">
+          <el-input v-model="wt.src" type="textarea" :rows="4" resize="none" class="write-idea-input"
+                    placeholder="粘贴中文论文摘要、引言或方法段落，点击「学术译英」生成符合顶会表达习惯的英文稿…"></el-input>
+          <div class="write-actions">
+            <span class="write-hint">支持任意中文摘要/段落即时译英，也可一键对当前打开的中文 PDF 执行整篇翻译</span>
+            <div class="write-act-right">
+              <el-button size="small" plain :disabled="!activeDoc" :loading="en.running" @click="openEn">
+                {{ en.running ? `整篇译英 ${en.done}/${en.total}` : '当前 PDF 整篇译英' }}
+              </el-button>
+              <el-button size="small" type="primary" :loading="wt.loading" @click="translateWriteEn">
+                {{ wt.loading ? '翻译中…' : '学术译英' }}
+              </el-button>
+            </div>
+          </div>
+        </div>
+
+        <div class="write-body" :style="{ '--write-scale': writeZoom / 100 }">
+          <div class="write-canvas">
+            <div v-if="wt.error" class="write-error">{{ wt.error }}</div>
+            <div v-if="!wt.out" class="write-empty">
+              <div class="we-badge">STEP 04 · ACADEMIC ZH → EN TRANSLATION</div>
+              <h3 class="we-title">中文论文摘要 / 段落 / 全文 → 学术英文稿</h3>
+              <p class="we-sub">保留公式与专业术语准确性，输出自然地道的英文学术表述；支持直接粘贴中文摘要快速润色，或一键对左侧打开的中文 PDF 进行整篇中译英并导出 Markdown。</p>
+              <div class="we-chips">
+                <button type="button" class="we-chip" @click="wt.src = '本文提出了一种面向长篇科研文献的可验证检索增强生成框架。针对现有方法在跨页公式解析与数值引用中容易产生幻觉的问题，我们设计了混合多路召回与自动数值校验闭环，在多个基准测试上显著提升了证据定位准确率。'">
+                  示例：填入一段中文摘要
+                </button>
+                <button type="button" class="we-chip" v-if="activeDoc" @click="openEn">
+                  对当前 PDF 启动整篇译英
+                </button>
+              </div>
+            </div>
+
+            <article v-else class="write-paper">
+              <div class="viz-bar" style="margin:-28px -34px 20px;border-radius:14px 14px 0 0;">
+                <span class="viz-bar-t">英文学术译文（ZH → EN）</span>
+                <div class="viz-acts">
+                  <el-button size="small" plain @click="copyText(wt.out, '英文译文')">复制英文</el-button>
+                  <el-button size="small" plain @click="downloadText(wt.out, 'translated_en', 'markdown')">下载 .md</el-button>
+                </div>
+              </div>
+              <div class="write-sec-text wt-en-prose" v-html="mdToHtml(wt.out)"></div>
+            </article>
           </div>
         </div>
         </template>
@@ -986,7 +1030,7 @@
                 @click="toggleThink()">
           <span class="think-dot"></span>{{ (thinkDeep && askRoute !== "local") ? "深思" : "快速" }}
         </button>
-        <el-input v-model="question" placeholder="问点什么…（支持多轮追问，Enter 发送）" @keyup.enter="ask()" :disabled="loading"></el-input>
+        <el-input v-model="question" placeholder="问点什么…（Enter 发送）" @keyup.enter="ask()" :disabled="loading"></el-input>
         <el-button v-if="loading" type="danger" plain @click="stopAsk()">停止</el-button>
         <el-button v-else type="primary" @click="ask()">发送</el-button>
       </div>
@@ -1402,23 +1446,7 @@
     </template>
   </el-drawer>
 
-  <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
-       为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
-       阅读器的横向滚动，实际操作起来比切换更难用。 -->
-  <nav class="mnav">
-    <button class="mnav-btn" :class="{ on: mobilePane === 'docs' }" @click="goMobile('docs')">
-      <span class="mnav-i">文</span><span class="mnav-t">文献库</span>
-    </button>
-    <button class="mnav-btn" :class="{ on: mobilePane === 'reader' }" @click="goMobile('reader')">
-      <span class="mnav-i">读</span><span class="mnav-t">阅读</span>
-    </button>
-    <button class="mnav-btn" :class="{ on: mobilePane === 'qa' }" @click="goMobile('qa')">
-      <span class="mnav-i">问</span><span class="mnav-t">问答</span>
-    </button>
-  </nav>
-</div>
-
-  <!-- 写作生成历史抽屉 -->
+  <!-- 写作生成历史抽屉（必须在 #app 内部挂载！） -->
   <el-drawer v-model="wrHistOpen" title="写作生成记录" size="460px" direction="rtl">
     <div class="whist-bar">
       <div class="whist-filters">
@@ -1450,6 +1478,22 @@
     </div>
   </el-drawer>
 
-<script defer src="/static/app.js?v=86"></script>
+  <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
+       为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
+       阅读器的横向滚动，实际操作起来比切换更难用。 -->
+  <nav class="mnav">
+    <button class="mnav-btn" :class="{ on: mobilePane === 'docs' }" @click="goMobile('docs')">
+      <span class="mnav-i">文</span><span class="mnav-t">文献库</span>
+    </button>
+    <button class="mnav-btn" :class="{ on: mobilePane === 'reader' }" @click="goMobile('reader')">
+      <span class="mnav-i">读</span><span class="mnav-t">阅读</span>
+    </button>
+    <button class="mnav-btn" :class="{ on: mobilePane === 'qa' }" @click="goMobile('qa')">
+      <span class="mnav-i">问</span><span class="mnav-t">问答</span>
+    </button>
+  </nav>
+</div>
+
+<script defer src="/static/app.js?v=87"></script>
 </body>
 </html>

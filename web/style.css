@@ -33,7 +33,18 @@ body {
 }
 .title { font-size: 15px; font-weight: 500; }
 .sub { font-size: 12px; color: var(--muted); }
-.badges { display: flex; gap: 6px; align-items: center; }
+.badges { display: flex; gap: 8px; align-items: center; }
+/* 只读状态指示组：柔和灰底无按钮感，与右侧可点击的「控制台」按钮形成明确视觉区分 */
+.stat-group {
+  display: inline-flex; align-items: center; gap: 2px;
+  background: #f3f5f9; border-radius: 7px; padding: 2px 4px;
+}
+.stat-chip {
+  font-size: 11.5px; color: #64748b; padding: 2px 7px; cursor: default;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.stat-chip b { font-weight: 600; color: #334155; margin-left: 2px; }
+.stat-chip + .stat-chip { border-left: 1px solid #e2e8f0; }
 /* 模型切换：两个分段按钮。刻意不用「徽标+下拉」——那枚 el-tag 摆在只读徽标的位置上，
    再明显也像状态展示，没人会去点第二下；按钮的边框和按下态是唯一不会误读的形态。 */
 /* 离线模式总开关：比模型切换更重的一层，用胶囊+圆点，和"云端/本地 3B"区分开。
@@ -174,7 +185,12 @@ body {
 .zoom-pct:hover { background: #eef2fe; color: var(--brand); }
 
 /* 左栏 */
-.upload-area { padding: 10px; border-bottom: 1px solid var(--line); }
+.upload-area { padding: 10px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 7px; }
+.upload-btns { display: flex; align-items: center; gap: 6px; }
+.upload-grow { flex: 1; min-width: 0; }
+.upload-grow .el-upload { width: 100%; display: block; }
+.rescan-btn { flex: none; padding: 0 9px !important; }
+.doc-search .el-input__wrapper { border-radius: 7px; background: #f8fafd; }
 /* 批量操作条：只在有勾选时出现，不占常驻空间 */
 .sel-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px;
@@ -190,15 +206,16 @@ body {
 .sel-bar .sel-del { height: 22px; padding: 0 8px; font-size: 11.5px; margin-left: auto; }
 .doc-list { overflow-y: auto; padding: 6px; flex: 1; }
 .doc-item {
-  /* 顶部对齐：标题最多两行，若垂直居中，复选框会飘到第二行旁边
-   * （截图实测 "Understanding Deep Learning" 那行就是这样）。
-   * 复选框与删除按钮都对齐到第一行标题。 */
-  display: flex; align-items: flex-start; gap: 7px; padding: 7px 6px;
-  border-radius: 8px; border: 1px solid transparent;
+  display: flex; align-items: flex-start; gap: 7px; padding: 8px 8px;
+  border-radius: 8px; border: 1px solid transparent; margin-bottom: 2px;
+  transition: background .12s, border-color .12s;
 }
 .doc-item .el-checkbox { flex: none; margin-top: 1px; height: auto; }
-.doc-item:hover { background: #f7f8fa; }
-.doc-item.active { background: #eef2fe; border-color: #c9d6f8; }
+.doc-item:hover { background: #f6f8fc; }
+.doc-item.active {
+  background: #eff4ff; border-color: #cddbfa;
+  box-shadow: inset 3px 0 0 var(--brand);
+}
 /* 删除按钮常驻会让 37 篇文献每一行都挂一个红字，视觉噪音太大。
  * 改成 hover 才淡入，键盘可达（focus-visible）时也显示。 */
 .doc-item .doc-del {
@@ -442,14 +459,20 @@ body {
 /* ---------- 引用图谱 ---------- */
 .graph-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 .graph-bar {
-  display: flex; align-items: center; gap: 14px;
-  padding: 7px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted);
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 14px; border-bottom: 1px solid var(--line);
+  background: #fafbfd; font-size: 12px; color: var(--muted);
 }
-.graph-stat { color: var(--text); }
-.graph-loading { color: var(--warn); }
-.legend { display: flex; align-items: center; gap: 4px; margin-left: auto; }
-.legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-left: 8px; }
-.legend .dot:first-child { margin-left: 0; }
+.graph-bar-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.graph-bar-row.acts { gap: 7px; }
+.graph-stat { color: #475569; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.graph-stat b { color: #0f172a; font-weight: 600; }
+.graph-loading { color: var(--warn); font-size: 11.5px; }
+.legend { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: nowrap; white-space: nowrap; }
+.lg-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 11.5px; color: #475569; }
+.legend .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
 .dot.cornerstone { background: #d94f4f; }
 .dot.bridge { background: #8a63d2; }
 .dot.normal { background: #4a7fd4; }
@@ -1230,7 +1253,9 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 .csv-input .el-textarea__inner {
   font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; line-height: 1.55;
 }
-.csv-side { display: flex; flex-direction: column; gap: 6px; justify-content: flex-start; }
+.csv-side { display: flex; flex-direction: column; gap: 6px; justify-content: flex-start; width: 120px; flex: none; }
+.csv-side .el-button { width: 100%; margin: 0 !important; }
+.wt-en-prose { font-family: "Georgia", "Times New Roman", serif; font-size: calc(15px * var(--write-scale, 1)); line-height: 1.9; color: #1f2937; }
 .chart-opts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .fmt-select { width: 154px; }
 .title-input { width: 176px; }
@@ -1270,38 +1295,55 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
    全站统一交互按钮辨识度 + 全界面缩放控件 + 多会话工作台 + 生成历史抽屉
    ========================================================================== */
 
-/* 1) 让所有“可点击按钮”与普通静态提示字一眼区分开 */
+/* 1) 让所有“可点击按钮”与普通静态提示字一眼区分开，同时保持柔和克制不喧宾夺主 */
 .el-button.is-text:not(.is-disabled) {
-  background: #f5f8ff;
-  border: 1px solid #d6e2fa;
-  color: #2451c5;
+  background: #f3f5f9;
+  border: 1px solid #e2e8f0;
+  color: #334155;
   border-radius: 6px;
-  padding: 4px 10px;
+  padding: 4px 9px;
   font-weight: 500;
   transition: all .14s ease;
 }
 .el-button.is-text:not(.is-disabled):hover {
-  background: #e9f0ff;
-  border-color: #acc4f8;
-  color: #1a40a8;
-  transform: translateY(-0.5px);
+  background: #eaf0ff;
+  border-color: #b7cef8;
+  color: #1d4ed8;
 }
 .el-button.is-text:not(.is-disabled):active {
-  transform: translateY(0);
   background: #dce7ff;
+}
+.el-button.is-text.is-on:not(.is-disabled) {
+  background: #eaf0ff;
+  border-color: #93b4f8;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.el-button.is-text.is-done:not(.is-disabled) {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+.el-button--danger.is-text:not(.is-disabled) {
+  background: transparent;
+  border-color: transparent;
+  color: #dc2626;
+}
+.el-button--danger.is-text:not(.is-disabled):hover {
+  background: #fef2f2;
+  border-color: #fecaca;
+  color: #b91c1c;
 }
 .el-button.is-plain:not(.is-disabled) {
   box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
   transition: all .14s ease;
 }
-.el-button.is-plain:not(.is-disabled):hover {
-  transform: translateY(-0.5px);
-}
 .el-button--primary:not(.is-plain):not(.is-text):not(.is-disabled) {
-  box-shadow: 0 2px 6px rgba(47, 98, 227, .22);
+  box-shadow: 0 2px 6px rgba(47, 98, 227, .20);
   font-weight: 600;
 }
-.write-hint, .viz-note, .wtabs-note, .graph-stat, .wc-item { cursor: default; }
+.write-hint, .viz-note, .wtabs-note, .graph-stat, .wc-item, .zoom-val.static { cursor: default; }
+.zoom-val.static:hover { background: transparent; color: #1e293b; }
 
 /* 2) 全界面统一缩放控件（图谱 / 写作 / 智能问答） */
 .zoom-ctrl {
@@ -1331,10 +1373,21 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 .viz-pre { font-size: calc(12px * var(--write-scale, 1)); }
 .viz-table { font-size: calc(13.5px * var(--write-scale, 1)); }
 
-/* 3) 写作多开会话栏（顶部课题标签 + 新建写作 + 历史记录入口） */
+/* 3) 写作多开会话 + 四步导航合一精简顶条（告别四层堆叠头重脚轻） */
 .wsess-bar {
   flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 6px 14px; background: #eef2f8; border-bottom: 1px solid #dde4f0;
+  padding: 6px 14px; background: #f8fafd; border-bottom: 1px solid #e2e8f0;
+  flex-wrap: wrap;
+}
+.wtabs-inline {
+  display: inline-flex; align-items: center; gap: 3px; flex: none;
+  background: #eef2f7; padding: 3px; border-radius: 8px;
+}
+.wtabs-inline .wtab {
+  padding: 4px 9px; font-size: 12.5px; border-radius: 6px;
+}
+.wtabs-inline .wtab.on {
+  background: #fff; color: var(--brand); box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
 }
 .wsess-tabs {
   display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none;
