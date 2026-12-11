@@ -1257,16 +1257,6 @@
       </el-tab-pane>
 
       <el-tab-pane label="新论文推荐" name="rec">
-        <div class="disc-user-bar">
-          <span class="disc-user-lbl">当前研究者：</span>
-          <el-select v-model="disc.userId" size="small" style="width:190px" @change="onDiscUserChange">
-            <el-option v-for="u in disc.users" :key="u.id" :value="u.id"
-                       :label="u.label + ((u.like || u.dislike) ? ` (赞${u.like}/踩${u.dislike})` : '')"></el-option>
-          </el-select>
-          <el-button size="small" plain @click="addDiscUser" title="新建自定义研究者档案（不限学科）">＋ 新建</el-button>
-          <span class="disc-cf-tag" v-if="disc.cfActive" title="已基于多用户交互矩阵计算 User-CF 余弦协同分">User-CF 协同已生效</span>
-          <span class="disc-cf-tag off" v-else title="切换不同用户分别点「有用 / 不感兴趣」后将自动触发 User-CF 协同加权">User-CF 待冷启动</span>
-        </div>
         <div class="disc-meta">
           <span>库内主题：{{ disc.recTopics.length ? disc.recTopics.join(' · ') : '分析中…' }}</span>
           <el-select v-model="disc.recDays" size="small" style="width:118px" @change="loadRec">
@@ -1277,8 +1267,7 @@
           <el-button size="small" text :loading="disc.recLoading" @click="loadRec">刷新</el-button>
         </div>
         <div class="disc-hint">
-          按全库文献兴趣画像 + 多用户 User-CF 协同过滤推荐近期 arXiv 新论文，带 GitHub 代码的加权靠前。
-          切换不同研究者账号并点「有用 / 不感兴趣」，系统会按用户隔离过滤并自动计算协同偏好。
+          按当前文献库的主题与摘要语义画像实时追踪 arXiv 新论文（不限学科），附带 GitHub 开源代码的优先靠前；点击「有用 / 不感兴趣」会立即调整后续推荐排序。
         </div>
         <div class="disc-list" v-loading="disc.recLoading">
           <div v-for="it in disc.recItems" :key="it.arxiv_id" class="disc-card">
@@ -1502,6 +1491,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=89"></script>
+<script defer src="/static/app.js?v=90"></script>
 </body>
 </html>

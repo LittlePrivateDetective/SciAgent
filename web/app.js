@@ -385,12 +385,6 @@ const app = createApp({
         job: null, jobTimer: null,
         recLoading: false, recItems: [], recTopics: [], recDays: 180, recNote: "",
         userId: "default",
-        users: [
-          { id: "default", label: "默认研究者", like: 0, dislike: 0, click: 0 },
-          { id: "researcher_a", label: "研究者 A", like: 0, dislike: 0, click: 0 },
-          { id: "researcher_b", label: "研究者 B", like: 0, dislike: 0, click: 0 },
-          { id: "researcher_c", label: "研究者 C", like: 0, dislike: 0, click: 0 },
-        ],
         cfActive: false,
         importing: "",
       },
@@ -955,66 +949,10 @@ const app = createApp({
       }, 1500);
     },
 
-    _loadCustomDiscUsers() {
-      try {
-        const arr = JSON.parse(localStorage.getItem("sciagent.disc.customUsers.v1") || "[]");
-        return Array.isArray(arr) ? arr : [];
-      } catch (e) { return []; }
-    },
-
-    async loadDiscUsers() {
-      try {
-        const r = await fetch("/api/discover/users").then((x) => x.json());
-        const srv = (r && Array.isArray(r.users) && r.users.length) ? r.users : this.disc.users;
-        const merged = [...srv];
-        const seen = new Set(merged.map((u) => u.id));
-        for (const cu of this._loadCustomDiscUsers()) {
-          if (cu && cu.id && !seen.has(cu.id)) {
-            merged.push({ id: cu.id, label: cu.label || cu.id, like: 0, dislike: 0, click: 0 });
-            seen.add(cu.id);
-          }
-        }
-        this.disc.users = merged;
-      } catch (e) {
-        /* 忽略加载失败，保留内置预设列表 */
-      }
-    },
-
-    async addDiscUser() {
-      try {
-        const { value } = await ElementPlus.ElMessageBox.prompt(
-          "输入自定义研究者档案名（例如：量子计算组、生物信息视角、导师）",
-          "新建研究者档案",
-          { confirmButtonText: "创建并切换", cancelButtonText: "取消", inputPlaceholder: "研究者名称" }
-        );
-        const name = String(value || "").trim().slice(0, 24);
-        if (!name) return;
-        const existing = this.disc.users.find((u) => u.id === name || u.label === name);
-        if (existing) {
-          this.disc.userId = existing.id;
-          this.loadRec();
-          return;
-        }
-        const entry = { id: name, label: name, like: 0, dislike: 0, click: 0 };
-        this.disc.users.push(entry);
-        const customs = this._loadCustomDiscUsers();
-        customs.push({ id: name, label: name });
-        try { localStorage.setItem("sciagent.disc.customUsers.v1", JSON.stringify(customs.slice(-12))); } catch (_) {}
-        this.disc.userId = entry.id;
-        ElementPlus.ElMessage.success(`已切换到研究者「${name}」`);
-        this.loadRec();
-      } catch (e) { /* 用户取消 */ }
-    },
-
-    onDiscUserChange() {
-      this.loadRec();
-    },
-
     async loadRec() {
       if (this.disc.recLoading) return;
       this.disc.recLoading = true;
       this.disc.recNote = "";
-      this.loadDiscUsers();
       try {
         // 不传 doc_id：以「当前打开的那篇」作种子会把主题收窄到单篇（BERT 种子实测 12 条候选
         // 过完关键词/领域/语义三道闸只剩 1 条），三档时间窗都只剩零星结果。
@@ -1045,13 +983,12 @@ const app = createApp({
             user_id: this.disc.userId || "default",
           }),
         });
-        this.loadDiscUsers();
         if (action === "like") {
           it.liked = true;
-          ElementPlus.ElMessage.success("已记录到当前研究者画像，下次推荐将结合 User-CF 加权");
+          ElementPlus.ElMessage.success("已标记为有用，下次推荐将优先相似方向");
         } else {
           this.disc.recItems = this.disc.recItems.filter((x) => x.arxiv_id !== it.arxiv_id);
-          ElementPlus.ElMessage.info("已为当前研究者隐藏该方向（不影响其他账号）");
+          ElementPlus.ElMessage.info("已隐藏该论文，后续将减少同类推荐");
         }
       } catch (e) {
         ElementPlus.ElMessage.error("反馈提交失败");
