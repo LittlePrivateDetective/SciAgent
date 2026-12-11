@@ -1259,10 +1259,11 @@
       <el-tab-pane label="新论文推荐" name="rec">
         <div class="disc-user-bar">
           <span class="disc-user-lbl">当前研究者：</span>
-          <el-select v-model="disc.userId" size="small" style="width:200px" @change="onDiscUserChange">
+          <el-select v-model="disc.userId" size="small" style="width:190px" @change="onDiscUserChange">
             <el-option v-for="u in disc.users" :key="u.id" :value="u.id"
                        :label="u.label + ((u.like || u.dislike) ? ` (赞${u.like}/踩${u.dislike})` : '')"></el-option>
           </el-select>
+          <el-button size="small" plain @click="addDiscUser" title="新建自定义研究者档案（不限学科）">＋ 新建</el-button>
           <span class="disc-cf-tag" v-if="disc.cfActive" title="已基于多用户交互矩阵计算 User-CF 余弦协同分">User-CF 协同已生效</span>
           <span class="disc-cf-tag off" v-else title="切换不同用户分别点「有用 / 不感兴趣」后将自动触发 User-CF 协同加权">User-CF 待冷启动</span>
         </div>
@@ -1501,6 +1502,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=88"></script>
+<script defer src="/static/app.js?v=89"></script>
 </body>
 </html>

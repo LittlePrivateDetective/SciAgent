@@ -450,20 +450,62 @@ def reference_candidates(db: Session, doc_id: str, limit: int = 8, min_cites: in
 
 
 # ---------------------------------------------------------------- 1.4.2 / 1.4.3 追踪与推荐
+def _extract_topic_terms(text: str) -> set[str]:
+    """抽取可用于 arXiv 检索的专业英文词（保留 3 字母以上全大写缩写如 VQE/RNA/MRI/ESG）。"""
+    out: set[str] = set()
+    for raw in re.findall(r"[A-Za-z][A-Za-z\-]{2,}", text or ""):
+        low = raw.lower()
+        if low in STOP:
+            continue
+        if len(raw) >= 4 or (len(raw) == 3 and raw.isupper()):
+            out.add(low)
+    return out
+
+
 def topics_from_library(db: Session, doc_id: str = "", limit: int = 5) -> list[str]:
-    """从标题里提主题词：选中文档优先（3 倍权重），否则全库词频。"""
+    """从库内文献动态提主题词（不限学科）：标题优先，不足时补摘要，纯中文库自动译成英文关键词。"""
     docs = db.scalars(select(Document)).all()
     if not docs:
         return []
     counter: Counter[str] = Counter()
     for d in docs:
-        words = {w for w in re.findall(r"[A-Za-z][A-Za-z\-]{2,}", (d.title or "").lower())
-                 if w not in STOP and len(w) > 3}
+        words = _extract_topic_terms(d.title or "")
         weight = 3 if doc_id and d.id == doc_id else 1
         counter.update({w: weight for w in words})
 
-    # transformer / transformers 这类单复数会被算成两个主题，占掉一半名额，
-    # 而且 `abs:"transformers"` 检索不到只写 transformer 的论文——统一折回单数。
+    # 标题过短或含中文导致英文主题词不足 3 个时，从摘要补充学科术语
+    if len(counter) < 3:
+        for d in docs:
+            words = _extract_topic_terms((d.abstract or "")[:600])
+            weight = 2 if doc_id and d.id == doc_id else 1
+            counter.update({w: weight for w in words})
+
+    # 纯中文文献库（标题和摘要均无英文术语）时，调用轻量模型转为英文 arXiv 检索词
+    if not counter:
+        titles = [(d.title or d.filename or "").strip() for d in docs[:10] if (d.title or d.filename)]
+        if titles:
+            try:
+                obj = gateway.chat_json(
+                    [
+                        {"role": "system", "content": (
+                            "Extract 3-5 concise academic English search keywords (single words or short terms) "
+                            "for arXiv search from the given paper titles. "
+                            'Output strict JSON: {"keywords": ["term1", "term2", ...]}'
+                        )},
+                        {"role": "user", "content": "\n".join(titles)},
+                    ],
+                    temperature=0.0,
+                    max_tokens=160,
+                    model=settings.trans_model or settings.write_model,
+                )
+                for kw in (obj.get("keywords") or [])[:limit]:
+                    s = str(kw or "").strip().lower()
+                    if s and len(s) >= 3:
+                        counter[s] += 1
+            except Exception:  # noqa: BLE001
+                pass
+
+    # 单复数归一（如 qubits/qubit、transformers/transformer）
     out: list[str] = []
     for w, _ in counter.most_common(limit * 4):
         base = w[:-1] if w.endswith("s") and len(w) > 5 else w
@@ -533,8 +575,8 @@ def _gen_reasons(items: list[dict], topics: list[str], lib_titles: list[str]) ->
                     "你是科研文献推荐助手。用户库里已有的研究方向关键词：" + "、".join(topics) +
                     "。请为给定的候选论文各写一句中文推荐理由，30–45 字，必须具体："
                     "说明它可能解决了什么问题、与用户哪个方向相关；"
-                    "理由必须落到候选摘要中的具体方法、任务或数据集，不得只凭 transformer/scaling "
-                    "等泛词建立关联；不要空话（如“值得一读”），不要编造实验结果。"
+                    "理由必须落到候选摘要中的具体方法、任务或数据集，不得只凭宽泛热词建立关联；"
+                    "不要空话（如“值得一读”），不要编造实验结果。"
                     "严格输出 JSON：{\"reasons\":[{\"id\":\"...\",\"reason\":\"...\"}]}"
                 )},
                 {"role": "user", "content": __import__("json").dumps(payload, ensure_ascii=False)},
@@ -595,12 +637,25 @@ def _domains(text: str) -> set[str]:
     return {name for name, rule in _DOMAIN_RULES.items() if rule.search(text or "")}
 
 
+def _is_negative_for_library(title: str, profile_text: str) -> bool:
+    """动态负向域过滤：仅过滤「库内本身并不研究」的无关噪声域。
+
+    若用户自己的文献库就是神经科学 / 生物 / 遥感 / 时序分析，这些词已在库画像里出现，
+    绝不会误杀本学科论文。
+    """
+    hits = [m.group(0).lower() for m in _NEGATIVE_DOMAIN.finditer(title or "")]
+    if not hits:
+        return False
+    prof = (profile_text or "").lower()
+    return any(h not in prof for h in hits)
+
+
 _ACTION_WEIGHT = {"like": 1.0, "click": 0.4, "dislike": -1.0}
 _PRESET_USERS: list[dict[str, str]] = [
     {"id": "default", "label": "默认研究者"},
-    {"id": "nlp_researcher", "label": "NLP / 大模型研究者"},
-    {"id": "multimodal_researcher", "label": "多模态研究者"},
-    {"id": "agent_researcher", "label": "Agent / RAG 研究者"},
+    {"id": "researcher_a", "label": "研究者 A"},
+    {"id": "researcher_b", "label": "研究者 B"},
+    {"id": "researcher_c", "label": "研究者 C"},
 ]
 
 
@@ -767,16 +822,18 @@ def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "",
                 "note": "近期 arXiv 没有命中主题词的新论文，可加大时间窗口或换一篇文献做种子"}
 
     fresh: list[dict] = []
+    profile_text = " ".join(f"{d.title or ''} {(d.abstract or '')[:240]}" for d in docs)
     lib_domains = set().union(*(_domains(f"{d.title or ''} {d.abstract or ''}") for d in docs)) if docs else set()
     for it in items:
         if it["arxiv_id"] in lib_idx or it["arxiv_id"] in disliked:
             continue
-        # 标题表达主任务；摘要里的“受语言模型启发”只是背景。标题无法
-        # 判断领域时宁可不推荐，避免 PDE/体育/时序图等靠背景词混入。
-        if _NEGATIVE_DOMAIN.search(it["title"]):
+        # 动态负向域防护：仅拦截库内不涉足的噪声域（若库本身就是生物/神经科学/遥感则放行）
+        if _is_negative_for_library(it["title"], profile_text):
             continue
         it["domains"] = sorted(_domains(it["title"]))
-        if not set(it["domains"]) & lib_domains:
+        # 仅当当前文献库命中内置 AI/CS 子域时才启用子域交集闸门；
+        # 若库内是量子/生物/材料/金融/物理等其他学科（lib_domains 为空），完全交由词法+语义相似度判定。
+        if lib_domains and not (set(it["domains"]) & lib_domains):
             continue
         it["github"] = ""
         m = re.search(r"github\.com/([\w.-]+/[\w.-]+)",
@@ -800,13 +857,12 @@ def recommend(db: Session, limit: int = 6, days: int = 180, doc_id: str = "",
             2,
         )
     fresh.sort(key=lambda x: x["score"], reverse=True)
-    # 词法与摘要语义双门槛。实测网球负例 semantic=0.376、遥感负例=0.412，
-    # 长文档 RAG 正例=0.499；低于阈值时宁可返回空，不再回退到弱相关候选。
-    profile_text = " ".join(f"{d.title or ''} {(d.abstract or '')[:240]}" for d in docs)
+    # 词法与摘要语义双门槛；跨学科非 AI 库若语料较少适当放宽词法下限，核心由摘要语义余弦把关
     semantic = _semantic_scores(profile_text, fresh)
     for it, score in zip(fresh, semantic):
         it["semantic"] = round(score, 4)
-    strong = [it for it in fresh if it["relevance"] >= 0.8 and it.get("semantic", 0.0) >= 0.45]
+    min_rel = 0.8 if lib_domains else 0.5
+    strong = [it for it in fresh if it["relevance"] >= min_rel and it.get("semantic", 0.0) >= 0.45]
     fresh = strong[:limit]
 
     reasons = _gen_reasons(fresh, topics, lib_titles)

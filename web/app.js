@@ -387,9 +387,9 @@ const app = createApp({
         userId: "default",
         users: [
           { id: "default", label: "默认研究者", like: 0, dislike: 0, click: 0 },
-          { id: "nlp_researcher", label: "NLP / 大模型研究者", like: 0, dislike: 0, click: 0 },
-          { id: "multimodal_researcher", label: "多模态研究者", like: 0, dislike: 0, click: 0 },
-          { id: "agent_researcher", label: "Agent / RAG 研究者", like: 0, dislike: 0, click: 0 },
+          { id: "researcher_a", label: "研究者 A", like: 0, dislike: 0, click: 0 },
+          { id: "researcher_b", label: "研究者 B", like: 0, dislike: 0, click: 0 },
+          { id: "researcher_c", label: "研究者 C", like: 0, dislike: 0, click: 0 },
         ],
         cfActive: false,
         importing: "",
@@ -955,15 +955,55 @@ const app = createApp({
       }, 1500);
     },
 
+    _loadCustomDiscUsers() {
+      try {
+        const arr = JSON.parse(localStorage.getItem("sciagent.disc.customUsers.v1") || "[]");
+        return Array.isArray(arr) ? arr : [];
+      } catch (e) { return []; }
+    },
+
     async loadDiscUsers() {
       try {
         const r = await fetch("/api/discover/users").then((x) => x.json());
-        if (r && Array.isArray(r.users) && r.users.length) {
-          this.disc.users = r.users;
+        const srv = (r && Array.isArray(r.users) && r.users.length) ? r.users : this.disc.users;
+        const merged = [...srv];
+        const seen = new Set(merged.map((u) => u.id));
+        for (const cu of this._loadCustomDiscUsers()) {
+          if (cu && cu.id && !seen.has(cu.id)) {
+            merged.push({ id: cu.id, label: cu.label || cu.id, like: 0, dislike: 0, click: 0 });
+            seen.add(cu.id);
+          }
         }
+        this.disc.users = merged;
       } catch (e) {
         /* 忽略加载失败，保留内置预设列表 */
       }
+    },
+
+    async addDiscUser() {
+      try {
+        const { value } = await ElementPlus.ElMessageBox.prompt(
+          "输入自定义研究者档案名（例如：量子计算组、生物信息视角、导师）",
+          "新建研究者档案",
+          { confirmButtonText: "创建并切换", cancelButtonText: "取消", inputPlaceholder: "研究者名称" }
+        );
+        const name = String(value || "").trim().slice(0, 24);
+        if (!name) return;
+        const existing = this.disc.users.find((u) => u.id === name || u.label === name);
+        if (existing) {
+          this.disc.userId = existing.id;
+          this.loadRec();
+          return;
+        }
+        const entry = { id: name, label: name, like: 0, dislike: 0, click: 0 };
+        this.disc.users.push(entry);
+        const customs = this._loadCustomDiscUsers();
+        customs.push({ id: name, label: name });
+        try { localStorage.setItem("sciagent.disc.customUsers.v1", JSON.stringify(customs.slice(-12))); } catch (_) {}
+        this.disc.userId = entry.id;
+        ElementPlus.ElMessage.success(`已切换到研究者「${name}」`);
+        this.loadRec();
+      } catch (e) { /* 用户取消 */ }
     },
 
     onDiscUserChange() {
