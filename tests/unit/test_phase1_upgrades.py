@@ -459,6 +459,70 @@ def test_writing_suite_upgrades_bibtex_charts_tables_and_avl(monkeypatch):
     assert _avl_correction_note("Q", "A", [], [], []) == ""
 
 
+def test_audit_logic_bug_regressions(monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.db.models import Base, Chunk, Document
+    from app.agents import nodes
+    from app.research import future_work, writer
+
+    # 1) 双篇对比点名锁定：同时提到 Attention 与 BERT 时必须两篇都保留，绝不能只锁更长标题的 BERT
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as db:
+        db.add_all([
+            Document(id="d_attn", filename="attn.pdf", title="Attention Is All You Need", version=2, year="2017", status="ready"),
+            Document(id="d_bert", filename="bert.pdf", title="BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding", version=1, year="2018", status="ready"),
+            Document(id="d_zh1", filename="zh1.pdf", title="面向长文档的检索增强生成研究", version=1, year="2023", status="ready"),
+            Document(id="d_zh2", filename="zh2.pdf", title="多模态跨页表格理解方法", version=1, year="2025", status="ready"),
+        ])
+        db.add_all([
+            Chunk(id="c_zh1", doc_id="d_zh1", idx=0, page=5, bbox="0,0,100,100", kind="text", section_path="5 总结与展望",
+                  text="未来工作我们将进一步探索跨页表格结构解析在医疗长文档上的局限性。"),
+            Chunk(id="c_zh2", doc_id="d_zh2", idx=0, page=3, bbox="0,0,100,100", kind="text", section_path="3 方法",
+                  text="本文提出了一种跨页表格结构解析框架，实验结果表明在医疗长文档上准确率显著提升。"),
+        ])
+        db.commit()
+
+    monkeypatch.setattr(nodes, "SessionLocal", Session)
+    st_pair = {
+        "goal": "根据《Attention Is All You Need》和《BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding》，对比两者的架构差异？",
+        "doc_ids": [],
+    }
+    nodes._lock_doc_by_title(st_pair)
+    assert set(st_pair["doc_ids"]) == {"d_attn", "d_bert"}
+
+    st_single = {"goal": "论文 Attention Is All You Need 的第 6 作者是谁？", "doc_ids": []}
+    nodes._lock_doc_by_title(st_single)
+    assert st_single["doc_ids"] == ["d_attn"]
+
+    # 2) writer.py LaTeX 特殊字符转义 + 中文 ctex + 中文作者不倒装
+    assert writer._fmt_author("张三") == "张三"
+    assert writer._fmt_author("李四 王五") == "李四王五"
+    ex = writer._build_exports(
+        "100% 稀疏_RAG & 检验",
+        [{"key": "intro", "name": "引言", "text": "在基准上提升 12%（含 A_B & C#1）[1]。"}],
+        [{"index": 1, "gbt": "张三. 测试", "bib_key": "zhang2024", "bibtex": "@article{zhang2024}", "cited": True}],
+    )
+    tex = ex["latex"]
+    assert "\\usepackage[UTF8]{ctex}" in tex
+    assert "12\\%" in tex and "A\\_B" in tex and "\\&" in tex and "\\#1" in tex
+    assert "\\cite{zhang2024}" in tex
+
+    # 3) future_work.py 中文论文识别 + doc_ids 子图同步过滤
+    monkeypatch.setattr(future_work, "embed_texts", lambda texts: (_ for _ in ()).throw(RuntimeError("offline_test")))
+    with Session() as db:
+        fw_sub = future_work.collect_future_work(db, max_items=20, doc_ids=["d_zh1"])
+        assert len(fw_sub["items"]) == 1
+        assert fw_sub["items"][0]["doc_id"] == "d_zh1"
+        assert len(fw_sub["items"][0]["keywords"]) >= 2
+
+        fw_other = future_work.collect_future_work(db, max_items=20, doc_ids=["d_attn"])
+        assert fw_other["items"] == []
+
+
+
 
 
 

@@ -281,16 +281,12 @@ def _expand_query(question: str) -> str:
 
 # ---------------- 检索 ----------------
 def _lock_doc_by_title(state: dict) -> None:
-    """问题里点名了某篇论文时，把检索范围收窄到那一篇。
+    """问题里点名了某篇（或某几篇）论文时，把检索范围收窄到被点名的论文集合。
 
-    实测（推荐问题全量回归）：范围选「全部文献」问「Attention Is All You Need 的
-    第 6 作者是谁及机构」，检索命中的却是另外几篇讨论 Transformer 的论文
-    （GPT-3 等）——首页作者块根本没进来，于是答成「作者对、机构未提及」。
-
-    点名了标题就不该跨库猜。规则刻意保守，避免误锁：
-      · 标题规范化后整串出现在问题里，或标题的连续 ≥3 个词原样出现；
-      · 候选中得分唯一最高才锁（并列视为歧义，不锁）；
-      · 用户已经只选了一篇时不覆盖（显式选择优先）。
+    修复双篇对比误锁漏洞：
+    - 若问题只点名 1 篇（如「Attention Is All You Need 的第 6 作者是谁」），锁到该 1 篇；
+    - 若问题同时点名 ≥2 篇不同论文（如「对比 Attention Is All You Need 和 BERT...」），
+      把检索范围收窄到这几篇被点名论文的并集，绝不只锁标题更长的那一篇！
     """
     ids = state.get("doc_ids") or []
     if len(ids) == 1:
@@ -300,9 +296,11 @@ def _lock_doc_by_title(state: dict) -> None:
         return
     g = core.split()
     with SessionLocal() as db:
-        rows = db.execute(select(Document.id, Document.title)).all()
-    best, best_id, tie = 0, None, False
-    for did, title in rows:
+        rows = db.execute(select(Document.id, Document.title, Document.version)).all()
+
+    # 按规范化标题去重（库里偶发同题多版本时优先保留最新 version）
+    by_norm: dict[str, tuple[int, str, int]] = {}
+    for did, title, ver in rows:
         t = re.sub(r"[^0-9a-z\u4e00-\u9fa5]+", " ", (title or "").lower()).strip()
         if len(t) < 6:
             continue
@@ -313,13 +311,28 @@ def _lock_doc_by_title(state: dict) -> None:
                 if g[i : i + len(toks)] == toks:
                     score = len(t)
                     break
-        if score > best:
-            best, best_id, tie = score, did, False
-        elif score and score == best:
-            tie = True
-    if best_id and not tie:
-        state["doc_ids"] = [best_id]
-        _step(state, "retriever", "lock_by_title", doc_id=best_id, score=best)
+        if score <= 0:
+            continue
+        prev = by_norm.get(t)
+        if prev is None or (ver or 0) > prev[2]:
+            by_norm[t] = (score, did, ver or 0)
+
+    if not by_norm:
+        return
+
+    # 去除被更长匹配标题完全包含的短子串误命中
+    matched_titles = sorted(by_norm.keys(), key=len, reverse=True)
+    kept_ids: list[str] = []
+    kept_titles: list[str] = []
+    for t in matched_titles:
+        if any(t in longer for longer in kept_titles):
+            continue
+        kept_titles.append(t)
+        kept_ids.append(by_norm[t][1])
+
+    if kept_ids:
+        state["doc_ids"] = kept_ids
+        _step(state, "retriever", "lock_by_title", doc_ids=kept_ids, count=len(kept_ids))
 
 
 def node_retrieve(state: dict) -> dict:

@@ -387,6 +387,8 @@ const app = createApp({
         userId: "default",
         cfActive: false,
         importing: "",
+        watch: null,
+        watchRunning: false,
       },
       formulaLatex: {},
       // 整篇中译英（官方 1.6.4）：后台任务 + 轮询，产出 Markdown
@@ -604,6 +606,9 @@ const app = createApp({
     this.restoreZooms();
     this.restoreWriteWorkspace();
     this.restoreChatState();
+    window.addEventListener("beforeunload", () => {
+      try { this.saveWriteSessions(); } catch (_) {}
+    });
     // 回答正文内 [pN ▸] 锚点徽标悬停预览原句（类似 Perplexity / NotebookLM 体验）
     document.addEventListener("mouseover", (e) => {
       const el = e.target && e.target.closest ? e.target.closest(".anchor") : null;
@@ -949,10 +954,37 @@ const app = createApp({
       }, 1500);
     },
 
+    async loadWatchStatus() {
+      try {
+        const r = await fetch("/api/discover/watch").then((x) => x.json());
+        if (r && typeof r === "object") this.disc.watch = r;
+      } catch (_) {}
+    },
+
+    async runWatchScan() {
+      if (this.disc.watchRunning) return;
+      this.disc.watchRunning = true;
+      try {
+        const r = await fetch("/api/discover/watch/run", { method: "POST" }).then((x) => x.json());
+        if (r && r.status) this.disc.watch = r.status;
+        if (r && r.ok) {
+          ElementPlus.ElMessage.success(`arXiv 追踪扫描完成：发现 ${(r.items || []).length} 篇新论文`);
+          if ((r.items || []).length) this.loadRec();
+        } else {
+          ElementPlus.ElMessage.warning((r && r.error) || "扫描冷却中，请稍后再试");
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("追踪扫描请求失败");
+      } finally {
+        this.disc.watchRunning = false;
+      }
+    },
+
     async loadRec() {
       if (this.disc.recLoading) return;
       this.disc.recLoading = true;
       this.disc.recNote = "";
+      this.loadWatchStatus();
       try {
         // 不传 doc_id：以「当前打开的那篇」作种子会把主题收窄到单篇（BERT 种子实测 12 条候选
         // 过完关键词/领域/语义三道闸只剩 1 条），三档时间窗都只剩零星结果。
@@ -2827,6 +2859,13 @@ const app = createApp({
         }).then((x) => x.json());
         if (r && r.translation) {
           this.wt.out = r.translation;
+          this.pushWriteHistory(
+            "translate",
+            text.slice(0, 36),
+            `ZH → EN · 原文 ${text.length} 字 / 译文 ${r.translation.length} 字符`,
+            { src: text, out: r.translation }
+          );
+          this.saveWriteSessions();
         } else {
           this.wt.error = (r && (r.error || r.detail)) || "翻译失败，请重试";
           ElementPlus.ElMessage.error(this.wt.error);
@@ -3340,6 +3379,8 @@ const app = createApp({
         cFmt: "mermaid",
         cTitle: "实验结果",
         chartResult: null,
+        wtSrc: "",
+        wtOut: "",
       };
     },
 
@@ -3348,7 +3389,8 @@ const app = createApp({
         || (s.topoResult && s.topoResult.title)
         || (s.chartResult && s.chartResult.title)
         || (s.idea || "").trim()
-        || (s.topoIdea || "").trim();
+        || (s.topoIdea || "").trim()
+        || (s.wtSrc || "").trim();
       return t ? t.slice(0, 18) : (s.title || "新建写作");
     },
 
@@ -3368,6 +3410,8 @@ const app = createApp({
       cur.cFmt = this.wv.cFmt;
       cur.cTitle = this.wv.cTitle;
       cur.chartResult = this.wv.chart;
+      cur.wtSrc = this.wt.src;
+      cur.wtOut = this.wt.out;
       cur.title = this._deriveWriteTitle(cur);
       cur.updatedAt = Date.now();
     },
@@ -3392,6 +3436,9 @@ const app = createApp({
       this.wv.chart = s.chartResult || null;
       this.wv.cError = "";
       this.wv.chartStale = false;
+      this.wt.src = s.wtSrc || "";
+      this.wt.out = s.wtOut || "";
+      this.wt.error = "";
       this.$nextTick(() => {
         if (this.wr.tab === "topology" && this.wv.topology) this.renderTopoChart();
         if (this.wr.tab === "chart" && this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
@@ -3515,6 +3562,9 @@ const app = createApp({
           patch.topoIdea = p.idea || "";
           patch.tLang = p.lang || "zh";
           patch.topoResult = p.result;
+        } else if (item.kind === "translate") {
+          patch.wtSrc = p.src || "";
+          patch.wtOut = p.out || "";
         } else {
           patch.csv = p.csv || "";
           patch.cKind = p.cKind || "bar";
@@ -3534,6 +3584,9 @@ const app = createApp({
           this.wv.tLang = p.lang || "zh";
           this.wv.topology = p.result;
           this.$nextTick(() => this.renderTopoChart());
+        } else if (item.kind === "translate") {
+          this.wt.src = p.src || this.wt.src;
+          this.wt.out = p.out || "";
         } else {
           this.wv.csv = p.csv || this.wv.csv;
           this.wv.cKind = p.cKind || "bar";
@@ -4823,10 +4876,14 @@ const app = createApp({
       }
       this.survey.loading = true;
       try {
+        const payload = { max_papers: 8 };
+        if (this.graphPick.applied && this.graphPick.applied.length) {
+          payload.doc_ids = this.graphPick.applied;
+        }
         const r = await fetch("/api/graph/survey", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ max_papers: 8 }),
+          body: JSON.stringify(payload),
         }).then((x) => x.json());
         if (r.detail) {
           ElementPlus.ElMessage.error(r.detail);
@@ -4854,7 +4911,10 @@ const app = createApp({
       }
       this.fw.loading = true;
       try {
-        const r = await fetch("/api/research/future-work?limit=40").then((x) => x.json());
+        const sub = (this.graphPick.applied && this.graphPick.applied.length)
+          ? `&doc_ids=${encodeURIComponent(this.graphPick.applied.join(","))}`
+          : "";
+        const r = await fetch(`/api/research/future-work?limit=40${sub}`).then((x) => x.json());
         if (r.detail) {
           ElementPlus.ElMessage.error(r.detail);
           return;

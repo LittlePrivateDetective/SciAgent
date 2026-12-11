@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=77" />
+  <link rel="stylesheet" href="/static/style.css?v=78" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -1269,6 +1269,14 @@
         <div class="disc-hint">
           按当前文献库的主题与摘要语义画像实时追踪 arXiv 新论文（不限学科），附带 GitHub 开源代码的优先靠前；点击「有用 / 不感兴趣」会立即调整后续推荐排序。
         </div>
+        <div class="watch-bar" v-if="disc.watch">
+          <span class="watch-dot" :class="{ on: disc.watch.enabled }"></span>
+          <span class="watch-txt">
+            定期追踪 arXiv（1.4.2）：{{ disc.watch.enabled ? `每 ${Math.max(1, Math.round((disc.watch.interval_s || 21600) / 3600))} 小时自动刷新` : '手动模式' }}
+            <template v-if="disc.watch.last_run_at"> · 上次 {{ disc.watch.last_run_at.slice(5, 16).replace('T', ' ') }}（{{ disc.watch.last_count || 0 }} 篇）</template>
+          </span>
+          <el-button size="small" text :loading="disc.watchRunning" @click="runWatchScan">立即追踪</el-button>
+        </div>
         <div class="disc-list" v-loading="disc.recLoading">
           <div v-for="it in disc.recItems" :key="it.arxiv_id" class="disc-card">
             <div class="disc-card-top">
@@ -1447,20 +1455,20 @@
   <el-drawer v-model="wrHistOpen" title="写作生成记录" size="460px" direction="rtl">
     <div class="whist-bar">
       <div class="whist-filters">
-        <button v-for="f in [{k:'all',l:'全部'},{k:'outline',l:'论文框架'},{k:'topology',l:'架构图'},{k:'chart',l:'数据图表'}]"
+        <button v-for="f in [{k:'all',l:'全部'},{k:'outline',l:'论文框架'},{k:'topology',l:'架构图'},{k:'chart',l:'数据图表'},{k:'translate',l:'论文译英'}]"
                 :key="f.k" type="button" class="whist-fbtn" :class="{ on: wrHistFilter === f.k }"
                 @click="wrHistFilter = f.k">{{ f.l }}</button>
       </div>
       <button v-if="wrHistory.length" type="button" class="whist-clear" @click="clearWriteHistory">清空记录</button>
     </div>
     <div v-if="!filteredWriteHistory.length" class="empty">
-      暂无生成记录；在写作工作台生成论文框架、架构图或数据图表后会自动归档到这里。
+      暂无生成记录；在写作工作台生成论文框架、架构图、数据图表或学术译英后会自动归档到这里。
     </div>
     <div v-else class="whist-list">
       <div v-for="item in filteredWriteHistory" :key="item.id" class="whist-card">
         <div class="whist-top">
           <span class="whist-kind" :class="item.kind">
-            {{ item.kind === 'outline' ? '论文框架' : (item.kind === 'topology' ? '架构图' : '数据图表') }}
+            {{ item.kind === 'outline' ? '论文框架' : (item.kind === 'topology' ? '架构图' : (item.kind === 'chart' ? '数据图表' : '论文译英')) }}
           </span>
           <span class="whist-time">{{ fmtHistTime(item.ts) }}</span>
           <button type="button" class="whist-del" title="删除这条记录" @click="deleteWriteHistory(item.id)">删除</button>
@@ -1491,6 +1499,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=90"></script>
+<script defer src="/static/app.js?v=91"></script>
 </body>
 </html>

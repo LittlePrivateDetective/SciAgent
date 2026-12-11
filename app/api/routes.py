@@ -1412,9 +1412,10 @@ def citation_graph(db: Session = Depends(get_db),
 
 
 class SurveyRequest(BaseModel):
-    cluster_id: int | None = Field(None, description="只综述某个聚类；不传则综述全库")
-    max_papers: int = Field(8, ge=3, le=20)
+    cluster_id: int | None = Field(None, description="只综述某个聚类；不传则综述全库或指定 doc_ids 子图")
+    max_papers: int = Field(8, ge=2, le=20)
     focus: str = Field("", description="可选：希望侧重的角度，如'训练效率'")
+    doc_ids: list[str] = Field(default_factory=list, description="可选：与图谱筛选子图同步")
 
 
 SURVEY_PROMPT = """你是学术综述作者。下面是文献库中按引用影响力筛出的论文（含摘要）。
@@ -1431,8 +1432,8 @@ SURVEY_PROMPT = """你是学术综述作者。下面是文献库中按引用影�
 
 @router.post("/graph/survey")
 def graph_survey(req: SurveyRequest, db: Session = Depends(get_db)):
-    """基于图谱影响力排序，自动生成带引用的领域综述（P1 功能 8）。"""
-    g = build_citation_graph(db)
+    """基于图谱影响力排序，自动生成带引用的领域综述（严格同步图谱子图筛选）。"""
+    g = build_citation_graph(db, doc_ids=req.doc_ids or None)
     nodes = g.get("nodes") or []
     if not nodes:
         raise HTTPException(status_code=400, detail="文献库为空，先导入文献")
@@ -1627,8 +1628,13 @@ def csv2chart(body: ChartIn):
 
 # ==================================================================== 科研增强
 @router.get("/research/future-work")
-def future_work(limit: int = Query(60, ge=1, le=200), db: Session = Depends(get_db)):
-    return collect_future_work(db, max_items=limit)
+def future_work(
+    limit: int = Query(60, ge=1, le=200),
+    doc_ids: str | None = Query(None, description="可选：逗号分隔的文献 id，与图谱子图筛选同步"),
+    db: Session = Depends(get_db),
+):
+    ids = [x.strip() for x in (doc_ids or "").split(",") if x.strip()] or None
+    return collect_future_work(db, max_items=limit, doc_ids=ids)
 
 
 @router.get("/research/reproducibility")

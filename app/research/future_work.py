@@ -23,25 +23,31 @@ log = get_logger(__name__)
 _TRIGGER = re.compile(
     r"\b(future work|future research|future direction|in future work|we plan to|we intend to|"
     r"we leave|remains? (?:an? )?open|open question|not (?:yet )?explor|"
-    r"could be (?:extended|improved)|limitation|worth investigating|left for future)\b",
+    r"could be (?:extended|improved)|limitation|worth investigating|left for future)\b"
+    r"|(?:未来工作|后续研究|下一步(?:工作|研究)?|局限性|不足之处|有待进一步|留待未来|尚未(?:充分)?探索|进一步探索|仍有提升空间|仍面临.{0,8}挑战)",
     re.I,
 )
 _ENGINEERING_TODO = re.compile(
     r"\b(?:make|release|publish|share|open[ -]source|available|repository|github)\b.*"
     r"\b(?:code|source|data(?:set)?|models?|checkpoints?)\b|"
-    r"\b(?:code|source|data(?:set)?|models?|checkpoints?)\b.*\b(?:available|release|publish|share)\b",
+    r"\b(?:code|source|data(?:set)?|models?|checkpoints?)\b.*\b(?:available|release|publish|share)\b"
+    r"|(?:开源|发布|公开).{0,8}(?:代码|权重|数据集|仓库)",
     re.I,
 )
 _RESEARCH_ACTION = re.compile(
     r"\b(?:investigat|explor|improv|extend|generaliz|address|overcome|"
-    r"understand|analy[sz]|compar|optimi[sz]|develop|study|learn|reason|align)", re.I,
+    r"understand|analy[sz]|compar|optimi[sz]|develop|study|learn|reason|align)"
+    r"|(?:探索|研究|改进|扩展|推广|解决|克服|分析|优化|验证|提升|建模)",
+    re.I,
 )
 _METHOD_RESULT = re.compile(
     r"\b(?:we propose|we introduce|we present|our method|our approach|results? (?:show|demonstrate)|"
-    r"we achieve|we outperform|improves?|reduces?|outperforms?)\b", re.I,
+    r"we achieve|we outperform|improves?|reduces?|outperforms?)\b"
+    r"|(?:本文提出|我们提出|实验结果表明|结果表明|显著提升|有效降低|优于现有|取得了.{0,8}(?:效果|提升|性能))",
+    re.I,
 )
-_SECTION_HINT = re.compile(r"conclusion|future|limitation|discussion", re.I)
-_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z(])")
+_SECTION_HINT = re.compile(r"conclusion|future|limitation|discussion|结论|展望|未来|局限|讨论", re.I)
+_SPLIT = re.compile(r"(?<=[.!?])\s+(?=[A-Z(])|(?<=[。！？])\s*")
 # 参考文献条目与目录行：中文期刊的参考文献常被版面判成正文块（GB/T 7714 的
 # `[C]//`、`[J].`、`pp.` 形态），一旦落到 text 块里，"未来研究方向"的触发词
 # （limitation / future）会从条目里的标题命中，于是整条参考文献被当成研究空白。
@@ -69,8 +75,25 @@ _STOP = {
 }
 
 
+_ZH_STOP = {
+    "我们", "本文", "未来", "工作", "研究", "方法", "模型", "实验", "结果", "表明", "可以", "进行",
+    "需要", "进一步", "探索", "问题", "局限性", "方面", "通过", "以及", "对于", "但是", "目前", "仍存在",
+}
+
+
 def _keywords(text: str, k: int = 8) -> list[str]:
-    words = [w for w in re.findall(r"[a-z]{4,}", text.lower()) if w not in _STOP]
+    words = [w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOP]
+    # 兼容中文论文：抽取 2–4 字中文词片段，避免纯中文文献库关键词为空
+    zh_chunks = re.findall(r"[\u4e00-\u9fff]{2,}", text or "")
+    for seg in zh_chunks:
+        if len(seg) <= 4:
+            if seg not in _ZH_STOP:
+                words.append(seg)
+        else:
+            for i in range(0, min(len(seg) - 1, 20), 2):
+                bi = seg[i : i + 2]
+                if len(bi) == 2 and bi not in _ZH_STOP:
+                    words.append(bi)
     return [w for w, _ in Counter(words).most_common(k)]
 
 
@@ -84,9 +107,10 @@ def _is_research_future(text: str) -> bool:
 
 
 def _ngrams(text: str, n: int = 4) -> set[str]:
-    s = re.sub(r"[^a-z0-9 ]", " ", text.lower())
+    s = re.sub(r"[^a-z0-9\u4e00-\u9fff ]", " ", text.lower())
     s = re.sub(r"\s+", " ", s).strip()
-    return {s[i:i + n] for i in range(max(0, len(s) - n + 1))}
+    step = 2 if re.search(r"[\u4e00-\u9fff]", s) else n
+    return {s[i:i + step] for i in range(max(0, len(s) - step + 1))}
 
 
 def _semantic_dup(a: str, b: str, threshold: float = 0.82) -> bool:
@@ -257,15 +281,22 @@ _FW_CACHE: dict = {"key": None, "data": None, "ts": 0.0}
 _FW_TTL = 3600.0
 
 
-def collect_future_work(db: Session, max_items: int = 60) -> dict:
+def collect_future_work(db: Session, max_items: int = 60, doc_ids: list[str] | None = None) -> dict:
+    scope_ids = tuple(sorted(set(x for x in (doc_ids or []) if x)))
     key = (db.scalar(select(func.count()).select_from(Document)),
            db.scalar(select(func.count()).select_from(Chunk)),
-           max_items)
+           max_items,
+           scope_ids)
     if _FW_CACHE["key"] == key and time.time() - _FW_CACHE["ts"] < _FW_TTL:
         return _FW_CACHE["data"]
 
-    docs = {d.id: d for d in db.scalars(select(Document)).all()}
-    chunks = list(db.scalars(select(Chunk).where(Chunk.kind == "text")).all())
+    doc_stmt = select(Document)
+    chunk_stmt = select(Chunk).where(Chunk.kind == "text")
+    if scope_ids:
+        doc_stmt = doc_stmt.where(Document.id.in_(scope_ids))
+        chunk_stmt = chunk_stmt.where(Chunk.doc_id.in_(scope_ids))
+    docs = {d.id: d for d in db.scalars(doc_stmt).all()}
+    chunks = list(db.scalars(chunk_stmt).all())
     chunks_by_doc: dict[str, list[Chunk]] = {}
     for c in chunks:
         chunks_by_doc.setdefault(c.doc_id, []).append(c)
@@ -278,7 +309,8 @@ def collect_future_work(db: Session, max_items: int = 60) -> dict:
             continue
         for sent in _SPLIT.split(text):
             sent = sent.strip()
-            if not (25 <= len(sent) <= 420) or not _is_research_future(sent):
+            min_len = 12 if re.search(r"[\u4e00-\u9fff]", sent) else 25
+            if not (min_len <= len(sent) <= 420) or not _is_research_future(sent):
                 continue
             # 结构噪声先挡一层：条目/目录/表格行即使含 limitation 之类的词也不是研究问题
             if (_REFERENCE_ENTRY.search(sent) or _TOC_LINE.search(sent)
