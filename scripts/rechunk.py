@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from sqlalchemy import delete, select  # noqa: E402
 
 from app.core.logger import get_logger  # noqa: E402
-from app.db.models import Chunk, Document  # noqa: E402
+from app.db.models import Chunk, Document, Translation  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.parse.structure import parse_pdf  # noqa: E402
 from app.pipeline.ingest import _ocr_fill  # noqa: E402
@@ -88,6 +88,7 @@ def rechunk_one(doc_id: str, name: str, path: Path, dry: bool) -> dict:
 
     store_items: list[dict] = []
     with SessionLocal() as db:
+        db.execute(delete(Translation).where(Translation.doc_id == doc_id))
         db.execute(delete(Chunk).where(Chunk.doc_id == doc_id))
         rows: list[Chunk] = []
         for i, c in enumerate(chunks):

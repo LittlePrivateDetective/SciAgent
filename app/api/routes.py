@@ -67,7 +67,7 @@ from app.parse.figure_crop import (
     render_figure_png,
 )
 from app.parse.ocr import ocr_formula_latex
-from app.parse.structure import render_page_png
+from app.parse.structure import locate_section_bboxes, render_page_png
 from app.pipeline.ingest import (
     delete_document,
     ingest,
@@ -475,14 +475,33 @@ def remove_document(doc_id: str, request: Request, actor: str = "ui", reason: st
     return {"ok": True, "trash": True, "message": "已移入回收站，可用 /api/documents/{id}/restore 恢复"}
 
 
+_SEC_BBOX_CACHE: dict[tuple, list[dict]] = {}
+
+
 @router.get("/documents/{doc_id}/sections")
 def get_sections(doc_id: str, db: Session = Depends(get_db)):
-    if not db.get(Document, doc_id):
+    doc = db.get(Document, doc_id)
+    if not doc:
         raise HTTPException(404, "文档不存在")
     rows = list(
         db.scalars(select(Section).where(Section.doc_id == doc_id).order_by(Section.order_idx)).all()
     )
-    return {"sections": [{"level": s.level, "title": s.title, "page": s.page} for s in rows]}
+    base = [{"level": s.level, "title": s.title, "page": s.page, "bbox": []} for s in rows]
+    try:
+        src = resolve_doc_file(doc)
+        if src is not None and src.exists() and base:
+            key = (doc_id, len(base), base[0]["title"], int(src.stat().st_mtime))
+            cached = _SEC_BBOX_CACHE.get(key)
+            if cached is not None:
+                return {"sections": cached}
+            located = locate_section_bboxes(str(src), base)
+            if len(_SEC_BBOX_CACHE) > 128:
+                _SEC_BBOX_CACHE.clear()
+            _SEC_BBOX_CACHE[key] = located
+            return {"sections": located}
+    except Exception as exc:  # noqa: BLE001 定位失败不阻断章节树返回
+        log.debug("章节坐标定位降级 doc=%s：%s", doc_id, exc)
+    return {"sections": base}
 
 
 @router.get("/documents/{doc_id}/chunks")
@@ -618,12 +637,41 @@ def get_figure_image(doc_id: str, chunk_id: str, db: Session = Depends(get_db)):
                     headers={"Cache-Control": "public, max-age=86400"})
 
 
+@router.get("/documents/{doc_id}/formulas/{chunk_id}.png")
+def get_formula_image(
+    doc_id: str,
+    chunk_id: str,
+    bbox: str = "",
+    db: Session = Depends(get_db),
+):
+    """裁出公式块的原版 PDF 高清 PNG，避免 PDF 抽字把上下标拆碎后无法阅读。"""
+    doc = db.get(Document, doc_id)
+    if not doc:
+        raise HTTPException(404, "文档不存在")
+    chunk = db.get(Chunk, chunk_id)
+    if not chunk or chunk.doc_id != doc_id:
+        raise HTTPException(404, "公式块不存在")
+    eff_bbox = (bbox or "").strip() or chunk.bbox
+    try:
+        src = resolve_doc_file(doc)
+        if src is None:
+            raise HTTPException(404, "源文件不存在")
+        png = render_bbox_png(str(src), chunk.page, eff_bbox, pad=10.0, pad_y=3.0, dpi=180, expand_col_x=True)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(400, f"公式裁剪失败：{exc}") from exc
+    return Response(content=png, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400"})
+
+
 @router.get("/documents/{doc_id}/formulas/{chunk_id}/latex")
 def get_formula_latex(
     doc_id: str,
     chunk_id: str,
     refresh: bool = False,
     force: bool = False,
+    bbox: str = "",
     db: Session = Depends(get_db),
 ):
     """按需将公式块裁剪并经 VLM 识别为标准 LaTeX 源码（落盘缓存）。
@@ -636,11 +684,12 @@ def get_formula_latex(
     chunk = db.get(Chunk, chunk_id)
     if not chunk or chunk.doc_id != doc_id:
         raise HTTPException(404, "公式块不存在")
-    if chunk.kind != "formula" and not force:
+    if chunk.kind != "formula" and not force and not bbox:
         raise HTTPException(400, "该段落不是公式块（如需强制识别请传 force=true）")
 
+    eff_bbox = (bbox or "").strip() or chunk.bbox
     cache = formula_cache_path(settings.data_path, doc_id, chunk_id)
-    if not refresh and cache is not None and cache.exists():
+    if not refresh and not bbox and cache is not None and cache.exists():
         try:
             cached_tex = cache.read_text(encoding="utf-8").strip()
             if cached_tex:
@@ -662,11 +711,11 @@ def get_formula_latex(
         try:
             src = resolve_doc_file(doc)
             if src is not None:
-                png = render_bbox_png(str(src), chunk.page, chunk.bbox)
+                png = render_bbox_png(str(src), chunk.page, eff_bbox, pad=10.0, pad_y=4.0, dpi=200, expand_col_x=True)
                 latex = ocr_formula_latex(png)
                 if latex:
                     source = "vlm"
-                    if cache is not None:
+                    if cache is not None and not bbox:
                         try:
                             cache.parent.mkdir(parents=True, exist_ok=True)
                             cache.write_text(latex, encoding="utf-8")
@@ -738,15 +787,38 @@ def get_page_text(doc_id: str, page: int, db: Session = Depends(get_db)):
             # 做法：按 (block, line) 归行 → 每行用起点 x 判定栏目 → 按 (栏, y, x) 排序，
             # 得到「左栏自上而下、右栏自上而下」，跨栏的长行（ACL. 这种短尾行）也能各归各栏。
             page_w = pg.rect.width
+            mid = page_w * 0.5
             lines: dict[tuple[int, int], list] = {}
             for w in raw:
                 lines.setdefault((int(w[5]), int(w[6])), []).append(w)
 
+            # 仅在真正的双栏页面按中线分栏；单栏页（尤其是含居中/右对齐公式编号的页）
+            # 全页归 col=0，避免右侧公式碎片被排到整页末尾打乱悬停分句顺序。
+            col_min_w = page_w * 0.16
+            left_p = right_p = span_p = 0
+            for ws in lines.values():
+                lx0 = min(x[0] for x in ws)
+                lx1 = max(x[2] for x in ws)
+                ltxt = " ".join(x[4] for x in ws)
+                if lx0 < mid - page_w * 0.10 and lx1 > mid + page_w * 0.10 and len(ltxt) >= 28:
+                    span_p += 1
+                elif lx1 <= mid + 18 and (lx1 - lx0) >= col_min_w and len(ltxt) >= 14:
+                    left_p += 1
+                elif lx0 >= mid - 18 and (lx1 - lx0) >= col_min_w and len(ltxt) >= 14:
+                    right_p += 1
+            is_two_col = (left_p >= 3 and right_p >= 3) and not (span_p >= 3 and span_p > (left_p + right_p))
+
             def _line_key(item):
                 (bno, lno), ws = item
                 x0 = min(x[0] for x in ws)
+                x1 = max(x[2] for x in ws)
                 y0 = min(x[1] for x in ws)
-                col = 0 if x0 < page_w * 0.5 else 1
+                if not is_two_col:
+                    col = 0
+                elif x0 < mid - 18 and x1 > mid + 18:
+                    col = -1
+                else:
+                    col = 0 if (x0 + x1) * 0.5 < mid else 1
                 return (col, round(y0, 1), round(x0, 1), bno, lno)
 
             words = []
@@ -1858,15 +1930,17 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             # 与 /api/chat 共用同一套证据排版：带「关键句」前置、表格保留换行。
             # 早期这里是自己拼的 `text[:900]`，同一个问题流式与非流式会给出不同答案。
             block = agent_nodes.evidence_block(evidence, 800, query=q)
+            meta_hdr = agent_nodes.doc_meta_header(doc_ids)
+            ev_with_meta = f"{meta_hdr}\n\n{block}" if meta_hdr else block
             chars = sum(len(e.get("text") or "") for e in evidence)
             yield emit("thinking", stage="read", state="done",
                        text=f"通读 {len(evidence)} 条证据（{chars:,} 字），按句定位可引用原句",
                        chars=chars)
             msgs = [
-                {"role": "system", "content": "你是严谨的科研写作助手。只依据给定证据回答，"
-                                              "每个论断后带 [编号]；数字原样抄写；"
+                {"role": "system", "content": "你是严谨的科研写作助手。只依据给定证据与首页元数据回答，"
+                                              "引用证据论断后带 [编号]；数字原样抄写；"
                                               "找不到就直说文献未提及。不要 JSON、不要前言。"},
-                {"role": "user", "content": f"【证据】\n{block}\n\n【问题】\n{q}\n\n"
+                {"role": "user", "content": f"【证据】\n{ev_with_meta}\n\n【问题】\n{q}\n\n"
                                             f"要求：第一句给结论，200 字以内，正文带 [编号] 引用。"},
             ]
             if deep:
@@ -1926,6 +2000,15 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                                text=f"作者核对：与首页署名一致（共 {total_a} 位作者）")
                 answer = author_ctx["answer"]
                 rendered = answer
+                # 确定性作者答案依据首页元数据，过滤掉无关的第 2 页正文/水印片段；
+                # 只保留第 1 页实际包含作者姓名的证据条，点条目即可直达首页作者区。
+                surnames = [a.split()[-1].lower() for a in author_ctx["authors"][:8] if a.strip()]
+                p1_author_ev = [
+                    e for e in evidence
+                    if int(e.get("page") or 0) == 1
+                    and any(s and s in (e.get("text") or "").lower() for s in surnames)
+                ]
+                evidence = p1_author_ev[:2]
                 v = {"total": 0, "valid": 0, "invalid": 0, "rate": 0.0, "cleaned": answer}
 
             if answer and ttl > 0 and not body.no_cache and not author_ctx:

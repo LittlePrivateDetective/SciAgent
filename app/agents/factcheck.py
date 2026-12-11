@@ -44,6 +44,15 @@ _RE_NTH = re.compile(
     r"|\b([0-9]{1,2})(?:st|nd|rd|th)\s+(?:author|author listed)\b",
     re.I,
 )
+# 通用"作者是谁 / 谁写的 / 哪些作者"问法；注意排除"参考文献的作者"和"作者提出了什么"
+_RE_REF_AUTHOR = re.compile(r"(参考文献|引用的|引文|references?\b|cited\b)", re.I)
+_RE_ALL_AUTHORS = re.compile(
+    r"(?:这篇|该|本|当前)?(?:论文|文章|文献|pdf)?的?作者(?:是谁|有谁|有哪些|是什么|名单|列表|信息|分别有|分别是)"
+    r"|谁写的|谁撰写的|哪几位作者|哪些人写的"
+    r"|\bwho (?:are the authors|wrote (?:this|the) paper)\b"
+    r"|\b(?:list|name) (?:the )?authors\b|\bauthor list\b",
+    re.I,
+)
 
 # 单位行的形态：同一行里作者名后面跟机构名，PDF 首页几乎都是
 # `Name Affiliation email`。中英文期刊都适用。
@@ -70,13 +79,15 @@ def _to_int(s: str) -> int:
 
 
 def parse_author_query(question: str) -> dict | None:
-    """识别"作者枚举"类问题。不是这类问题就返回 None。
+    """识别作者类问题（位次 / 数量 / 全部作者是谁）。不是这类问题就返回 None。
 
-    只认带**位次**或**数量**的说法。「作者的贡献是什么」这种不含序号的
-    问题必须放过去走正常检索——这里多做一步判断，就多一份误伤风险。
+    注意排除两类误伤：
+    1) 问「参考文献里的作者」（如"引用的关于 Layer Normalization 的参考文献作者"），
+       那是在问被引文献，必须交给 RAG 检索 References；
+    2) 问「作者的贡献/提出的方法是什么」，不是在问人名，交给正常检索。
     """
-    q = question or ""
-    if not q:
+    q = (question or "").strip()
+    if not q or _RE_REF_AUTHOR.search(q):
         return None
     if _RE_COUNT.search(q):
         return {"kind": "count"}
@@ -89,6 +100,10 @@ def parse_author_query(question: str) -> dict | None:
         n = _to_int(m.group(1) or m.group(2) or "")
         if n > 0:
             return {"kind": "nth", "n": n}
+    if _RE_ALL_AUTHORS.search(q) or re.fullmatch(
+        r"(?:本文|该文|论文|文章)?作者[?？!！。\s]*|\bauthors?[?？!！.\s]*", q, re.I
+    ):
+        return {"kind": "all"}
     return None
 
 
@@ -164,6 +179,49 @@ def affiliation_of(name: str, pdf_path: str = "", roster: list[str] | None = Non
     return ""
 
 
+_TEAM_OK = {
+    "deepseek-ai", "openai", "qwen team", "meta ai", "genai, meta",
+    "google deepmind", "gemini team", "anthropic", "mistral ai",
+}
+_NON_AUTHOR_RE = re.compile(
+    r"^(?:the|in|for|of|at|on|from|and|with|fig(?:ure)?|table|preprint|abstract|department|school|university|institute|college|laboratory|center|key\s+lab)\b"
+    r"|\b(?:university|institute|college|school of|department|laboratory|key lab|figure|table|preprint|arxiv)\b",
+    re.I,
+)
+
+
+def clean_authors(authors: list[str], affiliations: list[str] | None = None) -> list[str]:
+    """清洗作者名单：剔除混入的大学/机构碎片（如 'The Johns Hopkins'、'Shanghai Jiaotong'、'in Figure'）。"""
+    if not authors:
+        return []
+    aff_norms = [
+        re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", str(af).lower())
+        for af in (affiliations or []) if af
+    ]
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in authors:
+        name = str(raw or "").strip(" ,;·•*†‡")
+        if not name:
+            continue
+        low = name.lower()
+        if low in _TEAM_OK:
+            if low not in seen:
+                seen.add(low)
+                out.append(name)
+            continue
+        # 上标粘连脏词（如 "bShanghai Key"）或机构/非人名词
+        if re.match(r"^[a-z][A-Z]", name) or _NON_AUTHOR_RE.search(name):
+            continue
+        norm = re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", low)
+        if len(norm) >= 6 and any(norm in af and len(af) > len(norm) for af in aff_norms):
+            continue
+        if norm and norm not in seen:
+            seen.add(norm)
+            out.append(name)
+    return out
+
+
 def author_answer(question: str, authors: list[str], pdf_path: str = "",
                   affiliations: list[str] | None = None) -> str | None:
     """作者枚举类问题的确定性答案。不适用时返回 None。
@@ -171,12 +229,22 @@ def author_answer(question: str, authors: list[str], pdf_path: str = "",
     返回的文案要和项目的答题风格一致：第一句就给结论，后面才补依据。
     """
     q = parse_author_query(question)
+    authors = clean_authors(authors, affiliations)
     if not q or not authors:
         return None
     total = len(authors)
 
     if q["kind"] == "count":
         return f"这篇论文共有 {total} 位作者（按首页署名顺序）：{'、'.join(authors[:24])}。"
+
+    if q["kind"] == "all":
+        shown = "、".join(authors[:24]) + (f" 等共 {total} 位" if total > 24 else "")
+        uniq_aff = list(dict.fromkeys(a.strip() for a in (affiliations or []) if a and a.strip()))
+        aff_txt = f"所属机构：{'；'.join(uniq_aff[:6])}。" if uniq_aff else ""
+        return (
+            f"这篇论文的作者（共 {total} 位，按首页署名顺序）为：{shown}。"
+            f"{aff_txt}（直接依据 PDF 首页作者元数据，不依赖参考文献片段。）"
+        )
 
     n = total if q["kind"] == "last" else int(q.get("n") or 0)
     if not 1 <= n <= total:
@@ -216,13 +284,24 @@ def check_author_claim(question: str, answer: str, authors: list[str]) -> dict:
     if not q or not authors or q["kind"] == "count":
         return {"applicable": False}
     total = len(authors)
+    low = (answer or "").lower()
+    mentioned = [a for a in authors if _surname(a) and _surname(a).lower() in low]
+    if q["kind"] == "all":
+        first_sur = _surname(authors[0]).lower()
+        ok = bool(first_sur and first_sur in low) and (len(mentioned) >= min(2, total))
+        return {
+            "applicable": True,
+            "position": 0,
+            "expected": "、".join(authors[:8]),
+            "mentioned": mentioned[:8],
+            "ok": ok,
+            "detail": "" if ok else f"首页署名作者为 {'、'.join(authors[:6])}（共 {total} 位）",
+        }
     n = total if q["kind"] == "last" else int(q.get("n") or 0)
     if not 1 <= n <= total:
         return {"applicable": False}
     expected = authors[n - 1]
     exp_sur = _surname(expected).lower()
-    low = (answer or "").lower()
-    mentioned = [a for a in authors if _surname(a) and _surname(a).lower() in low]
     ok = bool(exp_sur) and exp_sur in low
     return {
         "applicable": True,

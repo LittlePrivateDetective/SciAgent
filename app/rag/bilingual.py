@@ -55,40 +55,149 @@ def _load_chunks(db: Session, doc_id: str, page_from: int, page_to: int) -> list
     )
 
 
-def _prev_text(db: Session, chunk: Chunk) -> str:
-    """取排序上的前一块文本，用于剥离重叠前缀。"""
-    return (
-        db.scalars(
-            select(Chunk.text)
-            .where(
-                Chunk.doc_id == chunk.doc_id,
-                (Chunk.page < chunk.page) | ((Chunk.page == chunk.page) & (Chunk.idx < chunk.idx)),
-            )
-            .order_by(Chunk.page.desc(), Chunk.idx.desc())
-            .limit(1)
-        ).first()
-        or ""
-    )
+def _prev_texts(db: Session, chunk: Chunk, limit: int = 4) -> list[str]:
+    """取排序上的前 limit 块文本，用于跨公式/插图块剥离 RAG 重叠前缀。"""
+    rows = db.scalars(
+        select(Chunk.text)
+        .where(
+            Chunk.doc_id == chunk.doc_id,
+            (Chunk.page < chunk.page) | ((Chunk.page == chunk.page) & (Chunk.idx < chunk.idx)),
+        )
+        .order_by(Chunk.page.desc(), Chunk.idx.desc())
+        .limit(limit)
+    ).all()
+    return [r for r in reversed(rows) if r]
 
 
-def _with_prev(db: Session, chunks: list[Chunk]) -> list[tuple[Chunk, str]]:
-    """给整段区间配上前一块文本。
+def _strip_carry_recent(recent: list[str], cur: str) -> str:
+    """依次对照最近几块剥离 RAG overlap 前缀。
 
-    只对区间的第一块查一次库，其余靠列表顺序推进——
-    逐块查上一次 `_prev_text` 在整篇翻译时是 N 次全表倾向查询，会明显拖慢。
+    解决 chunk A（正文）→ chunk B（公式）→ chunk C（正文续段带 A 的 80 字 overlap）
+    时，只比上一块 B 导致重叠未剥离、出现 "eeping a global..." 重复翻译的 Bug。
     """
+    txt = cur
+    for prev in reversed(recent):
+        stripped = _strip_carry(prev, txt)
+        if stripped != txt:
+            return stripped
+    return txt
+
+
+def _with_prev(db: Session, chunks: list[Chunk]) -> list[tuple[Chunk, list[str]]]:
+    """给整段区间配上最近 4 块前驱文本（只查一次库，其余顺序滑动推进）。"""
     if not chunks:
         return []
-    carry = _prev_text(db, chunks[0])
-    out: list[tuple[Chunk, str]] = []
+    window: list[str] = _prev_texts(db, chunks[0], limit=4)
+    out: list[tuple[Chunk, list[str]]] = []
     for c in chunks:
-        out.append((c, carry))
-        carry = c.text
+        out.append((c, list(window)))
+        window.append(c.text)
+        if len(window) > 4:
+            window.pop(0)
     return out
 
 
+def _parse_bbox(raw: str) -> list[float] | None:
+    try:
+        vals = [float(v) for v in (raw or "").split(",")]
+        if len(vals) == 4 and vals[2] > vals[0] and vals[3] > vals[1]:
+            return vals
+    except ValueError:
+        pass
+    return None
+
+
+_RE_NOISE_CHUNK = re.compile(
+    r"^(?:arXiv:\d{4}\.\d{4,5}(?:v\d+)?(?:\s+\[[^\]]+\])?(?:\s+\d{1,2}\s+\w+\s+\d{4})?|\d{1,4})$",
+    re.I,
+)
+_RE_LEAD_ARXIV_LINE = re.compile(
+    r"^arXiv:\d{4}\.\d{4,5}(?:v\d+)?[^\n]*\n+",
+    re.I,
+)
+_RE_URL_OR_MAIL = re.compile(r"(?:https?://|www\.)\S+|\S+@\S+", re.I)
+_RE_TRUE_MATH_SYM = re.compile(r"[=+−×÷∑∏∫√≤≥≈≠±∈∉⊂⊃∂∇∞ΩΩℓτθαβγλμσω^′\u0370-\u03ff]")
+
+
+def _is_math_shard(kind: str, text: str, bbox: str = "") -> bool:
+    """判断对照段落是否是纯数学公式/上下标碎片（应合并成整块公式图展示，不送翻译）。
+
+    严格排除三类误伤：
+    1) 含行内数学符号的英文正文句（如 Attention 的 Adam 优化器段落、Llama 3 训练超参段）；
+    2) 标题/作者名单（大量首字母大写人名 + 连字符 `-` / 脚注 `†`）；
+    3) 表格与高大图表区域（含 `|`、超长文本或 bbox 高度 > 140pt）。
+    """
+    t = (text or "").strip()
+    if not t or kind in {"figure", "table", "reference"}:
+        return False
+    bb = _parse_bbox(bbox) if bbox else None
+    bb_h = (bb[3] - bb[1]) if bb else 0.0
+    low_words = [
+        w for w in re.findall(r"\b[a-z]{3,}\b(?!\s*\()", t)
+        if w not in {"where", "with", "softmax", "merging", "exp", "log", "max", "min", "arg", "sin", "cos", "lim", "sum", "cov", "var"}
+    ]
+    if kind == "formula":
+        # 旧入库文档可能把含 β1/10−5 的正文段错标成 formula：含 ≥5 个正常英文小写词或中文句即降级回正文
+        if re.search(r"[\u4e00-\u9fff]{4,}", t):
+            return False
+        if len(low_words) >= 5 or len(t) > 360 or bb_h > 180.0:
+            return False
+        return True
+
+    # text 块：仅当确系极短纯公式/上下标碎片才升级为 formula（绝不拿普通连字符 `-` 或 `†` 误判作者表/表格）
+    if re.search(r"[\u4e00-\u9fff]", t) or "|" in t or len(t) > 150 or bb_h > 130.0:
+        return False
+    if len(low_words) >= 2:
+        return False
+    # 排除首字母大写人名串/表头串（如 Mistral 7B / GPT-3 作者名单、ISO 语言表）
+    cap_words = re.findall(r"\b[A-Z][a-z]{2,}\b", t)
+    if len(cap_words) >= 4:
+        return False
+    lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
+    has_math_sym = bool(_RE_TRUE_MATH_SYM.search(t) or re.search(r"(?:^|\n)\(\d{1,2}\)\s*$", t) or re.search(r"\[\s*z|\],\s*\(\d{1,2}\)", t))
+    if not has_math_sym:
+        return False
+    if len(low_words) == 0 and len(t) <= 40:
+        return True
+    if len(lines) >= 3 and (sum(len(l) for l in lines) / len(lines)) <= 12.0:
+        return True
+    return False
+
+
+def _effective_kind(chunk_kind: str, en_clean: str, bbox: str = "") -> str:
+    """对齐对照视图与翻译队列的段落类型：旧库误标为 formula 的正文降级为 text，纯数学碎片升级为 formula。"""
+    if chunk_kind in {"figure", "table", "reference"}:
+        return chunk_kind
+    is_math = _is_math_shard(chunk_kind, en_clean, bbox)
+    if chunk_kind == "formula":
+        return "formula" if is_math else "text"
+    return "formula" if is_math else chunk_kind
+
+
+def _is_stale_zh(kind: str, en: str, zh: str) -> bool:
+    """检测缓存里的失真/未译英文脏数据（如旧分类误标 verbatim 导致英文正文在中译侧原样显示英文）。
+
+    排除纯作者名单（全首字母大写人名）与纯 URL 脚注，避免模型合法原样保留它们时被误判成脏缓存。
+    """
+    z = (zh or "").strip()
+    if not z:
+        return True
+    e = (en or "").strip()
+    if _degenerate(e, z):
+        return True
+    if keep_verbatim(kind, e):
+        return False
+    # 剥离 URL/邮箱后仅统计小写英文实词：纯英文正文（≥6 个小写词且无中文），若译文 0 汉字 → 脏缓存
+    no_url = _RE_URL_OR_MAIL.sub(" ", e)
+    low_prose = re.findall(r"\b[a-z]{3,}\b", no_url)
+    if not re.search(r"[\u4e00-\u9fff]", e) and len(low_prose) >= 6:
+        if not re.search(r"[\u4e00-\u9fff]", z):
+            return True
+    return False
+
+
 def build_segments(db: Session, doc_id: str, page_from: int, page_to: int) -> list[dict]:
-    """按页取段落（英文 + 已缓存的译文），保持文档阅读顺序。"""
+    """按页取段落（英文 + 已缓存的译文），剥离跨块重叠并合并相邻公式碎块。"""
     chunks = _load_chunks(db, doc_id, page_from, page_to)
     if not chunks:
         return []
@@ -100,20 +209,53 @@ def build_segments(db: Session, doc_id: str, page_from: int, page_to: int) -> li
         ).all()
     }
 
-    segs: list[dict] = []
-    for c, prev in _with_prev(db, chunks):
-        segs.append(
+    raw_segs: list[dict] = []
+    for c, recent in _with_prev(db, chunks):
+        en_clean = _RE_LEAD_ARXIV_LINE.sub("", _strip_carry_recent(recent, c.text).strip()).strip()
+        if not en_clean or _RE_NOISE_CHUNK.match(en_clean):
+            continue
+        kind = _effective_kind(c.kind, en_clean, c.bbox)
+        is_math = kind == "formula"
+        cached_zh = zh_map.get(c.id, "")
+        if is_math:
+            zh_val = en_clean
+        elif cached_zh and not _is_stale_zh(kind, en_clean, cached_zh):
+            zh_val = cached_zh
+        else:
+            zh_val = ""
+        raw_segs.append(
             {
                 "chunk_id": c.id,
                 "page": c.page,
                 "bbox": c.bbox,
                 "anchor": c.anchor,
-                "kind": c.kind,
+                "kind": kind,
                 "section": c.section_path,
-                "en": _strip_carry(prev, c.text),
-                "zh": zh_map.get(c.id, ""),
+                "en": en_clean,
+                "zh": zh_val,
             }
         )
+
+    # 合并同页同栏纵向相邻/重叠的公式碎块（限制最大合并高度 ≤ 165pt 且不允许跨栏吞并），
+    # 合并后的 union bbox 覆盖完整公式，便于前端整图预览与 VLM 整式转 LaTeX。
+    segs: list[dict] = []
+    for seg in raw_segs:
+        if seg["kind"] == "formula" and segs and segs[-1]["kind"] == "formula" and segs[-1]["page"] == seg["page"]:
+            pb = _parse_bbox(segs[-1]["bbox"])
+            cb = _parse_bbox(seg["bbox"])
+            if pb and cb and cb[1] <= pb[3] + 18.0 and cb[3] >= pb[1] - 18.0:
+                ux0 = min(pb[0], cb[0])
+                uy0 = min(pb[1], cb[1])
+                ux1 = max(pb[2], cb[2])
+                uy1 = max(pb[3], cb[3])
+                # 防止双栏页左右两栏不相干公式跨栏合并或高度失控
+                same_horiz = not (cb[0] > pb[2] + 90.0 or pb[0] > cb[2] + 90.0)
+                if same_horiz and (uy1 - uy0) <= 165.0:
+                    segs[-1]["bbox"] = f"{ux0:.1f},{uy0:.1f},{ux1:.1f},{uy1:.1f}"
+                    segs[-1]["en"] = (segs[-1]["en"] + "\n" + seg["en"]).strip()
+                    segs[-1]["zh"] = segs[-1]["en"]
+                    continue
+        segs.append(seg)
     return segs
 
 
@@ -337,11 +479,15 @@ def keep_verbatim(kind: str, text: str) -> bool:
         return True
     t = (text or "").strip()
     if kind == "formula":
-        # 解析器会把"夹着希腊字母/符号的整句正文"也标成 formula（实测 61 条原样保留里 5 条
-        # 是完整句子，例如 "We used the Adam optimizer [18] with β1 = 0.9, β2 = 0.98…"）。
-        # 真正该原样保留的公式没有成串的小写英文词，用它区分，比只看 kind 可靠。
         low = sum(1 for w in re.findall(r"[A-Za-z]{3,}", t) if w.islower())
         return low < 8
+    if _is_math_shard(kind, t):
+        return True
+    # 纯 URL/邮箱脚注（剥离链接后几乎没有自然语言词）原样保留，不浪费翻译调用
+    if _RE_URL_OR_MAIL.search(t):
+        rest_words = re.findall(r"[A-Za-z\u4e00-\u9fff]{3,}", _RE_URL_OR_MAIL.sub(" ", t))
+        if len(rest_words) <= 2:
+            return True
     if len(t) < 12:
         return False
     letters = sum(1 for ch in t if ch.isalpha())
@@ -366,26 +512,38 @@ def translate_pages(db: Session, doc_id: str, page_from: int, page_to: int,
     chunks = _load_chunks(db, doc_id, page_from, page_to)
     if not chunks:
         return 0
-    done = {
-        t.chunk_id
+    existing_zh = {
+        t.chunk_id: t.zh
         for t in db.scalars(
             select(Translation).where(Translation.chunk_id.in_([c.id for c in chunks]))
         ).all()
     }
-    # 参考文献条目整段是作者名/期刊缩写，机翻只会更乱，直接跳过
-    pending = [(c, prev) for c, prev in _with_prev(db, chunks) if c.id not in done and c.kind != "reference"]
+    # 参考文献条目整段是作者名/期刊缩写，机翻只会更乱，直接跳过；脏缓存（纯英文未译）自动重入队列
+    pending = []
+    verbatim: list[tuple[Chunk, str]] = []
+    for c, prev in _with_prev(db, chunks):
+        if c.kind == "reference":
+            continue
+        en_clean = _RE_LEAD_ARXIV_LINE.sub("", _strip_carry_recent(prev, c.text).strip()).strip()
+        if not en_clean or _RE_NOISE_CHUNK.match(en_clean):
+            if c.id not in existing_zh:
+                verbatim.append((c, en_clean or c.text.strip()))
+            continue
+        eff_kind = _effective_kind(c.kind, en_clean, c.bbox)
+        if c.id in existing_zh and not _is_stale_zh(eff_kind, en_clean, existing_zh[c.id]):
+            continue
+        pending.append((c, prev, eff_kind))
     # 公式/代码原样入库（zh = 原文）而不是跳过：跳过的话对照视图右侧会空一块、
     # 导出还得再开一条"缺失"分支；原样写进去，三处看到的内容是一致的。
-    verbatim: list[tuple[Chunk, str]] = []
-    todo: list[tuple[Chunk, Chunk | None]] = []
-    for c, prev in pending:
-        txt = _strip_carry(prev, c.text).strip()
+    todo: list[tuple[Chunk, list[str]]] = []
+    for c, recent, eff_kind in pending:
+        txt = _RE_LEAD_ARXIV_LINE.sub("", _strip_carry_recent(recent, c.text).strip()).strip()
         if not txt:
             continue
-        if keep_verbatim(c.kind, txt):
+        if keep_verbatim(eff_kind, txt):
             verbatim.append((c, txt))
         else:
-            todo.append((c, prev))
+            todo.append((c, recent))
     if verbatim:
         _save(db, doc_id, verbatim, model="verbatim")
         log.info("跳过翻译并原样保留 %d 段公式/代码", len(verbatim))
@@ -395,7 +553,7 @@ def translate_pages(db: Session, doc_id: str, page_from: int, page_to: int,
     model = _hq_model() if hq else None
     step = max(1, settings.trans_batch)
     batches = [todo[i : i + step] for i in range(0, len(todo), step)]
-    payloads = [[_strip_carry(prev, c.text) for c, prev in b] for b in batches]
+    payloads = [[_strip_carry_recent(recent, c.text) for c, recent in b] for b in batches]
 
     results: list[list[str]] = [[] for _ in batches]
     workers = max(1, min(settings.trans_workers, len(batches)))
@@ -475,22 +633,23 @@ def export_zh(db: Session, doc_id: str) -> dict:
     cur_sec = None
     verbatim = 0
     missing = 0
-    for c in body_chunks:
+    for c, recent in _with_prev(db, body_chunks):
         sec = (c.section_path or "").split(">")[-1].strip()
         if sec and sec != cur_sec and len(sec) < 60:
             body += [f"## {sec}", ""]
             cur_sec = sec
-        src = (c.text or "").strip()
-        if not src:
+        src = _strip_carry_recent(recent, c.text or "").strip()
+        if not src or _RE_NOISE_CHUNK.match(src):
             continue
-        if keep_verbatim(c.kind, src):
+        eff_kind = _effective_kind(c.kind, src, c.bbox)
+        if keep_verbatim(eff_kind, src):
             # 公式/代码放进围栏块：Markdown 会把 `$...$` 当数学渲染，
             # 原样围起来才能保证读者看到的就是原文
             verbatim += 1
             body += ["```", src, "```", ""]
             continue
         zh = zh_map.get(c.id, "")
-        if not zh:
+        if not zh or _is_stale_zh(eff_kind, src, zh):
             # 未译段落保留原文而不是留空：宁可中英混排，也不能让内容凭空消失。
             # 用 HTML 注释说明原因，渲染时不可见、源码里可查。
             missing += 1
@@ -576,9 +735,14 @@ def job_status(doc_id: str) -> dict:
 
 
 def cached_ratio(db: Session, doc_id: str) -> dict:
-    """已译比例，前端据此决定要不要显示"整篇翻译"。"""
+    """已译比例（严格与当前存活的非参考文献 chunk 对齐，防止重切块后孤儿记录导致比例超 100%）。"""
     total = db.query(Chunk).filter(Chunk.doc_id == doc_id, Chunk.kind != "reference").count()
-    done = db.query(Translation).filter(Translation.doc_id == doc_id).count()
+    done = (
+        db.query(Translation)
+        .join(Chunk, Chunk.id == Translation.chunk_id)
+        .filter(Chunk.doc_id == doc_id, Chunk.kind != "reference")
+        .count()
+    )
     return {"total": total, "done": done, "ratio": round(done / total, 3) if total else 0.0}
 
 
@@ -723,8 +887,8 @@ def _run_en_job(doc_id: str) -> None:
             ).all()
         )
         segs: list[tuple[Chunk, str]] = []
-        for c, prev in _with_prev(db, chunks):
-            txt = _strip_carry(prev, c.text).strip()
+        for c, recent in _with_prev(db, chunks):
+            txt = _strip_carry_recent(recent, c.text).strip()
             if txt:
                 segs.append((c, txt))
         if not segs:

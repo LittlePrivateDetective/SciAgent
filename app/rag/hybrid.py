@@ -788,6 +788,52 @@ _NUMERIC_HINT = re.compile(
     r"BLEU|F1|GPU|显存|耗时|成本|延迟|吞吐|对比|比较|差异)",
     re.IGNORECASE,
 )
+# 显式问参考文献/引用的问句，才把 kind=="reference" 当主证据；
+# 否则降权参考文献块，防止问"本文作者/方法"时捞出第 10 页别人论文的参考文献条目。
+_REF_INTENT = re.compile(r"(参考文献|引用|引文|references?\b|cited\b|citation|bibliography)", re.I)
+
+
+_NOISE_CHUNK_RE = re.compile(
+    r"^\s*(?:"
+    r"arXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?(?:\s*\[[^\]]+\])?(?:\s+\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4})?"
+    r"|preprint\.?\s*(?:under review|work in progress)\.?"
+    r"|under review as a conference paper.*"
+    r"|published as a conference paper.*"
+    r"|journal of\s+latex\s+class\s+files.*"
+    r"|proceedings of the\s+.*"
+    r")\s*$",
+    re.I,
+)
+
+
+def _is_noise_hit(h: Hit) -> bool:
+    """过滤非正文页面噪音（arXiv 侧边水印、Preprint 页脚、期刊页眉、极短碎片）。"""
+    txt = (h.text or "").strip()
+    if len(txt) < 15:
+        return True
+    if len(txt) <= 140 and _NOISE_CHUNK_RE.match(txt):
+        return True
+    # 竖排被拆开的 arXiv 水印（如 "arXiv:2106.02277v1 [cs.CV] 4 Jun 2021"）
+    if len(txt) <= 90 and re.search(r"\barXiv:\s*\d{4}\.\d{4,5}", txt, re.I) and h.kind != "reference":
+        return True
+    return False
+
+
+def _drop_noise_hits(hits: list[Hit]) -> list[Hit]:
+    kept = [h for h in hits if not _is_noise_hit(h)]
+    return kept if kept else hits
+
+
+def _demote_references(hits: list[Hit], query: str, top_k: int) -> list[Hit]:
+    if not hits or _REF_INTENT.search(query or ""):
+        return hits
+    non_ref = [h for h in hits if h.kind != "reference"]
+    ref = [h for h in hits if h.kind == "reference"]
+    if not ref or len(non_ref) < max(1, min(top_k, 2)):
+        return hits
+    for h in ref:
+        h.score = h.score * 0.35
+    return non_ref + ref
 
 
 def _ensure_table_candidates(query: str, hits: list[Hit], doc_ids: list[str] | None,
@@ -913,6 +959,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
         return []
 
     hits = _drop_shadowed_scans(hits, doc_ids)
+    hits = _drop_noise_hits(hits)
     hits = _ensure_table_candidates(query, hits, doc_ids)
 
     # 重排多要一些：后面要从中挑"分数最高的表格"补位，只拿 8 条往往里面没有表
@@ -922,6 +969,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     prof["rerank_hits"] = len(remote or [])
     prof["rerank_by"] = "api" if remote else "local" 
     if remote:
+        remote = _demote_references(remote, query, top_k)
         final = _ensure_mentioned_docs(remote[:top_k], query, top_k, doc_ids, pool=remote)
         # 补位用的表格池：优先用重排给过分数的，其次退回召回阶段的词法分。
         # 不能只从 remote 里挑——实测 Table 1 在重排前 24 名之外，
@@ -934,7 +982,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
         )
         final = _ensure_table_slot(query, final, tables or remote, top_k)
         scoped = _stitch(final, stitch_n) if stitch_n else final
-        return _scope_hits(scoped, doc_ids)
+        return _drop_noise_hits(_scope_hits(scoped, doc_ids))
 
     q_tokens = set(tokenize(query))
     max_sparse = max((h.sparse_score for h in hits), default=0.0) or 1.0
@@ -951,10 +999,11 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     reranked = sorted(hits, key=local_score, reverse=True)
     for h in reranked:
         h.score = local_score(h)
+    reranked = _demote_references(reranked, query, top_k)
     out = _ensure_mentioned_docs(reranked[:top_k], query, top_k, doc_ids, pool=reranked)
     out = _ensure_table_slot(query, out, reranked, top_k)
     scoped = _stitch(out, stitch_n) if stitch_n else out
-    return _scope_hits(scoped, doc_ids)
+    return _drop_noise_hits(_scope_hits(scoped, doc_ids))
 
 
 # ---------------- 三路异构召回（Agent 协作层）----------------

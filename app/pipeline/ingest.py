@@ -207,6 +207,60 @@ def _ocr_text_to_blocks(text: str, page_no: int, width: float, height: float, or
     return blocks
 
 
+_TEAM_SIGNATURES = (
+    "DeepSeek-AI",
+    "OpenAI",
+    "Qwen Team",
+    "Meta AI",
+    "GenAI, Meta",
+    "Google DeepMind",
+    "Gemini Team",
+    "Anthropic",
+    "Mistral AI",
+)
+
+
+def _fallback_authors_from_page1(parsed, pdf_path: Path) -> None:
+    """规则未抽到作者时的两级兜底：先匹配知名团队署名（零成本），再按需用轻量模型抽首页作者。"""
+    if parsed.authors:
+        return
+    head = " ".join(b.text for b in (parsed.blocks or []) if b.page == 1)[:1200]
+    if not head.strip():
+        return
+    # 1) 团队署名技术报告（如 DeepSeek-R1 / DeepSeek-V3 / GPT-4）零成本秒过
+    for team in _TEAM_SIGNATURES:
+        if re.search(rf"\b{re.escape(team)}\b", head, re.I):
+            parsed.authors = [team]
+            if not parsed.affiliations:
+                parsed.affiliations = [team]
+            return
+    # 2) 轻量模型兜底抽取首页作者与机构（离线/mock 或未配 key 时直接跳过）
+    from app.core import runtime
+    from app.core.llm import gateway
+
+    if runtime.is_offline() or settings.llm_mock or not settings.llm_api_key:
+        return
+    try:
+        res = gateway.chat_json(
+            [
+                {"role": "system", "content": "从论文首页顶部文本中提取作者列表和单位列表，只输出 JSON：{\"authors\":[...],\"affiliations\":[...]}。找不到就返回空数组，严禁编造。"},
+                {"role": "user", "content": head},
+            ],
+            role="fast",
+            temperature=0.0,
+            max_tokens=300,
+            thinking=False,
+        )
+        got_a = [str(x).strip() for x in (res.get("authors") or []) if str(x).strip()]
+        got_af = [str(x).strip() for x in (res.get("affiliations") or []) if str(x).strip()]
+        if got_a:
+            parsed.authors = got_a[:64]
+        if got_af and not parsed.affiliations:
+            parsed.affiliations = got_af[:12]
+    except Exception as exc:  # noqa: BLE001 兜底失败不阻断入库
+        log.debug("首页作者 LLM 兜底跳过 %s：%s", pdf_path.name, exc)
+
+
 def ingest(
     db: Session,
     path: Path,
@@ -290,6 +344,7 @@ def ingest(
     emb_ms = int((time.time() - t_emb) * 1000)
 
     # 6) 落库
+    _fallback_authors_from_page1(parsed, path)
     version = 1
     fam = family_key(arxiv_id, title, full_text[:8000])
     if replace_doc_id:

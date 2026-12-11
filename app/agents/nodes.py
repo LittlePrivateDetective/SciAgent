@@ -25,7 +25,7 @@ from app.core.config import settings
 from app.core import runtime
 from app.core.llm import LLMError, gateway
 from app.core.logger import get_logger
-from app.agents.factcheck import author_answer, check_author_claim
+from app.agents.factcheck import author_answer, check_author_claim, clean_authors
 from app.db.models import Document, Lesson
 from app.db.session import SessionLocal
 from app.rag import budget
@@ -372,6 +372,43 @@ def _evidence_block(evidence: list[dict], max_chars_each: int = 1600, query: str
 evidence_block = _evidence_block
 
 
+def doc_meta_header(doc_ids: list[str] | None) -> str:
+    """为单篇或少量限定文献拼出首页元数据头，供问答模型直接回答标题/作者/单位/年份。"""
+    ids = [str(i) for i in (doc_ids or []) if i]
+    if not (1 <= len(ids) <= 4):
+        return ""
+    lines: list[str] = []
+    try:
+        with SessionLocal() as db:
+            for did in dict.fromkeys(ids):
+                doc = db.get(Document, did)
+                if not doc:
+                    continue
+                try:
+                    authors = json.loads(doc.authors or "[]")
+                except Exception:  # noqa: BLE001
+                    authors = []
+                try:
+                    affs = json.loads(doc.affiliations or "[]")
+                except Exception:  # noqa: BLE001
+                    affs = []
+                parts = [f"《{doc.title or doc.filename}》"]
+                cleaned_a = clean_authors(authors if isinstance(authors, list) else [],
+                                          affs if isinstance(affs, list) else [])
+                if cleaned_a:
+                    parts.append("作者：" + "、".join(cleaned_a[:16]))
+                if isinstance(affs, list) and affs:
+                    parts.append("单位：" + "；".join(str(a) for a in affs[:6]))
+                if doc.year:
+                    parts.append(f"年份：{doc.year}")
+                lines.append("- " + "｜".join(parts))
+    except Exception:  # noqa: BLE001
+        return ""
+    if not lines:
+        return ""
+    return "【当前文献首页元数据（来自 PDF 首页，可直接回答标题/作者/单位/年份）】\n" + "\n".join(lines)
+
+
 def _author_meta(state: dict) -> dict | None:
     """取本次问答"唯一主文档"的作者名单与 PDF 路径；多篇时返回 None。
 
@@ -401,8 +438,10 @@ def _author_meta(state: dict) -> dict | None:
                 affs = []
             if not isinstance(affs, list):
                 affs = []
-            return {"authors": [str(a) for a in authors if a],
-                    "affiliations": [str(a) for a in affs if a],
+            affs_clean = [str(a) for a in affs if a]
+            authors_clean = clean_authors([str(a) for a in authors if a], affs_clean)
+            return {"authors": authors_clean,
+                    "affiliations": affs_clean,
                     "pdf": doc.file_path or ""}
     except Exception:  # noqa: BLE001 查不到名单不该影响正常作答
         log.debug("读取作者名单失败", exc_info=True)
@@ -496,6 +535,10 @@ def node_answer(state: dict) -> dict:
           trigger="explicit_mode" if mode == "compare" else
                   ("intent_hint" if intent_hint else "default"),
           intent_hint=intent_hint, evidence_docs=doc_count)
+    meta_hdr = doc_meta_header(state.get("doc_ids"))
+    ev_text = _evidence_block(evidence, query=state["goal"])
+    if meta_hdr:
+        ev_text = f"{meta_hdr}\n\n{ev_text}"
     msgs = [
         {
             "role": "system",
@@ -505,7 +548,7 @@ def node_answer(state: dict) -> dict:
             "role": "user",
             "content": render(
                 tpl,
-                evidence=_evidence_block(evidence, query=state["goal"]),
+                evidence=ev_text,
                 question=state["goal"],
             ),
         },

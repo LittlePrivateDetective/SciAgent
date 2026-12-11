@@ -24,7 +24,7 @@ log = get_logger(__name__)
 # 解析器版本：章节树的判定规则一变，库里已有的 sections 就过期了。
 # 云端 data 目录是持久化的（换代码不换数据），所以启动时要靠这个版本号
 # 判断"要不要把老文档的章节树按新规则重算一遍"。改动分类/合并逻辑必须同步 +1。
-PARSE_VERSION = "2026.11.17.1"
+PARSE_VERSION = "2026.12.10.2"
 
 # ---------------- 正则 ----------------
 RE_NUM_HEADING = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,3})\.?\s+\S")
@@ -192,14 +192,72 @@ def _body_size(lines: list[Line]) -> float:
 
 
 # ---------------- 栏归属 ----------------
+def _is_margin_or_pageno_line(ln: Line, width: float, height: float) -> bool:
+    """识别侧边旋转水印（如左侧竖排 `arXiv:2106.02277v1 ...`）与页顶/页底孤立页码。"""
+    txt = ln.text.strip()
+    if not txt:
+        return True
+    x0, y0, x1, y1 = ln.bbox
+    w, h = x1 - x0, y1 - y0
+    if width > 200 and (x1 <= width * 0.085 or x0 >= width * 0.915) and h >= max(45.0, w * 2.5):
+        return True
+    if (
+        height > 200
+        and (y0 >= height * 0.915 or y1 <= height * 0.055)
+        and w <= 36.0
+        and bool(re.fullmatch(r"\d{1,4}", txt))
+    ):
+        return True
+    return False
+
+
 def _detect_two_column(lines: list[Line], width: float) -> bool:
-    if len(lines) < 12:
+    if len(lines) < 10 or width <= 0:
         return False
     mid = width / 2
-    tol = width * 0.03
-    left = sum(1 for ln in lines if ln.bbox[2] <= mid + tol)
-    right = sum(1 for ln in lines if ln.bbox[0] >= mid - tol)
-    return left >= 0.25 * len(lines) and right >= 0.25 * len(lines)
+    tol = width * 0.035
+    # 实质性列内文本行：排除 1–3 字符的公式上下标碎片（如 M、ℓ−1、(6)）与图内短标签。
+    # 单栏公式页若有大量上下标散落在页面中线两侧，按裸行数计会被误判成双栏，
+    # 导致同一行正文被拆成左右两半、公式上下标按先左后右乱序。
+    col_min_w = width * 0.16
+    left_prose = [
+        ln for ln in lines
+        if ln.bbox[2] <= mid + tol
+        and (ln.bbox[2] - ln.bbox[0]) >= col_min_w
+        and len(ln.text.strip()) >= 14
+    ]
+    right_prose = [
+        ln for ln in lines
+        if ln.bbox[0] >= mid - tol
+        and (ln.bbox[2] - ln.bbox[0]) >= col_min_w
+        and len(ln.text.strip()) >= 14
+    ]
+    span_prose = [
+        ln for ln in lines
+        if ln.bbox[0] < mid - width * 0.10
+        and ln.bbox[2] > mid + width * 0.10
+        and len(ln.text.strip()) >= 28
+    ]
+    if len(span_prose) >= 3 and (len(left_prose) < 3 or len(right_prose) < 3):
+        return False
+    span_chars = sum(len(ln.text) for ln in span_prose)
+    col_chars = sum(len(ln.text) for ln in left_prose) + sum(len(ln.text) for ln in right_prose)
+    if len(span_prose) >= 4 and span_chars > col_chars * 1.1:
+        return False
+    if len(left_prose) >= 3 and len(right_prose) >= 3:
+        return True
+    # 参考文献短行页兜底：无通栏长正文，且左右两栏均有足够字符量
+    left_all = [ln for ln in lines if ln.bbox[2] <= mid + tol]
+    right_all = [ln for ln in lines if ln.bbox[0] >= mid - tol]
+    left_c = sum(len(ln.text.strip()) for ln in left_all)
+    right_c = sum(len(ln.text.strip()) for ln in right_all)
+    return (
+        len(span_prose) <= 1
+        and len(left_all) >= 0.25 * len(lines)
+        and len(right_all) >= 0.25 * len(lines)
+        and left_c >= 120
+        and right_c >= 120
+    )
 
 
 def _col_of(bbox, width: float, two_col: bool) -> int:
@@ -230,13 +288,25 @@ def _join_lines(buf: list[Line]) -> str:
     中文的这几种情况必须不带空格：一行被拆成两段（"1 引" + "言"）、
     一个名字被拆成两个（"林" + "威"）；而两个名字之间要留空格（"黄震华" + "林威"）。
     判据是水平间隙相对字号的大小：≤1.2 个字宽就没有真正的空白。
+    英文跨行断词（"Con-" + 换行 + "struction"）去掉行尾软连字符直接拼接。
     """
     if not buf:
         return ""
     out = [buf[0].text]
     for prev, cur in zip(buf, buf[1:]):
         h_gap = cur.bbox[0] - prev.bbox[2]
+        line_break = cur.bbox[1] > prev.bbox[3] - 2.0
         a, b = prev.text[-1:], cur.text[:1]
+        if (
+            line_break
+            and len(prev.text) >= 2
+            and prev.text[-1] == "-"
+            and prev.text[-2].islower()
+            and b.islower()
+        ):
+            out[-1] = out[-1][:-1]
+            out.append(cur.text)
+            continue
         tight = (_is_cjk(a) and _is_cjk(b) and h_gap <= 1.2 * max(cur.size, 1.0))
         out.append(("" if tight else " ") + cur.text)
     return "".join(out)
@@ -386,17 +456,25 @@ _TOC_SKIP = {"contents", "table of contents", "目录", "目 录", "cover", "out
              "index", "索引", "blank page", "empty page"}
 
 
-def _sections_from_outline(toc, parsed_count: int, page_count: int) -> list[dict] | None:
+def _norm_sec_alnum(text: str) -> str:
+    """去空白、标点、弯引号与常见连字，供跨行标题/书签与页面文本对账。"""
+    s = (text or "").replace("\ufb01", "fi").replace("\ufb02", "fl")
+    s = re.sub(r"([a-z])-\s+([a-z])", r"\1\2", s)
+    return re.sub(r"[^a-z0-9\u4e00-\u9fff]+", "", s.lower())
+
+
+def _sections_from_outline(
+    toc,
+    parsed_count: int,
+    page_count: int,
+    page_texts: dict[int, str] | None = None,
+) -> list[dict] | None:
     """把 PDF 自带书签转成章节树；不够好就返回 None，让解析结果顶上。
 
-    为什么优先用书签：它是**作者自己标的目录**——层级、标题、页码都是确定的，
-    解析器只能从字号/字体/版式里猜。实测 39 篇里 27 篇有书签，且全部干净
-    （无空标题、无越界页码、层级 1–5）；像 Llama 3 这种正文满是加粗引导词的，
-    书签 98 条 vs 解析 40 条，差了一个量级。
-
-    什么时候不用：书签明显比解析结果粗（少于解析条数的 3/4）。UDL 那本教科书
-    书签只有 181 条（章 + 主要小节），而解析能到 506 条（含 1.1.1 这种三级），
-    用书签等于把好好的层级丢掉。
+    额外做两项系统性校准：
+    1) 页码纠偏：LaTeX 书签锚点常落在换页前（第 N 页底），真实标题印在第 N+1 页顶；
+       若当前页找不到标题文本而相邻页命中，自动纠正到真实页码。
+    2) 同页去重：过滤同一页内归一化后完全重名的书签条目。
     """
     if len(toc) < 5:
         return None
@@ -404,6 +482,7 @@ def _sections_from_outline(toc, parsed_count: int, page_count: int) -> list[dict
         return None
 
     out: list[dict] = []
+    seen_page_key: set[tuple[int, str]] = set()
     for lvl, title, page in toc:
         t = str(title or "").strip()
         if not t or t.lower() in _TOC_SKIP:
@@ -415,9 +494,23 @@ def _sections_from_outline(toc, parsed_count: int, page_count: int) -> list[dict
         except (TypeError, ValueError):
             pg = 1
         pg = max(1, min(pg, max(page_count, 1)))
+        nt = _norm_sec_alnum(t)
+        # 书签页码 ±1 纠偏：当前页不含该标题但下一页/上一页包含时自动对齐
+        if page_texts and len(nt) >= 5:
+            cur_txt = page_texts.get(pg, "")
+            if nt not in cur_txt:
+                for adj in (pg + 1, pg - 1):
+                    if 1 <= adj <= page_count and nt in page_texts.get(adj, ""):
+                        pg = adj
+                        break
         level = max(1, min(int(lvl or 1), 4))
+        key = (pg, nt)
+        if nt and key in seen_page_key:
+            continue
         if out and out[-1]["title"] == t and out[-1]["level"] == level:
             continue                     # 相邻重复（少数 PDF 会把同一标题标两次）
+        if nt:
+            seen_page_key.add(key)
         out.append({"level": level, "title": t[:300], "page": pg,
                     "order": len(out), "bbox": [], "anchor": ""})
     if len(out) < 5:
@@ -487,13 +580,14 @@ def _drop_running_headers(blocks: list[Block]) -> list[Block]:
             pages.setdefault(key(t), set()).add(b.page)
 
     repeated = {k for k, ps in pages.items() if len(ps) >= 3 and re.search(r"\d", k)}
-    # 有的书页眉只有章名、不含页码：收紧到最顶端 90pt 且重复 ≥5 次才算
+    # 有的书/IEEE 期刊页眉只有刊名或章名、不含页码（如 "JOURNAL OF LATEX CLASS FILES..."）：
+    # 收紧到最顶端 90pt 且重复 ≥4 页才算
     pages_top: dict[str, set[int]] = {}
     for b in blocks:
         t = b.text.strip()
-        if b.bbox[1] <= 90 and 0 < len(t) <= 40:
+        if b.bbox[1] <= 90 and 0 < len(t) <= 80:
             pages_top.setdefault(key(t), set()).add(b.page)
-    repeated |= {k for k, ps in pages_top.items() if len(ps) >= 5}
+    repeated |= {k for k, ps in pages_top.items() if len(ps) >= 4}
 
     # 更直接的一条：页眉 = "小节名 + 页码"，所以文字以裸数字结尾，且位于页面顶部。
     # 章节标题不会以数字收尾，正文也不会把数字孤零零地留在行尾顶部。
@@ -626,13 +720,101 @@ def _is_numeric_table_line(txt: str) -> bool:
     return alpha_cjk <= 4 and (alpha_cjk / len(compact)) <= 0.25
 
 
+_RE_EQ_NUM_ONLY = re.compile(r"^\((?:\d{1,3}[a-z]?|[A-Z]\.\d{1,2})\)[.,;]?$")
+_MATH_FUNC_WORDS = {
+    "sin", "cos", "tan", "cot", "sec", "csc", "sinh", "cosh", "tanh",
+    "exp", "log", "ln", "lg", "max", "min", "sup", "inf", "lim",
+    "arg", "argmin", "argmax", "det", "dim", "ker", "deg", "gcd", "lcm", "mod",
+    "cov", "var", "std", "diag", "rank", "sgn", "sign", "clip",
+    "relu", "gelu", "silu", "softmax", "sigmoid", "norm", "layernorm", "batchnorm", "rmsnorm",
+    "mlp", "msa", "ffn", "cnn", "rnn", "attn", "conv", "concat",
+}
+_RE_PROSE_LEAD = re.compile(
+    r"^(?:where|with|here|and|or|for|if|since|when|while|which|that|let|suppose|assume|"
+    r"denote|denotes|specifically|thus|hence|therefore|note|given|from|in|by|to|as|because|"
+    r"其中|式中|这里|设|当|若|且)\b",
+    re.I,
+)
+
+
+def _prose_word_count(txt: str) -> int:
+    """统计非数学函数名的正常英文小写实词 + 中文词对数，用于区分行间公式与含行内公式的正文。"""
+    s = (txt or "").strip()
+    if not s:
+        return 0
+    en_words = [
+        m.group(0)
+        for m in re.finditer(r"\b[a-z]{3,}\b(?!\s*\()", s)
+        if m.group(0) not in _MATH_FUNC_WORDS
+    ]
+    cjk_pairs = len(re.findall(r"[\u4e00-\u9fff]", s)) // 2
+    return len(en_words) + cjk_pairs
+
+
+def _is_display_eq_line(ln: Line, col_left: float | None) -> bool:
+    """判断单行是否是明显缩进居中的行间公式行（或右对齐公式编号），避免与上下正文段粘连。"""
+    txt = ln.text.strip()
+    if not txt or col_left is None:
+        return False
+    if _RE_EQ_NUM_ONLY.match(txt) and ln.bbox[0] >= col_left + 80.0:
+        return True
+    # 正常段落首行缩进通常 ≤ 22pt；行间公式明显居中缩进（≥ 26pt）
+    if ln.bbox[0] < col_left + max(25.0, ln.size * 2.3):
+        return False
+    if _prose_word_count(txt) >= 3:
+        return False
+    has_math = bool(
+        re.search(r"[=+−×÷∑∏∫√≤≥≠≈≡∂∇∞±∈∉⊂⊃∀∃→←↔·⋅ΩΩ\u0370-\u03ff]", txt)
+        or re.search(r"\(\d{1,3}[a-z]?\)\s*$", txt)
+    )
+    return has_math
+
+
+def _sort_lines_visual(lines: list[Line], width: float, two_col: bool) -> list[Line]:
+    """同栏内把同一视觉基线上的文本片（哪怕 y0 因上下标相差 0.2–3pt）聚为一行并按 x0 从左到右排。
+
+    解决 `where z†...`（x0=107.6, y0=353.4）与同行的 `ℓ−1 ∈ R... Afterwards...`（x0=214.5, y0=353.2）
+    按裸 `y0` 排序导致后半句跑到前半句前面的乱序问题。
+    """
+    if len(lines) <= 1:
+        return list(lines)
+    by_y = sorted(
+        lines,
+        key=lambda ln: (_col_of(ln.bbox, width, two_col), (ln.bbox[1] + ln.bbox[3]) * 0.5, ln.bbox[0]),
+    )
+    rows: list[dict] = []
+    for ln in by_y:
+        col = _col_of(ln.bbox, width, two_col)
+        y0, y1 = ln.bbox[1], ln.bbox[3]
+        lh = max(y1 - y0, 1.0)
+        placed = False
+        for r in reversed(rows[-4:]):
+            if r["col"] != col:
+                continue
+            rh = max(r["y1"] - r["y0"], 1.0)
+            ov = min(r["y1"], y1) - max(r["y0"], y0)
+            new_span = max(r["y1"], y1) - min(r["y0"], y0)
+            if ov > 0.45 * min(rh, lh) and new_span <= max(rh, lh) * 1.45:
+                r["items"].append(ln)
+                r["y0"] = min(r["y0"], y0)
+                r["y1"] = max(r["y1"], y1)
+                placed = True
+                break
+        if not placed:
+            rows.append({"col": col, "y0": y0, "y1": y1, "items": [ln]})
+    out: list[Line] = []
+    for r in rows:
+        out.extend(sorted(r["items"], key=lambda l: l.bbox[0]))
+    return out
+
+
 def _merge_lines(lines: list[Line], width: float, two_col: bool) -> list[Block]:
     """同栏、同字号、垂直相邻的行合并为一个区块。
 
     关键词：先合并再判标题。这样被切成 5 段的大标题会先粘回一整块，
     再被识别成 heading —— 这就是"标题碎片化"的解法。
     """
-    ordered = sorted(lines, key=lambda ln: (ln.bbox[1], ln.bbox[0]))
+    ordered = _sort_lines_visual(lines, width, two_col)
     blocks: list[Block] = []
     buf: list[Line] = []
     body_font = _body_font(lines)
@@ -675,22 +857,38 @@ def _merge_lines(lines: list[Line], width: float, two_col: bool) -> list[Block]:
             buf.append(ln)
             continue
         prev = buf[-1]
-        same_col = _col_of(prev.bbox, width, two_col) == _col_of(ln.bbox, width, two_col)
-        same_size = abs(prev.size - ln.size) <= 0.6
+        cur_col = _col_of(ln.bbox, width, two_col)
+        col_left = edges.get(cur_col)
+        same_col = _col_of(prev.bbox, width, two_col) == cur_col
+        buf_base_size = max(l.size for l in buf)
+        same_size = abs(buf_base_size - ln.size) <= 0.6
+        row_y0 = min(l.bbox[1] for l in buf[-3:])
+        row_y1 = max(l.bbox[3] for l in buf[-3:])
         gap = ln.bbox[1] - prev.bbox[3]
-        line_h = max(prev.bbox[3] - prev.bbox[1], 1.0)
+        line_h = max(prev.bbox[3] - prev.bbox[1], buf_base_size, 1.0)
         # 同一行的多段：中文排版常把一行拆成好几段（"1 引"+"言"、一个名字拆成"林"+"威"），
-        # 它们的 y 几乎相同、垂直重叠很大。旧判据只看"垂直间隙 ≤ 0.85 行高"，
-        # 同行的 gap 是负数（-16px）直接被判成"不同行"，于是每个碎片都成了独立区块。
-        # 左右两栏虽然 y 相同，但 col 不同，上一步的 same_col 已经挡住。
+        # 英文含行内上下标时（`where z` 10pt + `i,j` 7pt + `is the feature...` 10pt）也在同一行内。
         v_overlap = min(prev.bbox[3], ln.bbox[3]) - max(prev.bbox[1], ln.bbox[1])
         ln_h = max(ln.bbox[3] - ln.bbox[1], 1.0)
-        same_line = v_overlap > 0.5 * min(line_h, ln_h)
+        same_line = v_overlap > 0.45 * min(line_h, ln_h) or (
+            ln.bbox[0] >= prev.bbox[2] - 3.0
+            and ln.bbox[1] >= row_y0 - 3.0
+            and ln.bbox[3] <= row_y1 + 4.0
+            and (max(row_y1, ln.bbox[3]) - min(row_y0, ln.bbox[1])) <= buf_base_size * 1.65
+        )
+        # 贴栏左起排的正文行内允许夹带小字号行内数学上下标，不再把一句话拆成几截
+        inline_script_ok = (
+            same_line
+            and col_left is not None
+            and buf[0].bbox[0] <= col_left + max(20.0, buf_base_size * 1.8)
+            and ln.size <= buf_base_size + 0.6
+            and not _RE_EQ_NUM_ONLY.match(ln.text.strip())
+        )
         # 行距阈值：正常行距 < 0.8 行高；超大间距视为另一个区块
         adjacent = same_line or (-1.5 <= gap <= line_h * 0.85)
         # 上一行已收尾（句号/冒号）且新行像新段落 → 断开
         sentence_end = prev.text.rstrip().endswith((".", "。", "?", "！", ":", "："))
-        new_para = sentence_end and gap > line_h * 0.35
+        new_para = (not same_line) and sentence_end and gap > line_h * 0.35
         # 标题行 + 紧随其后的正文段落：字号常常一样（ACL 模板里 10.9pt 的加粗小标题
         # 与 10.9pt 正文只差一个 bold），旧判据会把它并进正文，标题就此消失
         # （"3.2 Fine-tuning BERT" 就是这样丢的）。加一条：上一行像标题、这一行又更长
@@ -726,7 +924,12 @@ def _merge_lines(lines: list[Line], width: float, two_col: bool) -> list[Block]:
             flush()
             buf.append(ln)
             continue
-        if same_col and same_size and adjacent and not new_para:
+        # 缩进居中的行间公式行与贴左排的正文行之间硬切分（如 Eq.4 / Eq.12 / Eq.13 / Eq.14）
+        if not same_line and same_col and _is_display_eq_line(buf[0], col_left) != _is_display_eq_line(ln, col_left):
+            flush()
+            buf.append(ln)
+            continue
+        if same_col and (same_size or inline_script_ok) and adjacent and not new_para:
             buf.append(ln)
         else:
             flush()
@@ -826,9 +1029,19 @@ def _is_heading(block: Block, body: float, left: float | None = None,
     # 只对**无编号**的块生效：`5.3 Guanaco: QLoRA trained on OASST1 is a …`
     # 是带章节号的真小节，冒号后面同样是小写正文，编号一出现就必须放行。
     if ": " in txt and not (RE_NUM_HEADING.match(txt) or _RE_ALPHA_HEAD.match(txt)):
-        tail_after_colon = txt.split(": ", 1)[1]
+        tail_after_colon = txt.split(": ", 1)[1].strip()
         if len(re.findall(r"\b[a-z]{3,}\b", tail_after_colon)) >= 3:
             return False, 0
+        # 段首加粗引导语被截断成半句（如 "Memory Structures: LLM-based autonomous"、
+        # "Capability Acquisition with Fine-tuning: A"、"Research Assistant: Beyond their application in"）
+        if block.size <= body * 1.04:
+            if re.search(r"\b(?:a|an|the|in|of|to|for|with|by|on|from|as|is|are|and|or)\W*$",
+                         tail_after_colon.lower()):
+                return False, 0
+            if len(re.findall(r"\b[a-z]{3,}\b", tail_after_colon)) >= 2:
+                return False, 0
+            if re.match(r"^(?:LLM|LLMs|We|This|These|It|In|A|An|The|Beyond)\b", tail_after_colon):
+                return False, 0
     # arXiv 水印 / 页眉 / 纯数字行一律不是标题
     if txt.startswith("arXiv:") or RE_ARXIV.match(txt) or "/" in txt[:6]:
         return False, 0
@@ -856,6 +1069,14 @@ def _is_heading(block: Block, body: float, left: float | None = None,
     # 版权/内容警告之类的声明行（GPT-4 技术报告的 "Content Warning: ..."）
     if re.match(r"^(content |trigger )?warning\b", txt, re.I):
         return False, 0
+    # 算法框标题（"Algorithm 1 Iterative GRPO"）与图表注同理，不属于论文章节树
+    if re.match(r"^Algorithm\s+\d+\b", txt, re.I):
+        return False, 0
+    # 附录里的对话/Prompt 示例问句（如 "Could you explain me the main contribution..."）
+    if not (RE_NUM_HEADING.match(txt) or _RE_ALPHA_HEAD.match(txt)):
+        if re.match(r"^(?:could you|can you|would you|please |tell me |write a |give me )\b", txt, re.I) \
+                and len(txt.split()) >= 6:
+            return False, 0
     # 邮箱行、以冒号收尾的标签行（"Encoder:" / "时间复杂度为："）都不是标题
     if "@" in txt or txt.rstrip().endswith((":", "：")):
         return False, 0
@@ -929,15 +1150,19 @@ def _is_heading(block: Block, body: float, left: float | None = None,
     if RE_APPENDIX.match(txt) and len(txt) < 100 and (block.bold or block.size >= body * 1.05):
         return True, 1
 
+    # IEEE 双栏常见罗马数字一级标题（"I. INTRODUCTION" / "II. OVERVIEW OF RAG"）
+    if re.match(r"^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\.\s+[A-Z][A-Za-z0-9\s\-:&/]{2,90}$", txt) \
+            and not txt.endswith(".") and (block.bold or block.size >= body * 1.02 or txt.isupper()):
+        return True, 1
+
     # 字母编号的附录标题：`A. Evaluation Datasets.`（Whisper 就带句点）、
-    # `B Compared Models`。数字编号的标题要求"不以句号收尾"，但字母编号是期刊/论文的
-    # 附录惯例，句点是标题本身的一部分——不单独放行的话，附录 A 会整节消失，
-    # 只剩 A.1/A.2 挂在 References 下面。
+    # `A.1.2. Rejection Sampling`（按点位数判 L2/L3/L4，不能写死 L2）。
     am = _RE_ALPHA_HEAD.match(txt)
     if am and len(txt) < 100 and not _looks_like_citation_head(txt):
-        has_sub = bool(re.match(r"^[A-Z](?:\.\d{1,3})+\.?\s", txt))
-        if has_sub or block.bold or block.size >= body * 1.05:
-            return True, 2 if has_sub else 1
+        am_sub = re.match(r"^([A-Z](?:\.\d{1,3})+)\.?\s", txt)
+        if am_sub or block.bold or block.size >= body * 1.05:
+            depth = min(am_sub.group(1).count(".") + 1, 4) if am_sub else 1
+            return True, depth
 
     # 加粗 + 短句 + 不带句号 → 二级标题。
     # Attention 这类论文的 "3.1 Encoder and Decoder Stacks" 字号与正文几乎一致，
@@ -1010,17 +1235,202 @@ def looks_formula_text(txt: str) -> bool:
     return density >= 0.08 or (len(low) <= 1 and sym >= 3)
 
 
-def _looks_formula(block: Block) -> bool:
-    """块级判据 = 纯文本判据 + 老的长度/词比规则（保留以兼容历史样本）。"""
-    txt = block.text
+def _looks_formula(block: Block, col_left: float | None = None) -> bool:
+    """块级行间公式判据：严格排除含行内公式的贴左正文句，保留真正的行间数学式。"""
+    txt = (block.text or "").strip()
+    if not txt or len(txt) > 220:
+        return False
+    pw = _prose_word_count(txt)
+    # 英文正常小写实词（或中文词对）≥ 4 → 含行内符号的正文句子，绝不是独立行间公式
+    if pw >= 4:
+        return False
+    # 贴栏左起排且以 where / with / for / if / 其中 等连接词开头的行（且无右对齐公式编号）→ 正文
+    if (
+        col_left is not None
+        and block.bbox[0] <= col_left + max(16.0, block.size * 1.5)
+        and _RE_PROSE_LEAD.match(txt)
+        and not re.search(r"\((?:\d{1,3}[a-z]?|[A-Z]\.\d{1,2})\)\s*$", txt)
+    ):
+        return False
     if looks_formula_text(txt):
         return True
-    if len(txt) > 160:
+    # 明显居中缩进的单等号公式行（如 `Gaze(X) = DepthwiseConv2d(Merging(V )),`）
+    if (
+        col_left is not None
+        and block.bbox[0] >= col_left + max(25.0, block.size * 2.3)
+        and pw <= 2
+        and (
+            "=" in txt
+            or bool(re.search(r"\((?:\d{1,3}[a-z]?|[A-Z]\.\d{1,2})\)\s*$", txt))
+        )
+    ):
+        return True
+    if len(txt) > 160 or pw >= 3:
         return False
     words = re.findall(r"[A-Za-z]{4,}", txt)
     ratio = len(words) / max(len(txt.split()), 1)
-    symbols = sum(txt.count(c) for c in "=+−×÷∑∫√≤≥∂αβγδθλμπσφψωΔΣΠΩ")
+    symbols = sum(txt.count(c) for c in "=+−×÷∑∫√≤≥∂αβγδθλμπσφψωΔΣΠΩΩ∈")
     return symbols >= 2 and ratio < 0.45
+
+
+def _is_eq_band_component(b: Block, body: float, col_left: float | None) -> bool:
+    """判断块是否属于行间公式带的组成部分（主公式、上下标碎片、右对齐公式编号）。"""
+    txt = (b.text or "").strip()
+    if not txt:
+        return False
+    if b.kind == "formula":
+        return True
+    if b.kind != "text":
+        return False
+    if _RE_EQ_NUM_ONLY.match(txt):
+        return True
+    if len(txt) > 150 or re.search(r"[\u4e00-\u9fff]", txt):
+        return False
+    pw = _prose_word_count(txt)
+    if pw >= 2:
+        return False
+    # 贴栏左的正常字号短词（如上一段落尾词 `modules:`、`size.`）不是公式碎片
+    at_left = col_left is not None and b.bbox[0] <= col_left + max(18.0, body * 1.6)
+    if at_left and b.size >= body * 0.94:
+        if txt.endswith((":", ".")) and not re.search(r"[=+−×÷∑∏∫√≤≥∈ΩΩ]", txt):
+            return False
+        if _RE_PROSE_LEAD.match(txt) or pw >= 1:
+            return False
+    indented = col_left is not None and b.bbox[0] >= col_left + max(22.0, body * 2.0)
+    small_script = b.size < body * 0.93
+    has_math_tok = bool(
+        re.search(r"[=+−\-×÷∑∏∫√≤≥≠≈∈∉⊂⊃±∂∇∞ΩΩℓ†′^\[\]()\u0370-\u03ff]", txt)
+    )
+    return (indented and (has_math_tok or len(txt) <= 24)) or (small_script and len(txt) <= 48)
+
+
+def _group_display_equations(
+    blocks: list[Block], body: float, left_edges: dict[tuple[int, int], float]
+) -> list[Block]:
+    """将同页同栏中纵向相邻的行间公式主块、上下标碎块及公式编号合并为单一完整 `formula` 块。
+
+    彻底消除多行/分式公式（如 Eq. 6–8、Eq. 9–11）被拆成十几个 5pt 上下标碎片混进正文或
+    逐块零散翻译的问题；合并后的 union bbox 精确覆盖整组行间公式与右侧编号。
+    """
+    if not blocks:
+        return blocks
+    out: list[Block] = []
+    max_vgap = max(19.0, body * 1.9)
+    n = len(blocks)
+    i = 0
+    while i < n:
+        b = blocks[i]
+        col_left = left_edges.get((b.page, b.col))
+        if not _is_eq_band_component(b, body, col_left):
+            out.append(b)
+            i += 1
+            continue
+        run = [b]
+        cur_y0, cur_y1 = b.bbox[1], b.bbox[3]
+        j = i + 1
+        while j < n:
+            nb = blocks[j]
+            if nb.page != b.page or nb.col != b.col:
+                break
+            if not _is_eq_band_component(nb, body, col_left):
+                break
+            if nb.bbox[1] > cur_y1 + max_vgap or nb.bbox[3] < cur_y0 - max_vgap:
+                break
+            run.append(nb)
+            cur_y0 = min(cur_y0, nb.bbox[1])
+            cur_y1 = max(cur_y1, nb.bbox[3])
+            j += 1
+
+        has_anchor = (
+            any(x.kind == "formula" for x in run)
+            or any(
+                bool(_RE_EQ_NUM_ONLY.match(x.text.strip()))
+                or bool(re.search(r"\((?:\d{1,3}[a-z]?|[A-Z]\.\d{1,2})\)\s*$", x.text.strip()))
+                for x in run
+            )
+            or (
+                len(run) >= 2
+                and any("=" in x.text for x in run)
+                and (col_left is None or min(x.bbox[0] for x in run) >= col_left + 22.0)
+            )
+        )
+        if has_anchor:
+            ux0 = min(x.bbox[0] for x in run)
+            uy0 = min(x.bbox[1] for x in run)
+            ux1 = max(x.bbox[2] for x in run)
+            uy1 = max(x.bbox[3] for x in run)
+            merged_txt = "\n".join(x.text.strip() for x in run if x.text.strip())
+            out.append(
+                Block(
+                    page=b.page,
+                    order=b.order,
+                    col=b.col,
+                    text=merged_txt,
+                    bbox=(ux0, uy0, ux1, uy1),
+                    kind="formula",
+                    level=0,
+                    size=max(x.size for x in run),
+                    bold=any(x.bold for x in run),
+                )
+            )
+        else:
+            out.extend(run)
+        i = j
+    return out
+
+
+def _drop_figure_diagram_labels(blocks: list[Block], body: float) -> list[Block]:
+    """清理紧贴在 `Figure N:` 图注上方矢量示意图内部的零散小字标签块。
+
+    同时支持单栏图与双栏跨栏图（`fig.col == -1` 时图内标签常分布在 `col=0/1/-1`）。
+    仅当图注正上方连续出现 ≥3 个小字号/窄框短标签（遇到正常正文/标题/公式/表格立即停止）
+    时才清理。
+    """
+    if len(blocks) < 4:
+        return blocks
+    drop_ids: set[int] = set()
+    by_page: dict[int, list[Block]] = {}
+    for b in blocks:
+        by_page.setdefault(b.page, []).append(b)
+
+    for fig in blocks:
+        if fig.kind != "figure":
+            continue
+        fig_w = max(fig.bbox[2] - fig.bbox[0], 160.0)
+        # 取同页在图注上方、水平与图注有重叠的候选块（跨栏图不限 col），按底边自下而上扫描
+        above = [
+            cb for cb in by_page.get(fig.page, ())
+            if cb is not fig
+            and (fig.col == -1 or cb.col == fig.col)
+            and cb.bbox[3] <= fig.bbox[1] + 5.0
+            and (fig.bbox[1] - cb.bbox[1]) <= 280.0
+            and (min(cb.bbox[2], fig.bbox[2] + 20.0) - max(cb.bbox[0], fig.bbox[0] - 20.0)) > 0
+        ]
+        above.sort(key=lambda cb: cb.bbox[3], reverse=True)
+        cands: list[Block] = []
+        for cb in above:
+            if cb.kind != "text":
+                break
+            ctxt = cb.text.strip()
+            cw = cb.bbox[2] - cb.bbox[0]
+            # 遇到正常字号且宽度/字数达标的正文段或完整句尾行，立即停止上溯
+            if cb.size >= body * 0.95 and (len(ctxt) >= 65 or cw >= fig_w * 0.68):
+                break
+            if (
+                cb.size >= body * 0.95
+                and ctxt.endswith((".", "。", ":", "："))
+                and _prose_word_count(ctxt) >= 4
+            ):
+                break
+            cands.append(cb)
+        if len(cands) >= 3:
+            for cb in cands:
+                drop_ids.add(id(cb))
+        elif len(cands) == 1 and re.fullmatch(r"(?:\([a-h]\)\s*){1,8}", cands[0].text.strip(), re.I):
+            drop_ids.add(id(cands[0]))
+    if not drop_ids:
+        return blocks
+    return [b for b in blocks if id(b) not in drop_ids]
 
 
 def classify(blocks: list[Block], body: float) -> list[Block]:
@@ -1143,7 +1553,7 @@ def classify(blocks: list[Block], body: float) -> list[Block]:
                 b.kind = "reference"
             continue
 
-        if _looks_formula(b):
+        if _looks_formula(b, left_edges.get((b.page, b.col))):
             b.kind = "formula"
             continue
     # 没有任何 "References/参考文献" 标题时，退回"连续 ［n］ 条目区"识别。
@@ -1156,7 +1566,9 @@ def classify(blocks: list[Block], body: float) -> list[Block]:
     blocks = _join_wrapped_heading(blocks)
     blocks = _dedupe_adjacent_headings(blocks)
     blocks = _enforce_numbering(blocks)
-    return _merge_chapter_number(blocks)
+    blocks = _merge_chapter_number(blocks)
+    blocks = _group_display_equations(blocks, body, left_edges)
+    return _drop_figure_diagram_labels(blocks, body)
 
 
 # 这些短标题本身就是完整章节名，绝不能被当成上一行标题的折行尾巴
@@ -1273,6 +1685,13 @@ def _normalize_headings(blocks: list[Block]) -> list[Block]:
             depth = min(m.group(1).count(".") + 1, 4)
             b.level = depth
             prev_num_depth = depth
+        elif am_sub := re.match(r"^([A-Z](?:\.\d{1,3})+)\.?\s+\S", txt):
+            depth = min(am_sub.group(1).count(".") + 1, 4)
+            b.level = depth
+            prev_num_depth = depth
+        elif re.match(r"^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII)\.\s+[A-Z]", txt):
+            b.level = 1
+            prev_num_depth = 1
         elif re.match(r"^[A-Z]\.?\s+\S", txt) or re.match(r"^(Appendix|References|Acknowledg)", txt, re.I):
             b.level = 1
             prev_num_depth = 0
@@ -1792,6 +2211,8 @@ def _extract_meta(
                 parsed.abstract = candidates[-1][:2500]
 
     head = " ".join(b.text for b in page1_blocks)[:4000]
+    if page1_lines:
+        head = head + " " + " ".join(l.text for l in page1_lines)[:2000]
     m = RE_ARXIV.search(head)
     if m:
         parsed.arxiv_id = m.group(1) + (m.group(2) or "")
@@ -1907,16 +2328,24 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
         parsed_pages += 1
 
         pymupdf.TOOLS.reset_mupdf_warnings()
-        lines = _extract_lines(page, pno)
+        raw_lines = _extract_lines(page, pno)
         if pymupdf.TOOLS.mupdf_warnings().strip():
             mupdf_warning_pages.append(pno)
-        page_chars = sum(len(l.text) for l in lines)
+        page_chars = sum(len(l.text) for l in raw_lines)
         total_chars += page_chars
         if page_chars < 30:
             empty_pages += 1
 
-        if not lines:
+        if not raw_lines:
             continue
+        if pno == 1:
+            page1_lines = raw_lines
+
+        filtered_lines = [
+            ln for ln in raw_lines
+            if not _is_margin_or_pageno_line(ln, page.rect.width, page.rect.height)
+        ]
+        lines = filtered_lines or raw_lines
 
         # 目录页整页丢掉：书的目录本身就是一长串"编号 + 标题 + 页码"，
         # 与章节标题在字形/字号上完全一样，分类器无从区分，结果就是章节树里
@@ -1934,8 +2363,6 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
         two_col = _detect_two_column(lines, page.rect.width)
         blocks = _merge_lines(lines, page.rect.width, two_col)
         blocks = _reading_order(blocks)
-        if pno == 1:
-            page1_lines = lines
         # 表格重建要用"合并前的原始行"——合并一旦发生，列归属就没了（D-68）
         lines_by_page[pno] = lines
         page_widths[pno] = page.rect.width
@@ -1972,13 +2399,20 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
     _extract_meta(parsed, page1, body1, page1_lines)
     parsed.references = _extract_references(parsed.blocks)
 
-    # 章节树
+    # 章节树（同页归一化重名去重，消除书类页眉/小节重复）
+    seen_sec_keys: set[tuple[int, str]] = set()
     for b in parsed.blocks:
         if b.kind == "heading":
+            st = b.text.strip()[:300]
+            skey = (b.page, _norm_sec_alnum(st))
+            if skey[1] and skey in seen_sec_keys:
+                continue
+            if skey[1]:
+                seen_sec_keys.add(skey)
             parsed.sections.append(
                 {
                     "level": max(1, b.level),
-                    "title": b.text.strip()[:300],
+                    "title": st,
                     "page": b.page,
                     "order": b.order,
                     "bbox": [round(v, 1) for v in b.bbox],
@@ -1996,7 +2430,16 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
             sec["level"] = prev_lv + 1
         prev_lv = sec["level"]
 
-    from_toc = _sections_from_outline(embedded_toc, len(parsed.sections), parsed.page_count)
+    page_norm_texts: dict[int, str] = {}
+    if embedded_toc:
+        by_pg: dict[int, list[str]] = {}
+        for b in parsed.blocks:
+            by_pg.setdefault(b.page, []).append(b.text)
+        page_norm_texts = {pg: _norm_sec_alnum(" ".join(ts)) for pg, ts in by_pg.items()}
+
+    from_toc = _sections_from_outline(
+        embedded_toc, len(parsed.sections), parsed.page_count, page_texts=page_norm_texts
+    )
     if from_toc:
         log.info("章节树用 PDF 书签：%d 条（解析器得出 %d 条）", len(from_toc), len(parsed.sections))
         parsed.sections = from_toc
@@ -2168,3 +2611,219 @@ def render_page_png(path: str, page_no: int, dpi: int = 130) -> bytes:
         return pix.tobytes("png")
     finally:
         doc.close()
+
+
+_RE_CAPTION_OR_BULLET = re.compile(
+    r"^\s*(?:fig(?:ure)?\.?\s*\d|table\s*\d|tab\.?\s*\d|[•●▪◦\-–—]\s)", re.I
+)
+
+
+def _page_column_lines(page) -> tuple[list[dict], float, float, float]:
+    """抽取单页按栏拆分后的视觉行（含字号、加粗与坐标），供多行章节标题精确定位。"""
+    pw = float(page.rect.width or 612.0)
+    ph = float(page.rect.height or 792.0)
+    raw_lines: list[dict] = []
+    sizes: list[float] = []
+
+    for blk in page.get_text("dict").get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        for ln in blk.get("lines", []):
+            spans = [sp for sp in ln.get("spans", []) if (sp.get("text") or "").strip()]
+            if not spans:
+                continue
+            txt = "".join(sp["text"] for sp in spans).strip()
+            if not txt:
+                continue
+            x0 = min(float(sp["bbox"][0]) for sp in spans)
+            y0 = min(float(sp["bbox"][1]) for sp in spans)
+            x1 = max(float(sp["bbox"][2]) for sp in spans)
+            y1 = max(float(sp["bbox"][3]) for sp in spans)
+            sz = max(float(sp.get("size", 10.0)) for sp in spans)
+            bold = any(
+                bool(int(sp.get("flags", 0)) & 16)
+                or any(k in (sp.get("font") or "").lower() for k in ("bold", "bx", "heavy", "demi", "black", "hei", "ht"))
+                for sp in spans
+            )
+            sizes.append(sz)
+            raw_lines.append({
+                "text": txt,
+                "norm": _norm_sec_alnum(txt),
+                "bbox": (x0, y0, x1, y1),
+                "size": sz,
+                "bold": bold,
+            })
+
+    if not raw_lines:
+        return [], 10.0, pw, ph
+
+    sizes.sort()
+    body_sz = sizes[len(sizes) // 2]
+    # 判断双栏：按水平中点分栏，栏内按 y 排序，避免左右两栏交叉干扰多行窗口
+    mid = pw * 0.5
+    two_col = sum(1 for r in raw_lines if r["bbox"][2] < mid + 8) >= 5 and \
+              sum(1 for r in raw_lines if r["bbox"][0] > mid - 8) >= 5
+    for r in raw_lines:
+        x0, _, x1, _ = r["bbox"]
+        if not two_col or (x0 < mid - 20 and x1 > mid + 20):
+            r["col"] = 0
+        else:
+            r["col"] = 1 if (x0 + x1) * 0.5 < mid else 2
+    raw_lines.sort(key=lambda r: (r["col"], r["bbox"][1], r["bbox"][0]))
+    return raw_lines, body_sz, pw, ph
+
+
+def _find_heading_on_page(
+    lines: list[dict],
+    body_sz: float,
+    ph: float,
+    title: str,
+) -> tuple[float, list[float]]:
+    """在单页按栏连续 1–4 行滑动窗口中定位标题，返回 (score, [x0, y0, x1, y1])。"""
+    target = _norm_sec_alnum(title)
+    if len(target) < 2 or not lines:
+        return 0.0, []
+
+    # 同时构造"剥掉开头编号"的版本，兼容书签无编号但正文有 "4 OUR METHOD" 或反之
+    stripped_title = re.sub(
+        r"^\s*(?:\d{1,2}(?:\.\d{1,2}){0,3}|[A-Z](?:\.\d{1,2}){0,3}|[IVXLCDM]{1,5})\.?\s+",
+        "",
+        title or "",
+    )
+    target_core = _norm_sec_alnum(stripped_title)
+    targets = [target]
+    if target_core and target_core != target and len(target_core) >= 3:
+        targets.append(target_core)
+
+    best_score = 0.0
+    best_bbox: list[float] = []
+    n = len(lines)
+
+    for i in range(n):
+        first = lines[i]
+        win_lines = [first]
+        win_norm = first["norm"]
+        for span_len in range(1, 5):
+            if span_len > 1:
+                j = i + span_len - 1
+                if j >= n:
+                    break
+                nxt = lines[j]
+                prev = win_lines[-1]
+                if nxt["col"] != prev["col"]:
+                    break
+                lh = max(prev["bbox"][3] - prev["bbox"][1], prev["size"], 8.0)
+                vgap = nxt["bbox"][1] - prev["bbox"][3]
+                if vgap < -4.0 or vgap > max(16.0, lh * 1.9):
+                    break
+                # 跨行合并英文断词（"Con-" + "struction"）
+                prev_raw = prev["text"].rstrip()
+                if prev_raw.endswith("-") and len(prev_raw) >= 2 and prev_raw[-2].islower() and nxt["text"][:1].islower():
+                    win_norm = _norm_sec_alnum(
+                        " ".join(l["text"] for l in win_lines[:-1]) + " " + prev_raw[:-1] + nxt["text"]
+                    )
+                else:
+                    win_norm = win_norm + nxt["norm"]
+                win_lines.append(nxt)
+
+            if not win_norm:
+                continue
+
+            matched_t = None
+            at = -1
+            for t in targets:
+                pos = win_norm.find(t)
+                if pos >= 0:
+                    matched_t = t
+                    at = pos
+                    break
+            if matched_t is None:
+                continue
+
+            # 若窗口比命中目标多塞进了明显无关的上下行，跳过让更紧凑的窗口胜出
+            if span_len > 1 and matched_t in (win_lines[0]["norm"], win_lines[-1]["norm"]):
+                continue
+
+            exact = win_norm == matched_t
+            num_exact = bool(re.fullmatch(
+                r"(?:\d{1,2}(?:\.\d{1,2}){0,3}|[a-z](?:\.\d{1,2}){0,3}|[ivxlcdm]{1,5})" + re.escape(matched_t),
+                win_norm,
+            ))
+            coverage = len(matched_t) / max(len(win_norm), 1)
+
+            x0 = min(l["bbox"][0] for l in win_lines)
+            y0 = min(l["bbox"][1] for l in win_lines)
+            x1 = max(l["bbox"][2] for l in win_lines)
+            y1 = max(l["bbox"][3] for l in win_lines)
+            in_band = y0 < ph * 0.105 or y1 > ph * 0.945
+            is_heading_style = any(l["bold"] or l["size"] >= body_sz * 1.04 for l in win_lines)
+            starts_caption = bool(_RE_CAPTION_OR_BULLET.match(win_lines[0]["text"]))
+
+            score = 0.0
+            if exact or num_exact:
+                score += 1000.0
+            score += coverage * 320.0
+            if at <= 6:
+                score += 90.0
+            if is_heading_style:
+                score += 150.0
+            if in_band:
+                score -= 520.0
+            if starts_caption and not (exact or num_exact):
+                score -= 480.0
+            # 防止把短词（如 "Appendix" / "Methods"）误匹配到长正文句子中间
+            if not (exact or num_exact) and coverage < 0.45 and not is_heading_style:
+                score -= 400.0
+            # 轻微偏好更紧的行数（同分取短窗口）
+            score -= (span_len - 1) * 4.0
+
+            if score > best_score:
+                best_score = score
+                best_bbox = [round(x0, 1), round(y0, 1), round(x1, 1), round(y1, 1)]
+
+    return best_score, best_bbox
+
+
+def locate_section_bboxes(pdf_path: str, sections: list[dict]) -> list[dict]:
+    """为章节树每条记录定位精确的多行 bbox（并自动纠偏 ±1 页书签偏移）。
+
+    按页延迟解析并复用单次 PDF 打开句柄，典型 20 页论文全量定位耗时约 15–40ms。
+    """
+    if not sections:
+        return []
+    out = [dict(s) for s in sections]
+    doc = pymupdf.open(pdf_path)
+    page_cache: dict[int, tuple[list[dict], float, float, float]] = {}
+
+    def get_page_lines(pno: int) -> tuple[list[dict], float, float, float]:
+        if pno not in page_cache:
+            if 1 <= pno <= doc.page_count:
+                page_cache[pno] = _page_column_lines(doc[pno - 1])
+            else:
+                page_cache[pno] = ([], 10.0, 612.0, 792.0)
+        return page_cache[pno]
+
+    try:
+        for sec in out:
+            pg = max(1, min(int(sec.get("page") or 1), max(doc.page_count, 1)))
+            title = str(sec.get("title") or "").strip()
+            lines, body_sz, _, ph = get_page_lines(pg)
+            score, bbox = _find_heading_on_page(lines, body_sz, ph, title)
+
+            # 当前页置信度不足时，检查 ±1 页（修复 LaTeX 书签换页偏移）
+            if score < 320.0:
+                best_pg, best_sc, best_bb = pg, score, bbox
+                for adj in (pg + 1, pg - 1):
+                    if not (1 <= adj <= doc.page_count):
+                        continue
+                    alines, abody, _, aph = get_page_lines(adj)
+                    asc, abb = _find_heading_on_page(alines, abody, aph, title)
+                    if asc > best_sc + 120.0 and asc >= 320.0:
+                        best_pg, best_sc, best_bb = adj, asc, abb
+                pg, score, bbox = best_pg, best_sc, best_bb
+
+            sec["page"] = pg
+            sec["bbox"] = bbox if score >= 240.0 else []
+    finally:
+        doc.close()
+    return out

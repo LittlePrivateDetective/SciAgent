@@ -33,6 +33,7 @@ data/logs/
 data/_qa_*/
 data/_qa_tmp/
 data/_qa_clean/
+data/_*/
 
 # 浏览器自动化 profile 与截图缓存：只是临时缓存，不是证据本体
 # 用不带斜杠的前缀通配：带斜杠只能匹配"已存在的目录"，
