@@ -57,6 +57,21 @@ _SYS = (
     "不要堆砌通用模块。"
 )
 
+_SYS_EN = (
+    "You are an academic paper architecture diagram designer. Design a clean system topology diagram "
+    "for the given research idea. Output JSON ONLY, no explanation.\n"
+    "JSON schema:\n"
+    '{"title": "Diagram Title (<=36 chars)", "nodes": ['
+    '{"id": "n1", "label": "Node Name (<=22 chars, noun phrase)", "kind": "input|module|data|output|loss|tool", '
+    '"group": "Layer Name (<=16 chars)"}], '
+    '"edges": [{"from": "n1", "to": "n2", "label": "Action (<=14 chars, optional)"}]}\n'
+    "Strict rules:\n"
+    "1. 6–12 nodes forming a complete end-to-end data flow with no orphan nodes;\n"
+    "2. Every node must have kind and group (2–4 layers, e.g., Input Layer / Backbone / Verification / Output);\n"
+    "3. Edges only reference defined node ids, no self-loops, no duplicate edges;\n"
+    "4. All labels must be concise academic English noun phrases suitable for NeurIPS/CVPR/ACL figures."
+)
+
 # 模型不可用时的兜底：一张最小可用的四层架构，source=template 明示不是模型产出
 _TEMPLATE = {
     "title": "研究方案总体架构",
@@ -163,23 +178,43 @@ def sanitize(obj: dict) -> dict:
     }
 
 
-def _ask_llm(idea: str, outline: str = "") -> dict | None:
+def _ask_llm(
+    idea: str,
+    outline: str = "",
+    lang: str = "zh",
+    refine: str = "",
+    current_graph: dict | None = None,
+) -> dict | None:
     try:
         from app.core.config import settings
         from app.core.llm import gateway
     except Exception:  # noqa: BLE001 纯工具环境（单测）没有 LLM 依赖
         return None
 
+    eff_lang = "en" if str(lang or "").lower().startswith("en") else "zh"
     ctx = f"研究思路：{idea.strip()}"
     if outline.strip():
         ctx += f"\n\n已有论文大纲（请让架构与之对应）：\n{outline.strip()[:2500]}"
+    if refine.strip() and current_graph and current_graph.get("nodes"):
+        cur_json = json.dumps(
+            {
+                "title": current_graph.get("title", ""),
+                "nodes": current_graph.get("nodes", [])[:14],
+                "edges": current_graph.get("edges", [])[:40],
+            },
+            ensure_ascii=False,
+        )
+        ctx += (
+            f"\n\n当前架构图 JSON：\n{cur_json}\n\n"
+            f"请严格按以下局部修改要求更新该图（保留未要求修改的节点与边）：{refine.strip()}"
+        )
     try:
         obj = gateway.chat_json(
             [
-                {"role": "system", "content": _SYS},
+                {"role": "system", "content": _SYS_EN if eff_lang == "en" else _SYS},
                 {"role": "user", "content": ctx + "\n\n请输出 JSON。"},
             ],
-            temperature=0.4,
+            temperature=0.35,
             max_tokens=settings.write_max_tokens,
             model=settings.write_model,
         )
@@ -421,16 +456,23 @@ print("saved architecture.pdf / .png")
 
 
 # ------------------------------------------------------------------ 统一入口
-def generate(idea: str, outline: str = "", title: str = "") -> dict:
+def generate(
+    idea: str,
+    outline: str = "",
+    title: str = "",
+    lang: str = "zh",
+    refine: str = "",
+    current_graph: dict | None = None,
+) -> dict:
     idea = (idea or "").strip()
     if len(idea) < 2:
         return {"ok": False, "error": "请先写一句你的研究想法"}
 
-    obj = _ask_llm(idea, outline)
+    obj = _ask_llm(idea, outline, lang=lang, refine=refine, current_graph=current_graph)
     source = "llm"
     clean = sanitize(obj) if obj else {}
     if not clean:
-        clean = sanitize(_TEMPLATE)
+        clean = sanitize(current_graph) if current_graph else sanitize(_TEMPLATE)
         source = "template"
     if not clean:
         return {"ok": False, "error": "架构图生成失败，请重试"}

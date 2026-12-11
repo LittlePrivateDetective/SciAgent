@@ -171,6 +171,77 @@ def _load_lessons(mode: str, limit: int = 3) -> list[str]:
     return out
 
 
+_FOLLOWUP_RE = re.compile(
+    r"(?:它|它们|其|该(?:方法|模型|论文|分支|模块|机制|实验|架构|结果)|这个|这种|这些|"
+    r"上述|上面|前面|后者|前者|两者|对比一下|展开说说|详细说说|继续说说|为什么会|怎么做到的|"
+    r"\b(?:it|its|they|them|their|this method|the model|the paper|above|former|latter)\b)",
+    re.IGNORECASE,
+)
+
+
+def rewrite_followup(question: str, history: list[dict] | None) -> tuple[str, bool]:
+    """多轮追问指代消解：将含“它/该方法/上述模型”等的追问改写为可独立检索的完整问句。
+
+    仅在存在历史对话且当前问题含指代词或极短追问时触发，普通首轮独立提问 0 额外延迟。
+    """
+    q = (question or "").strip()
+    if not q or not history:
+        return q, False
+    # 取最近 2 轮有效问答作为上下文
+    clean_hist = [
+        {"role": str(h.get("role") or ""), "content": str(h.get("content") or "").strip()[:260]}
+        for h in history[-6:]
+        if (h.get("role") in {"user", "assistant"}) and str(h.get("content") or "").strip()
+    ]
+    if not clean_hist:
+        return q, False
+    needs = bool(_FOLLOWUP_RE.search(q)) or (len(q) <= 18 and not re.search(r"[A-Z][a-z]{3,}", q))
+    if not needs:
+        return q, False
+
+    if gateway.route() == "cloud":
+        hist_txt = "\n".join(
+            f"{'用户' if h['role'] == 'user' else '助手'}：{h['content']}"
+            for h in clean_hist[-4:]
+        )
+        try:
+            data = gateway.chat_json(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是科研问答的指代消解器。结合最近对话，把用户的最新追问改写为"
+                            "不依赖上文也能独立检索的简明完整问句（保留原意与专有名词，不要回答问题）。只输出 JSON。"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"【最近对话】\n{hist_txt}\n\n"
+                            f"【最新追问】\n{q}\n\n"
+                            '输出：{"standalone": "改写后的独立问句"}'
+                        ),
+                    },
+                ],
+                temperature=0,
+                max_tokens=120,
+                model=settings.trans_model,
+                thinking=False,
+            )
+            rewritten = str(data.get("standalone") or "").strip()
+            if rewritten and len(rewritten) >= 4 and rewritten != q:
+                return rewritten[:240], True
+        except LLMError:
+            pass
+
+    # 本地/离线/降级兜底：把上一轮用户问题作为主题上下文拼到追问前
+    prev_user = next((h["content"] for h in reversed(clean_hist) if h["role"] == "user"), "")
+    if prev_user and prev_user != q:
+        topic = prev_user[:80].rstrip("？?。.")
+        return f"关于「{topic}」：{q}", True
+    return q, False
+
+
 def _expand_query(question: str) -> str:
     """中文问题 → 补英文检索词。
 
@@ -197,6 +268,7 @@ def _expand_query(question: str) -> str:
             ],
             temperature=0,
             max_tokens=120,
+            model=settings.trans_model,
             # 改写只要一串关键词、预算 120 token，思维链会把它吃光并返回空串，
             # 所以这里不看用户选择，直接关掉
             thinking=False,

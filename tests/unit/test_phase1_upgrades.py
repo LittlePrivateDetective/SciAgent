@@ -340,6 +340,126 @@ def test_single_col_math_detection_equation_grouping_and_stale_zh():
     assert _effective_kind("formula", adam_prose, "108,200,504,240") == "text"
 
 
+def test_rag_multiturn_rewrite_and_cited_evidence_split():
+    from app.agents.nodes import rewrite_followup
+    from app.api.routes import _mark_cited_evidence
+
+    # 1) 首轮无历史不改写；带历史且含“它/该方法”追问时自动补全主语
+    q0, rw0 = rewrite_followup("GG-Transformer 的 Glance 分支如何工作？", [])
+    assert rw0 is False and q0 == "GG-Transformer 的 Glance 分支如何工作？"
+
+    hist = [
+        {"role": "user", "content": "GG-Transformer 的 Glance 分支如何工作？"},
+        {"role": "assistant", "content": "Glance 分支通过自适应膨胀分裂执行自注意力。"},
+    ]
+    q1, rw1 = rewrite_followup("它的计算复杂度是多少？", hist)
+    assert rw1 is True and ("Glance" in q1 or "GG-Transformer" in q1)
+
+    # 2) _mark_cited_evidence 按 [n] 精确拆分已引用与未引用候选，并保留原编号
+    ev = [{"chunk_id": f"c{i}", "page": i} for i in range(1, 5)]
+    _mark_cited_evidence("核心结论见 [2]，与实验数据 [4] 一致。", ev)
+    assert [e["cited"] for e in ev] == [False, True, False, True]
+    assert [e["ref_num"] for e in ev] == [1, 2, 3, 4]
+
+
+def test_writing_suite_upgrades_bibtex_charts_tables_and_avl(monkeypatch):
+    from types import SimpleNamespace
+    from app.research.writer import _build_exports, format_bibtex
+    from app.tools.chart import extract_table_csv, parse_csv, to_latex_table, to_tikz
+    from app.tools import topology
+    from app.api.routes import _avl_correction_note
+
+    # 1) 零幻觉 BibTeX 与 LaTeX 导出（[1, 2] → \cite{k1,k2}）
+    d1 = SimpleNamespace(
+        id="d1", title="Attention Is All You Need", filename="attn.pdf",
+        authors='["Ashish Vaswani", "Noam Shazeer"]', venue="NeurIPS",
+        year=2017, arxiv_id="1706.03762", doi="10.48550/arXiv.1706.03762",
+    )
+    d2 = SimpleNamespace(
+        id="d2", title="Glance-and-Gaze Vision Transformer", filename="gg.pdf",
+        authors='["Qihang Yu"]', venue="", year=2021, arxiv_id="2106.02277",
+    )
+    k1, b1 = format_bibtex(d1, 1)
+    k2, b2 = format_bibtex(d2, 2)
+    assert k1.startswith("vaswani2017") and "@inproceedings{" in b1 and "doi =" in b1
+    assert k2.startswith("yu2021") and "@article{" in b2 and "2106.02277" in b2
+
+    refs = [
+        {"index": 1, "doc_id": "d1", "gbt": "VASWANI A. Attention...", "bib_key": k1, "bibtex": b1, "cited": True},
+        {"index": 2, "doc_id": "d2", "gbt": "YU Q. Glance...", "bib_key": k2, "bibtex": b2, "cited": True},
+    ]
+    secs = [{"key": "intro", "name": "Introduction", "text": "Building on [1, 2], we propose a sparse RAG."}]
+    ex = _build_exports("Sparse RAG", secs, refs)
+    assert f"\\cite{{{k1},{k2}}}" in ex["latex"]
+    assert k1 in ex["bibtex"] and k2 in ex["bibtex"]
+    assert "## References" in ex["markdown"]
+
+    # 2) chart.py 支持 Markdown 表格 / TSV 粘贴，修复 pgfplots `symbolic x coords`，三线表按列自动加粗最优值
+    md_tbl = "| Model | BLEU | Params (M) |\n| --- | --- | --- |\n| Transformer | 28.4 | 65 |\n| Ours | 41.2 | 48 |"
+    parsed_md = parse_csv(md_tbl)
+    assert parsed_md["labels"] == ["Transformer", "Ours"]
+    assert parsed_md["numeric"]["BLEU"] == ["28.4", "41.2"]
+
+    tsv_tbl = "Model\tBLEU\tLatency (ms)\nBase\t30.1\t18.5\nFast\t33.4\t9.2"
+    parsed_tsv = parse_csv(tsv_tbl)
+    assert parsed_tsv["labels"] == ["Base", "Fast"]
+
+    tikz_res = to_tikz(md_tbl, title="BLEU Comparison", kind="bar")
+    assert "symbolic x coords=" in tikz_res["code"]
+    assert "symbolic xCoords=" not in tikz_res["code"]
+
+    tex_tbl = to_latex_table(md_tbl, title="Main Results")["code"]
+    assert "\\caption{Main Results}" in tex_tbl
+    assert "\\textbf{41.2}" in tex_tbl   # BLEU 越高越好 → 加粗 41.2
+    assert "\\textbf{48}" in tex_tbl     # Params 越低越好 → 加粗 48
+    assert "\\textbf{65}" not in tex_tbl
+
+    # 3) PDF 表格块自动抽取为 CSV
+    pdf_table_chunk = (
+        "Table 1: ImageNet-1K classification results.\n"
+        "| Model | Params | Top-1 |\n"
+        "| --- | --- | --- |\n"
+        "| Swin-T | 28M | 81.3 |\n"
+        "| GG-T | 28M | 82.0 |"
+    )
+    title, csv_out = extract_table_csv(pdf_table_chunk)
+    assert "ImageNet" in title
+    p_ext = parse_csv(csv_out)
+    assert p_ext["labels"] == ["Swin-T", "GG-T"] and p_ext["numeric"]["Top-1"] == ["81.3", "82.0"]
+
+    # 4) 架构图增量微调与英文模式参数透传 + 四种格式一致渲染
+    captured = {}
+    def _fake_ask(idea, outline, lang="zh", refine="", current_graph=None):
+        captured.update(lang=lang, refine=refine, has_cur=bool(current_graph))
+        return {
+            "title": "Sparse RAG Architecture",
+            "nodes": [
+                {"id": "n1", "label": "PDF Corpus", "kind": "input", "group": "Data"},
+                {"id": "n2", "label": "Sparse Retriever", "kind": "module", "group": "Retrieval"},
+                {"id": "n3", "label": "Residual Reranker", "kind": "module", "group": "Retrieval"},
+                {"id": "n4", "label": "Verified Answer", "kind": "output", "group": "Output"},
+            ],
+            "edges": [
+                {"from": "n1", "to": "n2", "label": "index"},
+                {"from": "n2", "to": "n3", "label": "rerank"},
+                {"from": "n3", "to": "n4", "label": "cite"},
+            ],
+        }
+    monkeypatch.setattr(topology, "_ask_llm", _fake_ask)
+    res_topo = topology.generate(
+        "Sparse RAG", lang="en", refine="Add residual reranker",
+        current_graph=topology._TEMPLATE,
+    )
+    assert res_topo["ok"] is True and res_topo["source"] == "llm"
+    assert captured == {"lang": "en", "refine": "Add residual reranker", "has_cur": True}
+    assert set(res_topo["formats"].keys()) == {"mermaid", "dot", "tikz", "matplotlib"}
+    assert "flowchart LR" in res_topo["formats"]["mermaid"]["code"]
+
+    # 5) 流式 AVL 自纠补正辅助函数（无冲突返回空）
+    assert _avl_correction_note("Q", "A", [], [], []) == ""
+
+
+
 
 
 

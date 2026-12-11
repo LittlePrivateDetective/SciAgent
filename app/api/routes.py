@@ -85,7 +85,7 @@ from app.research.future_work import collect_future_work
 from app.research.reproducibility import collect_reproducibility
 from app.research import discover as discover_mod
 from app.research.writer import generate as generate_outline
-from app.tools.chart import convert as convert_chart
+from app.tools.chart import convert as convert_chart, extract_table_csv
 from app.tools.external import TOOL_SCHEMAS
 from app.tools.external import decide as tool_decide
 from app.tools.external import invoke as tool_invoke
@@ -1286,12 +1286,14 @@ class ChatIn(BaseModel):
     thinking: bool | None = None
     # 回归测试专用：跳过答案缓存（理由见 StreamIn.no_cache）
     no_cache: bool = False
+    history: list[dict] = Field(default_factory=list)
 
 
 @router.post("/chat")
 def chat(body: ChatIn, db: Session = Depends(get_db)):
     if not body.question.strip():
         raise HTTPException(400, "问题不能为空")
+    q, _ = agent_nodes.rewrite_followup(body.question.strip(), body.history)
     if not body.doc_ids:
         # 未指定文献 → 全库检索。这里保持 None 而不是铺开成 id 列表：
         # 检索层靠"没给范围"来判定能不能用分词/BM25 缓存，铺开之后每次都重算一遍，
@@ -1303,7 +1305,6 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
                 "verify": {},
             }
         body.doc_ids = None
-    q = body.question.strip()
     # 点名了标题就收窄范围：与非流式 node_retrieve 里的锁定保持一致，
     # 否则缓存键按「全库」算，同一问题换个范围会命中另一条错答案。
     if not body.doc_ids:
@@ -1359,6 +1360,7 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
         res["latency_ms"] = 0
         res["meta"] = {"thinking": deep, "model": _route_model(gateway.route()), "cache": "hit"}
         annotate_focus(res.get("evidence") or [], q, res.get("answer") or "")
+        _mark_cited_evidence(res.get("answer") or "", res.get("evidence") or [])
         return res
 
     res = run_agent(q, body.doc_ids, mode=body.mode, thinking=deep)
@@ -1368,6 +1370,7 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
     # 句级定位：chunk 往往是一整段，直接把 bbox 画成大矩形既挡字也看不出重点，
     # 这里按问题与答案挑出真正作答的句子，前端据此画成贴行的小框。
     annotate_focus(res.get("evidence") or [], q, res.get("answer") or "")
+    _mark_cited_evidence(res.get("answer") or "", res.get("evidence") or [])
     if ttl > 0 and not body.no_cache and res.get("answer") and not res.get("error"):
         # 不缓存 task_id / latency_ms：命中时回一个 5 秒前的 task_id 会让
         # 「执行轨迹」面板指向一条对不上的旧记录。
@@ -1638,23 +1641,56 @@ class WriteIn(BaseModel):
     idea: str = Field(min_length=2, max_length=1200)
     doc_ids: list[str] = Field(default_factory=list)
     top_k: int = Field(6, ge=1, le=10)
+    lang: str = "en"
 
 
 @router.post("/write/outline")
 def write_outline(body: WriteIn, db: Session = Depends(get_db)):
-    """写作 Copilot：idea → 论文框架 + 只来自库内真实文献的 References（官方 1.6.1）。"""
-    return generate_outline(db, body.idea, body.doc_ids or None, top_k=body.top_k)
+    """写作 Copilot：idea → 论文框架 + 只来自库内真实文献的 References + Markdown/LaTeX/BibTeX 导出（官方 1.6.1）。"""
+    return generate_outline(db, body.idea, body.doc_ids or None, top_k=body.top_k, lang=body.lang)
 
 
 class TopologyIn(BaseModel):
     idea: str = Field(min_length=2, max_length=1200)
     outline: str = Field(default="", max_length=6000)
+    lang: str = "zh"
+    refine: str = Field(default="", max_length=600)
+    current_graph: dict | None = None
 
 
 @router.post("/write/topology")
 def write_topology(body: TopologyIn):
-    """idea（或已有大纲）→ 架构拓扑图，一次产出 Mermaid / DOT / TikZ / Matplotlib（官方 1.6.2）。"""
-    return generate_topology(body.idea, body.outline)
+    """idea（或已有大纲 / 局部微调）→ 架构拓扑图，一次产出 Mermaid / DOT / TikZ / Matplotlib（官方 1.6.2）。"""
+    return generate_topology(
+        body.idea, body.outline, lang=body.lang,
+        refine=body.refine, current_graph=body.current_graph,
+    )
+
+
+@router.get("/documents/{doc_id}/tables")
+def list_document_tables(doc_id: str, db: Session = Depends(get_db)):
+    """列出论文内已解析的结构化表格并转为 CSV，供写作区「从当前论文一键抽表」画图。"""
+    if not db.get(Document, doc_id):
+        raise HTTPException(404, "文档不存在")
+    rows = list(
+        db.scalars(
+            select(Chunk)
+            .where(Chunk.doc_id == doc_id, Chunk.kind == "table")
+            .order_by(Chunk.page, Chunk.idx)
+        ).all()
+    )
+    items = []
+    for c in rows:
+        title, csv_txt = extract_table_csv(c.text or "")
+        if not csv_txt:
+            continue
+        items.append({
+            "chunk_id": c.id,
+            "page": c.page,
+            "title": title,
+            "csv": csv_txt,
+        })
+    return {"doc_id": doc_id, "tables": items}
 
 
 # ==================================================================== Token 级流式 + 思考过程
@@ -1676,6 +1712,67 @@ class StreamIn(BaseModel):
     # 否则同一个问题第二次会被缓存命中，token 事件变成"回放"，
     # 而 ui_stream_visible 要验证的恰恰是"模型逐字吐字"。
     no_cache: bool = False
+    history: list[dict] = Field(default_factory=list)
+
+
+def _avl_correction_note(
+    question: str,
+    answer: str,
+    evidence: list[dict],
+    bad_numbers: list[str],
+    bad_bindings: list[str],
+) -> str:
+    """流式 AVL 数值自纠补正：检测到未支撑数字或数字-实体角色错配时，对照原文产出简明补正。"""
+    if gateway.route() != "cloud" or (not bad_numbers and not bad_bindings):
+        return ""
+    cited = [e for e in evidence if e.get("cited")] or evidence[:4]
+    ev_txt = "\n".join(
+        f"[{e.get('ref_num', i + 1)}] (p{e.get('page')}) {(e.get('text') or '')[:420]}"
+        for i, e in enumerate(cited[:5])
+    )
+    issues = []
+    if bad_bindings:
+        issues.append(f"数字-角色绑核异常：{', '.join(bad_bindings[:4])}")
+    if bad_numbers:
+        issues.append(f"原文未找到的数字：{', '.join(bad_numbers[:5])}")
+    try:
+        obj = gateway.chat_json(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "你是学术问答数值校对器。严格对照给定原文证据，用 1–2 句中文精确纠正回答里"
+                        "出错的数字或张冠李戴的指标归属（原样抄写原文数字并带 [编号]；若原文确实未给出该数，"
+                        "请明确说明原文未提及）。只输出 JSON：{\"correction\": \"...\"}"
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"【问题】{question}\n【原回答】{answer[:500]}\n"
+                        f"【核验发现的问题】{'；'.join(issues)}\n【原文证据】\n{ev_txt}"
+                    ),
+                },
+            ],
+            temperature=0,
+            max_tokens=220,
+            model=settings.trans_model,
+            thinking=False,
+        )
+        return str(obj.get("correction") or "").strip()[:320]
+    except Exception:  # noqa: BLE001 补正失败不阻断原流
+        return ""
+
+
+def _mark_cited_evidence(rendered: str, evidence: list[dict]) -> list[dict]:
+    """标注每条证据是否真正被回答引用（`cited`），并固化其展示序号 `ref_num`。"""
+    from app.rag.anchors import REF_RE
+
+    cited_nums = {int(x) for x in REF_RE.findall(rendered or "")}
+    for idx, ev in enumerate(evidence, start=1):
+        ev["ref_num"] = idx
+        ev["cited"] = idx in cited_nums
+    return evidence
 
 
 def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
@@ -1763,9 +1860,11 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
     token 事件；结束后用同一套 attach_anchors + verify 做引用校验，
     把 evidence / verify 放在 done 事件里（流式也要能溯源）。
     """
-    q = (body.question or "").strip()
-    if not q:
+    q_raw = (body.question or "").strip()
+    if not q_raw:
         raise HTTPException(400, "问题不能为空")
+    # 多轮追问指代消解：将“它的复杂度是多少”等追问先还原为完整检索问句
+    q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history)
     # 问题里点名了某篇论文的标题，就把范围收窄到那一篇。
     # 不锁的话，范围选「全部文献」问「Attention 的第 6 作者是谁」，会在 39 篇里
     # 检索并让模型自己数序号——实测把第 6 位答成第 4 位 Jakob Uszkoreit，
@@ -1848,19 +1947,15 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             if cached:
                 ev = copy.deepcopy(cached["evidence"])
                 annotate_focus(ev, q, cached["answer"])
+                _mark_cited_evidence(cached["rendered"], ev)
                 age = max(0, int((time.time() - cached["ts"]) // 60))
                 yield emit("thinking", stage="plan", state="done",
-                           text=f"识别意图：{_intent_of(q, body.mode)} · 检索范围 {scope_n} 篇文献",
+                           text=(f"识别意图：{_intent_of(q, body.mode)} · 检索范围 {scope_n} 篇文献"
+                                 + (f" · 已结合上文补全「{q[:32]}」" if was_rewritten else "")),
                            scope=scope_n)
                 yield emit("thinking", stage="retrieve", state="done",
                            text=f"命中缓存：同一问题 {age} 分钟前答过，直接复用（不重复检索与模型调用）",
                            hits=len(ev), cached=True)
-                # 命中缓存也要**逐段回放**，不能一次性把 done 发出去：
-                # 前端靠 token 事件做打字效果，直接 done 会让界面"啪"地一次全文出现，
-                # 用户以为页面卡了一下才刷新；而"流式体验"本身就是这个功能的一半。
-                # 键名要兜两层：写入时存的是 answer（与 done 事件的 raw_answer 同义），
-                # 第一版这里读 raw_answer 读不到 → 回放 0 个 token，界面直接出全文，
-                # 而 C07「Token 级流式」用例会看到"0 个片段"。
                 raw = cached.get("raw_answer") or cached.get("answer") or ""
                 for i in range(0, len(raw), 24):
                     yield emit("token", text=raw[i:i + 24])
@@ -1874,19 +1969,27 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
 
             # 每一步都带**这一步真实发生了什么的数字**，而不是一句固定的流程说明：
             # 固定文案看两遍就会被认出是装饰，带命中数/耗时/字数才像真的在干活。
-            yield emit("thinking", stage="plan", state="done",
-                       text=f"识别意图：{_intent_of(q, body.mode)} · 检索范围 {scope_n} 篇文献",
-                       scope=scope_n)
+            is_compare_q = bool(agent_nodes.COMPARE_HINT.search(q))
+            plan_txt = f"识别意图：{_intent_of(q, body.mode)} · 检索范围 {scope_n} 篇文献"
+            if was_rewritten:
+                plan_txt += f" · 指代消解→「{q[:36]}」"
+            yield emit("thinking", stage="plan", state="done", text=plan_txt, scope=scope_n)
+
+            # 中文问英文论文时补齐英文检索关键词，让流式路径也能吃满 BM25 词法召回
+            search_q = q
+            if gateway.route() == "cloud" and not author_ctx and len(re.findall(r"[\u4e00-\u9fff]", q)) >= 2:
+                search_q = agent_nodes._expand_query(q)
 
             yield emit("thinking", stage="retrieve", state="run",
-                       text="检索中：BM25 + 稠密向量 + RRF 融合 → 重排")
+                       text=("检索中：跨语言词扩写 + BM25 + 稠密向量 + RRF 融合 → 重排"
+                             if search_q != q else "检索中：BM25 + 稠密向量 + RRF 融合 → 重排"))
             t = time.time()
             k = budget.top_k(q, body.mode)
             kn = budget.stitch_n(q, body.mode)
             # 分段计时：诊断"检索 1 秒"到底花在索引、向量化、向量库还是重排上。
             # 一起塞进 retrieve 事件，前端不认这些字段也没关系，评测脚本会读。
             prof: dict = {}
-            hits = search_with_rerank(q, doc_ids, top_k=k, stitch_n=kn, profile=prof)
+            hits = search_with_rerank(search_q, doc_ids, top_k=k, stitch_n=kn, profile=prof)
             evidence = [h.to_dict() for h in hits]
             ms = int((time.time() - t) * 1000)
             doc_names = {e.get("doc_name") for e in evidence}
@@ -1936,12 +2039,28 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             yield emit("thinking", stage="read", state="done",
                        text=f"通读 {len(evidence)} 条证据（{chars:,} 字），按句定位可引用原句",
                        chars=chars)
+
+            # 多篇对比意图（命中 ≥2 篇文献或显式对比）切换为结构化 Markdown 对比表提示词，不再压死 200 字
+            use_compare = is_compare_q and (len(doc_names) >= 2 or body.mode == "compare")
+            hist_msgs = [
+                {"role": h["role"], "content": str(h.get("content") or "").strip()[:200]}
+                for h in (body.history or [])[-4:]
+                if h.get("role") in {"user", "assistant"} and str(h.get("content") or "").strip()
+            ]
+            if use_compare:
+                answer_req = (
+                    "要求：先用一句话概括核心差异，随后用简洁 Markdown 表格对比各篇文献的关键方法、核心指标与局限，"
+                    "每个论断/数值后带 [编号] 引用（数字原样抄写，未提及填「未提及」），500 字以内。"
+                )
+            else:
+                answer_req = "要求：第一句直接给结论，逻辑清晰，320 字以内，每个关键论断与数值后带 [编号] 引用。"
+
             msgs = [
                 {"role": "system", "content": "你是严谨的科研写作助手。只依据给定证据与首页元数据回答，"
-                                              "引用证据论断后带 [编号]；数字原样抄写；"
+                                              "引用证据论断后带 [编号]；数字与型号原样抄写不换算不混用；"
                                               "找不到就直说文献未提及。不要 JSON、不要前言。"},
-                {"role": "user", "content": f"【证据】\n{ev_with_meta}\n\n【问题】\n{q}\n\n"
-                                            f"要求：第一句给结论，200 字以内，正文带 [编号] 引用。"},
+                *hist_msgs,
+                {"role": "user", "content": f"【证据】\n{ev_with_meta}\n\n【问题】\n{q}\n\n{answer_req}"},
             ]
             if deep:
                 yield emit("thinking", stage="depth", state="run",
@@ -1977,11 +2096,41 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             answer = "".join(buf).strip()
             rendered = attach_anchors(answer, evidence)
             annotate_focus(evidence, q, answer)
+            _mark_cited_evidence(rendered, evidence)
             v = verify_answer(rendered, evidence, q)
+            bad_nums = v.get("bad_numbers") or []
+            bad_binds = v.get("bad_bindings") or []
+            v_txt = f"引用校验 {v.get('valid')}/{v.get('total')} 命中"
+            if bad_binds:
+                v_txt += f" · 数值绑核告警（{', '.join(bad_binds[:3])}）"
+            elif bad_nums:
+                v_txt += f" · {len(bad_nums)} 处数字待复核（{', '.join(bad_nums[:3])}）"
+            elif v.get("total"):
+                v_txt += " · 数值与实体绑核通过"
+            elif v.get("invalid"):
+                v_txt += f" · {v.get('invalid')} 处未核实"
             yield emit("thinking", stage="verify", state="done",
-                       text=(f"引用校验 {v.get('valid')}/{v.get('total')} 命中"
-                             + (f" · {v.get('invalid')} 处未核实" if v.get("invalid") else "")),
-                       rate=v.get("rate"))
+                       text=v_txt, rate=v.get("rate"))
+
+            # 流式 AVL 数值自纠闭环：发现数值/实体绑核异常时自动对照原文补正，不再只停留在告警
+            if not author_ctx and (bad_binds or bad_nums) and gateway.route() == "cloud":
+                yield emit("thinking", stage="avl_fix", state="run",
+                           text="检测到数值/绑核异常，触发 AVL 自动核验补正…")
+                corr = _avl_correction_note(q, answer, evidence, bad_nums, bad_binds)
+                if corr:
+                    patch = f"\n\n> **AVL 数值自纠补正**：{corr}"
+                    answer = answer + patch
+                    rendered = attach_anchors(answer, evidence)
+                    _mark_cited_evidence(rendered, evidence)
+                    for ci in range(0, len(patch), 20):
+                        yield emit("token", text=patch[ci:ci + 20])
+                    v["avl_corrected"] = True
+                    v["avl_correction"] = corr
+                    yield emit("thinking", stage="avl_fix", state="done",
+                               text="AVL 自动核验补正完成，已按原文精确数值修正")
+                else:
+                    yield emit("thinking", stage="avl_fix", state="done",
+                               text="AVL 核验告警已标记，请点击原文证据核对原数")
 
             # 作者题：拿首页署名核对模型刚才自由作答的人名。
             # 无论答对答错，最终答案都换成元数据版——check_author_claim 只认姓，
@@ -2009,6 +2158,9 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                     and any(s and s in (e.get("text") or "").lower() for s in surnames)
                 ]
                 evidence = p1_author_ev[:2]
+                for idx_e, ev_a in enumerate(evidence, start=1):
+                    ev_a["ref_num"] = idx_e
+                    ev_a["cited"] = True
                 v = {"total": 0, "valid": 0, "invalid": 0, "rate": 0.0, "cleaned": answer}
 
             if answer and ttl > 0 and not body.no_cache and not author_ctx:

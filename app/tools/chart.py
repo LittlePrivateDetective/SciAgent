@@ -46,17 +46,46 @@ _FMT_ALIAS = {"pgfplots": "tikz", "tex": "latex", "md": "markdown", "py": "matpl
 
 
 # ------------------------------------------------------------------ 解析
+def _parse_table_rows(raw: str) -> list[list[str]]:
+    """兼容 CSV（逗号）、TSV（制表符，Excel 直接复制）与 Markdown / 管道表格（| 分隔）。"""
+    text = (raw or "").lstrip("\ufeff").strip()
+    if not text:
+        return []
+    raw_lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(raw_lines) < 2:
+        return list(csv.reader(io.StringIO(text)))
+
+    # 1) Markdown / 管道表格：至少两行包含 "|"
+    pipe_lines = [ln for ln in raw_lines if "|" in ln]
+    if len(pipe_lines) >= 2 and len(pipe_lines) >= len(raw_lines) * 0.6:
+        rows: list[list[str]] = []
+        for ln in pipe_lines:
+            cells = [c.strip() for c in ln.strip("|").split("|")]
+            # 跳过 Markdown 分隔行（|---|---|）
+            if cells and all(re.fullmatch(r":?-{2,}:?", c or "---") for c in cells):
+                continue
+            if any(cells):
+                rows.append(cells)
+        if len(rows) >= 2:
+            return rows
+
+    # 2) TSV（Excel / Google Sheets 复制）
+    if "\t" in raw_lines[0] and sum(1 for ln in raw_lines if "\t" in ln) >= 2:
+        return list(csv.reader(io.StringIO(text), delimiter="\t"))
+
+    # 3) 标准 CSV
+    return list(csv.reader(io.StringIO(text)))
+
+
 def parse_csv(raw: str) -> dict:
-    # Excel「另存为 CSV」默认带 UTF-8 BOM；不剥掉的话第一列表头会变成 "\ufeffModel"，
-    # 导出的 Markdown/LaTeX 表头里就混进一个不可见字符（实测踩到）。
-    raw = (raw or "").lstrip("\ufeff")
-    rows = list(csv.reader(io.StringIO(raw.strip())))
+    # Excel「另存为 CSV」默认带 UTF-8 BOM；同时兼容 TSV 与 Markdown 管道表格
+    rows = _parse_table_rows(raw)
     if len(rows) < 2:
-        raise ValueError("CSV 至少需要表头 + 1 行数据")
+        raise ValueError("表格至少需要表头 + 1 行数据（支持 CSV / TSV / Markdown 表格）")
     header = [h.strip() for h in rows[0]]
     body = [r for r in rows[1:] if any(c.strip() for c in r)]
     if not body:
-        raise ValueError("CSV 没有数据行")
+        raise ValueError("表格没有数据行")
     labels = [(r[0].strip() if r else "") or f"row{i + 1}" for i, r in enumerate(body)]
     series: dict[str, list[tuple[str, str]]] = {}
     for j, name in enumerate(header[1:], start=1):
@@ -66,6 +95,34 @@ def parse_csv(raw: str) -> dict:
     # 保留原始数值串（含 65M、28.4 这类带单位的写法）作为"字面值"
     numeric = {name: [v for _, v in pairs] for name, pairs in series.items()}
     return {"header": header, "labels": labels, "series": series, "numeric": numeric}
+
+
+def extract_table_csv(table_text: str) -> tuple[str, str]:
+    """把库内解析出的 `kind == 'table'` 块转成 (表题, 干净 CSV)，供「从当前论文一键抽表」画图。"""
+    lines = [ln.strip() for ln in (table_text or "").splitlines() if ln.strip()]
+    if not lines:
+        return "", ""
+    title = lines[0]
+    pipe_rows = [ln for ln in lines[1:] if "|" in ln]
+    if len(pipe_rows) < 2:
+        return title[:100], ""
+    parsed_rows = []
+    for ln in pipe_rows:
+        cells = [c.strip().replace(",", " ") for c in ln.strip("|").split("|")]
+        if cells and all(re.fullmatch(r":?-{2,}:?", c or "---") for c in cells):
+            continue
+        if any(cells):
+            parsed_rows.append(cells)
+    if len(parsed_rows) < 2:
+        return title[:100], ""
+    ncols = max(len(r) for r in parsed_rows)
+    if ncols < 2:
+        return title[:100], ""
+    norm = [r + [""] * (ncols - len(r)) for r in parsed_rows[:25]]
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerows(norm)
+    return title[:100], buf.getvalue().strip()
 
 
 def _num(v: str) -> float:
@@ -149,7 +206,7 @@ def to_tikz(raw: str, title: str = "实验结果", kind: str = "bar") -> dict:
         "      enlargelimits=0.12, ymin=0,",
         "      legend style={at={(0.5,-0.16)},anchor=north,legend columns=-1,draw=none,font=\\small},",
         "      ylabel={value}, xlabel={}, tick label style={font=\\small},",
-        f"      symbolic xCoords={{{','.join(_pgf_label(lbl) for lbl in p['labels'])}}},",
+        f"      symbolic x coords={{{','.join(_pgf_label(lbl) for lbl in p['labels'])}}},",
         "      xtick=data, x tick label style={rotate=0,font=\\small}, grid=major,",
         f"      title={{{_tex_esc(title)}}},",
         "    ]",
@@ -326,15 +383,39 @@ print("saved figure_line.pdf / .png")
 
 
 # ------------------------------------------------------------------ 表：LaTeX / Markdown
-def to_latex_table(raw: str, title: str = "实验结果", kind: str = "table") -> dict:
+_LOWER_BETTER_RE = re.compile(
+    r"(?:loss|ppl|perplexity|err|error|wer|cer|mse|mae|rmse|latency|time|flops|macs|params|cost|mem|memory|size|"
+    r"延迟|耗时|误差|损失|参数量|显存|开销)",
+    re.I,
+)
+
+
+def _best_row_indices(p: dict) -> dict[str, int]:
+    """计算每个数值列的最优行索引（默认越大越好；Loss/PPL/Latency/Params 等越小越好）。"""
+    best: dict[str, int] = {}
+    for name, vals in p["numeric"].items():
+        nums = []
+        for i, v in enumerate(vals):
+            if re.search(r"\d", v or ""):
+                nums.append((i, _num(v)))
+        if len(nums) < 2:
+            continue
+        lower_better = bool(_LOWER_BETTER_RE.search(name))
+        pick = min(nums, key=lambda x: x[1]) if lower_better else max(nums, key=lambda x: x[1])
+        best[name] = pick[0]
+    return best
+
+
+def to_latex_table(raw: str, title: str = "实验结果", kind: str = "table", bold_best: bool = True) -> dict:
     p = parse_csv(raw)
     align = "l" + "r" * (len(p["header"]) - 1)
     colspec = " ".join(align)
+    best_idx = _best_row_indices(p) if bold_best else {}
     lines = [
-        "% 需要 \\usepackage{booktabs}；三线表是学术期刊最常用的表格形式",
+        "% 需要 \\usepackage{booktabs}；三线表是学术期刊最常用的表格形式（每列最优值已自动加粗）",
         "\\begin{table}[htbp]",
         "  \\centering",
-        f"  \\caption{{{'待补表注'}}}",
+        f"  \\caption{{{_tex_esc(title)}}}",
         f"  \\label{{tab:{re.sub(r'[^A-Za-z0-9]+', '-', title).strip('-').lower() or 'result'}}}",
         f"  \\begin{{tabular}}{{{colspec}}}",
         "    \\toprule",
@@ -342,8 +423,13 @@ def to_latex_table(raw: str, title: str = "实验结果", kind: str = "table") -
         "    \\midrule",
     ]
     for i, lbl in enumerate(p["labels"]):
-        cells = [lbl] + [p["numeric"][name][i] for name in p["numeric"]]
-        lines.append("    " + " & ".join(_tex_esc(c) for c in cells) + r" \\")
+        row_cells = [_tex_esc(lbl)]
+        for name in p["numeric"]:
+            cell_tex = _tex_esc(p["numeric"][name][i])
+            if best_idx.get(name) == i and cell_tex:
+                cell_tex = f"\\textbf{{{cell_tex}}}"
+            row_cells.append(cell_tex)
+        lines.append("    " + " & ".join(row_cells) + r" \\")
     lines += [
         "    \\bottomrule",
         "  \\end{tabular}",

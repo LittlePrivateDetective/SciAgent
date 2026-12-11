@@ -63,7 +63,7 @@ const CHART_FMTS = {
     { k: "markdown", label: "Markdown" },
   ],
 };
-const EXT = { mermaid: "mmd", dot: "gv", tikz: "tex", matplotlib: "py", latex: "tex", markdown: "md" };
+const EXT = { mermaid: "mmd", dot: "gv", tikz: "tex", matplotlib: "py", latex: "tex", markdown: "md", bib: "bib" };
 
 // 架构图预览的 ECharts 实例。和引用图谱一样放在组件外：
 // 它持有 canvas 与大量内部对象，进响应式代理后每次 setOption 都会被深拷贝一遍。
@@ -152,6 +152,12 @@ function mdToHtml(md) {
       continue;
     }
     if (/^(-{3,}|_{3,})$/.test(line)) { html += "<hr>"; continue; }
+    if (line.startsWith("&gt; ")) {
+      const qtxt = line.slice(5).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>");
+      const cls = qtxt.includes("AVL 数值自纠补正") ? "avl-fix-note" : "md-quote";
+      html += `<div class="${cls}">${qtxt}</div>`;
+      continue;
+    }
     html += line.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/`(.+?)`/g, "<code>$1</code>") + "<br>";
   }
   if (inTable) html += "</tbody></table></div>";
@@ -306,14 +312,15 @@ const app = createApp({
       // 界面上就只剩几条管线阶段——那不叫"思考"。觉得慢可以点一下切成快速。
       thinkDeep: true,
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
-      wr: { idea: "", loading: false, result: null, error: "", tab: "outline" },
+      wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
       // 架构拓扑图（1.6.2）+ 数据图表与图注（1.6.3）：两块共用一套代码/预览布局
       wv: {
-        idea: "",
+        idea: "", tLang: "zh", refine: "", rLoading: false,
         tLoading: false, tError: "", topology: null, tFmt: "mermaid", svg: "",
         csv: "",
         cKind: "bar", cFmt: "mermaid", cTitle: "实验结果",
         cLoading: false, cError: "", chart: null, chartSvg: "", chartStale: false,
+        docTables: [], docTablesDocId: "", docTablesLoading: false, pickedTable: "",
         sampleCsv: "Model,BLEU,Params\nTransformer,28.4,65\nBERT,34.5,110\nGPT-3,41.0,175",
       },
       sel: { visible: false, loading: false, src: "", zh: "", title: "划词翻译", style: {}, truncated: false, dragging: false, x: 0, y: 0 },
@@ -323,6 +330,8 @@ const app = createApp({
       // rects：当前悬停那一句在页面上的矩形（按行拆），用来把原句框出来
       hover: { on: false, visible: false, loading: false, src: "", zh: "", note: "", style: {},
                timer: null, hideTimer: null, cache: {}, si: null, rects: [], crossPage: 0, crossRects: [] },
+      // 回答正文内 [pN ▸] 锚点徽标悬停预览浮窗
+      anchorPop: { visible: false, page: 0, docName: "", text: "", style: {} },
       // 中文译本（官方 1.3.3.2）：读 translations 缓存拼 Markdown，可预览可下载
       zh: {
         visible: false, loading: false, markdown: "", chars: 0, total: 0,
@@ -414,6 +423,52 @@ const app = createApp({
     };
   },
   computed: {
+    biTranslateLabel() {
+      if (this.bi.job && this.bi.job.running) {
+        return `翻译中 ${this.bi.job.done}/${this.bi.job.total}`;
+      }
+      const tot = (this.bi.cached && this.bi.cached.total) || 0;
+      const done = (this.bi.cached && this.bi.cached.done) || 0;
+      if (tot > 0 && done > 0 && done < tot) {
+        return `续译剩余 ${tot - done} 段`;
+      }
+      if (tot > 0 && done >= tot) {
+        return "已全译 ✓";
+      }
+      return "整篇翻译";
+    },
+    biTranslateTitle() {
+      const tot = (this.bi.cached && this.bi.cached.total) || 0;
+      const done = (this.bi.cached && this.bi.cached.done) || 0;
+      if (tot > 0 && done > 0 && done < tot) {
+        const rem = tot - done;
+        const sec = Math.max(5, Math.ceil(rem * 1.2));
+        return `已缓存 ${done}/${tot} 段，点击断点续译剩余 ${rem} 段（预计约 ${sec} 秒）`;
+      }
+      const est = Math.max(10, Math.ceil((this.pageCount || 1) * 4.5));
+      return `使用加强翻译模型并发翻译整篇（${this.pageCount || 1} 页预计约 ${est} 秒，已译段落自动跳过）`;
+    },
+    quickPrompts() {
+      if (this.selection.length >= 2) {
+        return [
+          { label: "方法对比", q: "对比已勾选的这几篇论文的核心方法、优缺点与适用场景" },
+          { label: "指标对比", q: "对比这些论文的主要实验基准与核心指标差异" },
+          { label: "演进脉络", q: "梳理这些工作之间的技术承袭与关键演进变化" },
+        ];
+      }
+      if (this.activeDoc) {
+        return [
+          { label: "核心方法", q: "这篇论文的核心方法、架构设计和主要创新点是什么？" },
+          { label: "实验指标", q: "论文在主要基准上的实验结果和基线对比数据有哪些？" },
+          { label: "作者机构", q: "这篇论文的作者和所属机构是谁？" },
+          { label: "局限展望", q: "论文讨论了哪些局限性或未来研究方向？" },
+        ];
+      }
+      return [
+        { label: "跨库对比", q: "对比 Transformer 与 Swin Transformer 的注意力复杂度和设计差异" },
+        { label: "优化器参数", q: "Attention Is All You Need 使用了什么优化器及超参数？" },
+      ];
+    },
     activeDocId() { return this.activeDoc ? this.activeDoc.id : ""; },
     // 本地模型是否真的可用：开关 + Ollama 端口可达 + 模型名在本机，三条件后端合判。
     // 公网实例答案是 false，这里就不渲染切换按钮——不给点了必错的选项。
@@ -516,6 +571,32 @@ const app = createApp({
     }
     this.loadInfo();
     this.loadDocs();
+    this.restoreChatState();
+    // 回答正文内 [pN ▸] 锚点徽标悬停预览原句（类似 Perplexity / NotebookLM 体验）
+    document.addEventListener("mouseover", (e) => {
+      const el = e.target && e.target.closest ? e.target.closest(".anchor") : null;
+      if (!el) return;
+      const page = Number(el.dataset.page);
+      const bbox = String(el.dataset.bbox || "").split(",").map(Number);
+      const ev = this.evidenceAt(page, bbox);
+      if (!ev) return;
+      const r = el.getBoundingClientRect();
+      const W = 320;
+      let left = r.left;
+      if (left + W > window.innerWidth - 12) left = Math.max(12, window.innerWidth - W - 12);
+      const top = r.top > 150 ? Math.max(12, r.top - 118) : r.bottom + 8;
+      this.anchorPop = {
+        visible: true,
+        page,
+        docName: ev.doc_name || "当前文献",
+        text: (ev.focus && ev.focus[0]) || (ev.text || "").slice(0, 180),
+        style: { left: left + "px", top: top + "px" },
+      };
+    });
+    document.addEventListener("mouseout", (e) => {
+      const el = e.target && e.target.closest ? e.target.closest(".anchor") : null;
+      if (el) this.anchorPop.visible = false;
+    });
     document.addEventListener("click", async (e) => {
       const wc = e.target.closest(".wcite");
       if (wc) {
@@ -571,6 +652,7 @@ const app = createApp({
     window.addEventListener("resize", () => {
       if (this.centerView === "graph" && _chart) _chart.resize();
       if (_topoChart) _topoChart.resize();
+      if (_chartChart) _chartChart.resize();
       this.measureStage();
       this.syncTextScale();
     });
@@ -2549,11 +2631,95 @@ const app = createApp({
      *   · 带 doc 的（前三条）→ 切到那篇原文再问，库里没有就退回跨库；
      *   · 不带 doc 的（第 4 条）→ 强制跨库，否则一定在无关文献里检索。
      */
+    saveChatState() {
+      try {
+        const keep = this.messages.slice(-16).map((m) => ({
+          id: m.id,
+          role: m.role,
+          rawText: m.rawText || m._raw || "",
+          html: m.html || "",
+          meta: m.meta || "",
+          evidence: (m.evidence || []).slice(0, 14),
+          verify: m.verify || {},
+          thinking: (m.thinking || []).slice(0, 8),
+          showAllEv: false,
+        }));
+        localStorage.setItem("sciagent.chat.v1", JSON.stringify(keep));
+      } catch (e) {
+        /* 隐私模式或配额满时静默忽略 */
+      }
+    },
+
+    restoreChatState() {
+      try {
+        const raw = localStorage.getItem("sciagent.chat.v1");
+        if (!raw) return;
+        const arr = JSON.parse(raw);
+        if (!Array.isArray(arr) || !arr.length) return;
+        this.messages = arr.map((m) => reactive({
+          ...m,
+          id: m.id || ++this.msgSeq,
+          reasonText: "",
+          reasonChars: 0,
+          reasonOpen: false,
+          showAllEv: false,
+        }));
+        this.msgSeq = Math.max(this.msgSeq, ...this.messages.map((m) => Number(m.id) || 0));
+      } catch (e) {
+        /* 缓存格式异常时静默跳过 */
+      }
+    },
+
+    recentChatHistory() {
+      // 提取最近 3 轮已完成的问答，供后端做多轮指代消解与上下文连贯回答
+      const out = [];
+      for (const m of this.messages) {
+        const text = (m.rawText || m._raw || "").trim();
+        if (!text) continue;
+        if (m.role === "user" || m.role === "assistant") {
+          out.push({ role: m.role, content: text.slice(0, 260) });
+        }
+      }
+      // 去掉刚刚 push 进去的当前用户提问本身
+      if (out.length && out[out.length - 1].role === "user") out.pop();
+      return out.slice(-6);
+    },
+
+    citedEvidence(m) {
+      const evs = (m && m.evidence) || [];
+      const cited = evs.filter((e) => e && e.cited);
+      // 若回答未写 [n] 编号（例如纯拒答或旧缓存），默认展示前 3 条，其余折叠
+      return cited.length ? cited : evs.slice(0, 3);
+    },
+
+    uncitedEvidence(m) {
+      const evs = (m && m.evidence) || [];
+      const cited = evs.filter((e) => e && e.cited);
+      return cited.length ? evs.filter((e) => e && !e.cited) : evs.slice(3);
+    },
+
+    stopAsk() {
+      if (this._chatAbort) {
+        try { this._chatAbort.abort(); } catch (e) { /* ignore */ }
+        this._chatAbort = null;
+      }
+    },
+
+    askAboutSelection() {
+      const quote = (this.sel && this.sel.src ? this.sel.src : "").trim();
+      if (!quote) return;
+      this.sel.visible = false;
+      if (this.activeDoc) this.scope = "doc";
+      this.mobilePane = "qa";
+      const snippet = quote.length > 360 ? quote.slice(0, 360) + "…" : quote;
+      this.ask(`请结合当前论文上下文，通俗解释下面这段内容（含关键术语或公式含义）：\n\n> ${snippet}`);
+    },
+
     async ask(text) {
       const q = (text || this.question || "").trim();
       if (!q || this.loading) return;
       this.question = "";
-      this.messages.push({ id: ++this.msgSeq, role: "user", html: mdToHtml(q) });
+      this.messages.push({ id: ++this.msgSeq, role: "user", rawText: q, html: mdToHtml(q) });
       this.scrollChat();
       if (this.streamMode) return this.askStream(q);
       this.loading = true;
@@ -2571,29 +2737,41 @@ const app = createApp({
       // 在发请求这一刻把路由钉下来：等 30 秒本地出完答案时，用户可能已经把开关切回云端，
       // 那一刻的 this.askRoute 不能代表"这条回答是谁答的"
       const askedRoute = this.askRoute;
+      const history = this.recentChatHistory();
       try {
+        const ctrl = new AbortController();
+        this._chatAbort = ctrl;
         const r = await fetch("/api/chat", {
           method: "POST",
+          signal: ctrl.signal,
           headers: { "Content-Type": "application/json", ...this.routeHeader(askedRoute) },
           // 本地 3B 没有思维链，深思开关对它无意义：这里先不讲下去，
           // 后端也会把 deep 收敛成 false，两边一致才不会把缓存键劈成两份。
-          body: JSON.stringify({ question: q, doc_ids: docIds, mode: "qa",
+          body: JSON.stringify({ question: q, doc_ids: docIds, mode: "qa", history,
                                  thinking: this.thinkDeep && askedRoute !== "local" }),
         }).then((x) => x.json());
 
-        this.messages.push({
+        this.messages.push(reactive({
           id: ++this.msgSeq,
           role: "assistant",
+          rawText: r.raw_answer || r.answer || "",
           html: mdToHtml(r.answer || "（无返回）"),
           evidence: r.evidence || [],
+          showAllEv: false,
           verify: r.verify || {},
           trace: r.trace || [],
           meta: this.modeLabel(((Date.now() - t0) / 1000).toFixed(1), { route: askedRoute }),
-        });
+        }));
       } catch (e) {
-        this.messages.push({ id: ++this.msgSeq, role: "assistant", html: "请求失败：" + e });
+        if (e && e.name === "AbortError") {
+          this.messages.push({ id: ++this.msgSeq, role: "assistant", html: mdToHtml("（已手动停止生成）") });
+        } else {
+          this.messages.push({ id: ++this.msgSeq, role: "assistant", html: "请求失败：" + e });
+        }
       } finally {
+        this._chatAbort = null;
         this.loading = false;
+        this.saveChatState();
         this.scrollChat();
       }
     },
@@ -2609,6 +2787,7 @@ const app = createApp({
       const m = this.messages[i];
       if (!m) return;
       this.messages.splice(i, 1);
+      this.saveChatState();
       ElementPlus.ElMessage({
         message: m.role === "user" ? "已删除这条提问" : "已删除这条回答",
         type: "info", duration: 1200,
@@ -2626,7 +2805,7 @@ const app = createApp({
       const n = this.messages.length;
       try {
         await ElementPlus.ElMessageBox.confirm(
-          `将删除当前对话的全部 ${n} 条记录（提问与回答）。\n聊天记录不落盘，删掉就找不回来了。`,
+          `将删除当前对话的全部 ${n} 条记录（提问与回答）。\n清空后将同时移除本地浏览器缓存记录。`,
           "清空对话",
           { type: "warning", confirmButtonText: "全部删除", cancelButtonText: "取消" }
         );
@@ -2634,6 +2813,7 @@ const app = createApp({
         return;
       }
       this.messages.splice(0, this.messages.length);
+      this.saveChatState();
       this.scrollChat();
       ElementPlus.ElMessage({ message: `已清空 ${n} 条记录`, type: "success", duration: 1500 });
     },
@@ -2750,11 +2930,12 @@ const app = createApp({
       // 因为 loading 变化一次性画出来。这正是"流式看不出来"的真正原因。
       const msg = reactive({
         id: ++this.msgSeq,
-        role: "assistant", html: "", evidence: [], verify: {}, trace: [], thinking: [],
+        role: "assistant", rawText: "", html: "", evidence: [], showAllEv: false, verify: {}, trace: [], thinking: [],
         // 推理原文（深思模式下模型真的在想什么），逐段追加；完成前默认展开
         reasonText: "", reasonChars: 0, reasonOpen: true,
         _raw: "", _timer: null,
       });
+      const history = this.recentChatHistory();
       this.messages.push(msg);
       this.loading = true;
       const t0 = Date.now();
@@ -2762,10 +2943,13 @@ const app = createApp({
       const askedRoute = this.askRoute;
       let raw = "";
       try {
+        const ctrl = new AbortController();
+        this._chatAbort = ctrl;
         const resp = await fetch("/api/chat/stream", {
           method: "POST",
+          signal: ctrl.signal,
           headers: { "Content-Type": "application/json", ...this.routeHeader(askedRoute) },
-          body: JSON.stringify({ question: q, doc_ids: this.docIdsFor(), mode: "qa",
+          body: JSON.stringify({ question: q, doc_ids: this.docIdsFor(), mode: "qa", history,
                                  thinking: this.thinkDeep && askedRoute !== "local",
                                  // 回归测试会设 window.__SCIAGENT_NO_CACHE=1：
                                  // 缓存命中的 token 事件是"回放"，测不出真实的流式链路
@@ -2803,6 +2987,7 @@ const app = createApp({
               this.scrollChat();
             } else if (ev.event === "done") {
               if (msg._timer) { clearTimeout(msg._timer); msg._timer = null; }
+              msg.rawText = ev.raw_answer || ev.answer || raw;
               msg.html = mdToHtml(ev.answer || raw);
               msg.evidence = ev.evidence || [];
               msg.verify = ev.verify || {};
@@ -2820,11 +3005,19 @@ const app = createApp({
         if (!msg.html) msg.html = mdToHtml("（未收到有效内容）");
       } catch (e) {
         if (msg._timer) { clearTimeout(msg._timer); msg._timer = null; }
-        this.upsertThinking(msg, { stage: "error", text: String(e), state: "done" });
-        msg.html = mdToHtml("请求失败：" + e);
+        if (e && e.name === "AbortError") {
+          msg.rawText = raw;
+          msg.html = mdToHtml((raw ? raw + "\n\n" : "") + "（已手动停止生成）");
+          msg.reasonOpen = false;
+        } else {
+          this.upsertThinking(msg, { stage: "error", text: String(e), state: "done" });
+          msg.html = mdToHtml("请求失败：" + e);
+        }
       } finally {
         if (msg._timer) { clearTimeout(msg._timer); msg._timer = null; }
+        this._chatAbort = null;
         this.loading = false;
+        this.saveChatState();
         this.scrollChat();
       }
     },
@@ -2833,7 +3026,7 @@ const app = createApp({
     /// 否则检索那一行会变成两行重复的话。
     upsertThinking(msg, ev) {
       const LABEL = { plan: "规划", retrieve: "检索", read: "通读", depth: "深思",
-                      depth_done: "推理", verify: "校验", author_check: "核对",
+                      depth_done: "推理", verify: "校验", avl_fix: "自纠", author_check: "核对",
                       generate: "生成", error: "错误" };
       const next = { stage: ev.stage, label: LABEL[ev.stage] || ev.stage,
                      text: ev.text || "", state: ev.state || "done" };
@@ -2961,12 +3154,25 @@ const app = createApp({
 
     /* ---------------- 写作 Copilot（官方 1.6.1） ---------------- */
 
-    /// 正文里的 [n] 变成可点徽章：点一下滚到 References 对应条目。
-    /// 这是"无幻觉"最直观的呈现——读者不用相信模型，自己点过去看条目就行。
+    switchWriteTab(tab) {
+      this.wr.tab = tab;
+      this.$nextTick(() => {
+        if (tab === "topology" && this.wv.topology) this.renderTopoChart();
+        if (tab === "chart" && this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
+      });
+    },
+
+    /// 正文里的 [n] 变成可点徽章：悬停显示 GB/T 7714 条目，点一下直达原文或滚到 References。
     citeHtml(text) {
       const html = mdToHtml(text || "");
-      return html.replace(/\[(\d{1,3})\]/g,
-        (m, n) => `<span class="wcite" data-i="${n}">[${n}]</span>`);
+      const refMap = {};
+      ((this.wr.result && this.wr.result.references) || []).forEach((r) => {
+        refMap[String(r.index)] = r.gbt || r.title || "";
+      });
+      return html.replace(/\[(\d{1,3})\]/g, (m, n) => {
+        const tip = refMap[n] ? ` title="${escHtml(refMap[n])}"` : "";
+        return `<span class="wcite" data-i="${n}"${tip}>[${n}]</span>`;
+      });
     },
 
     jumpToRef(idx) {
@@ -2995,7 +3201,7 @@ const app = createApp({
         const r = await fetch("/api/write/outline", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idea, doc_ids: scope || [], top_k: 6 }),
+          body: JSON.stringify({ idea, doc_ids: scope || [], top_k: 6, lang: this.wr.lang || "en" }),
         }).then((x) => x.json());
         if (!r.ok) {
           this.wr.error = r.error || "生成失败";
@@ -3012,6 +3218,14 @@ const app = createApp({
       }
     },
 
+    /// Tab 1 → Tab 2 一键联动：带着当前框架的大纲与语言偏好直接生成架构图
+    sendOutlineToTopology() {
+      if ((this.wr.idea || "").trim()) this.wv.idea = this.wr.idea.trim();
+      this.wv.tLang = this.wr.lang === "en" ? "en" : "zh";
+      this.wr.tab = "topology";
+      this.$nextTick(() => this.genTopology());
+    },
+
     // 点 References 里的一条 → 打开那篇文献读原文（条目本身就是真实库内文献，所以一定打得开）
     async openFromWrite(r) {
       const d = this.docs.find((x) => x.id === r.doc_id);
@@ -3021,9 +3235,17 @@ const app = createApp({
     },
 
     /* ---------------- 架构拓扑图（官方 1.6.2） ----------------
-     * 后端只回四个格式的代码字符串，这里负责"选格式 → 复制/下载 → Mermaid 预览"。
-     * 预览不做兜底渲染：mermaid 挂了就空白，代码仍然是好的，复制走即可。
+     * 后端只回四个格式的代码字符串，这里负责"选格式 → 复制/下载 → ECharts 预览 + 增量微调"。
      */
+    _topoOutlinePayload() {
+      if (this.wr.result && this.wr.result.sections) {
+        return [this.wr.result.title || ""].concat(
+          this.wr.result.sections.map((s) => `${s.name}：${(s.text || "").slice(0, 180)}`)
+        ).join("\n");
+      }
+      return "";
+    },
+
     async genTopology() {
       // 框架页写过 idea 就直接沿用，省得在两个 tab 之间重敲一遍
       const idea = (this.wv.idea || "").trim() || (this.wr.idea || "").trim();
@@ -3034,13 +3256,9 @@ const app = createApp({
       if (this.wv.tLoading) return;
       this.wv.tLoading = true;
       this.wv.tError = "";
-      const body = { idea };
-      // 已经生成过框架时，把章节带过去：架构图应该和刚写的大纲对得上，而不是另起一套
-      if (this.wr.result && this.wr.result.sections) {
-        body.outline = [this.wr.result.title || ""].concat(
-          this.wr.result.sections.map((s) => `${s.name}：${(s.text || "").slice(0, 180)}`)
-        ).join("\n");
-      }
+      const body = { idea, lang: this.wv.tLang || "zh" };
+      const ol = this._topoOutlinePayload();
+      if (ol) body.outline = ol;
       try {
         const r = await fetch("/api/write/topology", {
           method: "POST",
@@ -3063,6 +3281,82 @@ const app = createApp({
       } finally {
         this.wv.tLoading = false;
       }
+    },
+
+    async refineTopology() {
+      const instruction = (this.wv.refine || "").trim();
+      if (!instruction) {
+        ElementPlus.ElMessage.warning("请输入一条微调指令，例如：增加残差连接");
+        return;
+      }
+      if (!this.wv.topology || this.wv.rLoading || this.wv.tLoading) return;
+      this.wv.rLoading = true;
+      this.wv.tError = "";
+      const cur = this.wv.topology;
+      const body = {
+        idea: (this.wv.idea || "").trim() || (this.wr.idea || "").trim() || cur.title || "研究架构",
+        lang: this.wv.tLang || "zh",
+        refine: instruction,
+        current_graph: {
+          title: cur.title,
+          groups: cur.groups,
+          nodes: cur.nodes,
+          edges: cur.edges,
+        },
+      };
+      try {
+        const r = await fetch("/api/write/topology", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }).then((x) => x.json());
+        if (!r.ok) {
+          this.wv.tError = r.error || r.detail || "微调失败";
+          ElementPlus.ElMessage.error(this.wv.tError);
+        } else {
+          this.wv.topology = r;
+          this.wv.refine = "";
+          await this.$nextTick();
+          this.renderTopoChart();
+          ElementPlus.ElMessage.success("已按指令微调架构图");
+        }
+      } catch (e) {
+        this.wv.tError = "请求失败，请检查服务是否在运行";
+        ElementPlus.ElMessage.error(this.wv.tError);
+      } finally {
+        this.wv.rLoading = false;
+      }
+    },
+
+    downloadCanvasPng(chartInstance, filename) {
+      if (!chartInstance) {
+        ElementPlus.ElMessage.warning("预览尚未渲染完成");
+        return;
+      }
+      try {
+        const url = chartInstance.getDataURL({
+          type: "png",
+          pixelRatio: 2,
+          backgroundColor: "#ffffff",
+        });
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `${filename}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch (e) {
+        ElementPlus.ElMessage.error("导出 PNG 失败");
+      }
+    },
+
+    downloadTopoPng() {
+      this.downloadCanvasPng(_topoChart, "architecture");
+    },
+
+    downloadChartPng() {
+      const kind = (this.wv.chart && this.wv.chart.kind) || "chart";
+      this.downloadCanvasPng(_chartChart, `figure_${kind}`);
     },
 
     async pickTopoFmt(k) {
@@ -3195,6 +3489,79 @@ const app = createApp({
       };
       reader.readAsText(f, "utf-8");
       e.target.value = "";   // 清空才能再次选中同一个文件
+    },
+
+    async loadDocTables() {
+      const doc = this.activeDoc;
+      if (!doc) {
+        ElementPlus.ElMessage.warning("请先在左侧文献库打开一篇论文");
+        return;
+      }
+      if (this.wv.docTablesLoading) return;
+      this.wv.docTablesLoading = true;
+      try {
+        const r = await fetch(`/api/documents/${doc.id}/tables`).then((x) => x.json());
+        const list = (r && r.tables) || [];
+        this.wv.docTables = list;
+        this.wv.docTablesDocId = doc.id;
+        this.wv.pickedTable = "";
+        if (!list.length) {
+          ElementPlus.ElMessage.info("当前论文未识别到结构化实验表格，可直接粘贴 CSV / Markdown");
+        } else {
+          // 默认自动填入第一张表，同时保留下拉框方便切换其它表
+          this.wv.pickedTable = "0";
+          this.pickDocTable("0");
+          ElementPlus.ElMessage.success(`已从《${doc.title || doc.filename}》提取 ${list.length} 张实验表`);
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("提取论文表格失败");
+      } finally {
+        this.wv.docTablesLoading = false;
+      }
+    },
+
+    pickDocTable(idxStr) {
+      const t = this.wv.docTables[Number(idxStr)];
+      if (!t) return;
+      this.wv.csv = t.csv || "";
+      if (t.title) this.wv.cTitle = t.title.slice(0, 48);
+      this.markChartStale();
+    },
+
+    /// 三线表 HTML 预览：同时支持 Markdown / LaTeX 格式，按列自动加粗最优值（与后端 to_latex_table 一致）
+    chartTableHtml(c) {
+      if (!c) return "";
+      if (c.format === "markdown") return this.mdTableHtml(c.code);
+      const cols = c.columns || [];
+      const labels = c.labels || [];
+      const raw = c.raw_values || {};
+      if (!cols.length || !labels.length) return "";
+      const valCols = cols.slice(1);
+      const lowerRe = /(loss|ppl|perplexity|error|err|wer|cer|mse|mae|rmse|latency|time|params|flops|macs|memory|mem|cost|size|ms\b)/i;
+      const bestIdx = {};
+      valCols.forEach((col) => {
+        const vals = (raw[col] || []).map((v, i) => {
+          const m = String(v == null ? "" : v).replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+          return m ? { i, n: parseFloat(m[0]) } : null;
+        }).filter(Boolean);
+        if (vals.length >= 2) {
+          const isLower = lowerRe.test(col);
+          const target = isLower ? Math.min(...vals.map((x) => x.n)) : Math.max(...vals.map((x) => x.n));
+          bestIdx[col] = new Set(vals.filter((x) => x.n === target).map((x) => x.i));
+        } else {
+          bestIdx[col] = new Set();
+        }
+      });
+      const th = cols.map((h) => `<th>${escHtml(h)}</th>`).join("");
+      const tr = labels.map((lbl, i) => {
+        const cells = [`<td>${escHtml(lbl)}</td>`].concat(valCols.map((col) => {
+          const v = (raw[col] || [])[i];
+          const text = escHtml(v == null ? "" : v);
+          return bestIdx[col].has(i) ? `<td><b>${text}</b></td>` : `<td>${text}</td>`;
+        }));
+        return `<tr>${cells.join("")}</tr>`;
+      }).join("");
+      return `<table class="viz-table booktabs"><thead><tr>${th}</tr></thead><tbody>${tr}</tbody></table>`;
     },
 
     async genChart() {

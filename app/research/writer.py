@@ -47,6 +47,18 @@ _SYS = (
     '"related_work": "...", "plan": "..."}'
 )
 
+_SYS_ZH = (
+    "你是学术写作助手。基于用户给定的研究想法和一份【可用文献清单】，生成规范中文论文框架。\n"
+    "硬性规则：\n"
+    "1. 输出四个部分：Abstract / Introduction / Related Work / Research Plan；\n"
+    "2. 引用**只能**使用清单里给出的编号，写作 [1]、[2,3] 这种形式；清单之外的编号一律不许出现；\n"
+    "3. 不得编造清单外文献，不得编造论文中没有的数据、指标或结论；\n"
+    "4. 摘要 180–260 字，其余每部分 260–420 字，规范学术中文（专有名词可用英文缩写）；\n"
+    "5. 只输出 JSON，不要任何解释文字：\n"
+    '{"title": "...", "abstract": "...", "introduction": "...", '
+    '"related_work": "...", "plan": "..."}'
+)
+
 # 引用标记：[1] [1,2] [1, 2, 5]
 _RE_CITE = re.compile(r"\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]")
 
@@ -94,10 +106,70 @@ def format_gbt7714(doc: Document) -> str:
     return f"{line} {tail}." if tail else line
 
 
-def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) -> list[dict]:
-    """按 idea 检索，按文献去重，保留每篇最相关的一段作为选题依据。"""
+def _bib_key(doc: Document, idx: int) -> str:
+    """生成稳定、合法的 BibTeX 引用键（如 vaswani2017attention）。"""
     try:
-        hits = search_with_rerank(idea, doc_ids or None, top_k=max(top_k * 3, 12))
+        authors = json.loads(doc.authors) if doc.authors else []
+    except Exception:  # noqa: BLE001
+        authors = []
+    first = ""
+    for a in authors or []:
+        s = str(a).strip()
+        if s:
+            parts = re.findall(r"[A-Za-z]+", s)
+            first = parts[-1].lower() if parts else ""
+            break
+    year = str(doc.year or "") if doc.year else ""
+    words = [w.lower() for w in re.findall(r"[A-Za-z]{3,}", doc.title or doc.filename or "")
+             if w.lower() not in {"the", "and", "for", "with", "from", "via", "towards", "using"}]
+    kw = words[0] if words else f"ref{idx}"
+    base = re.sub(r"[^a-z0-9]", "", f"{first or 'paper'}{year}{kw}")
+    return base or f"ref{idx}"
+
+
+def format_bibtex(doc: Document, idx: int) -> tuple[str, str]:
+    """由库内真实 Document 元数据直接拼出 BibTeX（零模型编造）。"""
+    try:
+        authors = json.loads(doc.authors) if doc.authors else []
+    except Exception:  # noqa: BLE001
+        authors = []
+    clean_a = [str(a).strip() for a in (authors or []) if str(a).strip()]
+    author_str = " and ".join(clean_a[:12]) if clean_a else "Anonymous"
+    key = _bib_key(doc, idx)
+    title = (doc.title or doc.filename or "").strip().replace("{", "").replace("}", "")
+    venue = (getattr(doc, "venue", "") or "").strip()
+    arxiv = (getattr(doc, "arxiv_id", "") or "").strip()
+    doi = (getattr(doc, "doi", "") or "").strip()
+    year = str(getattr(doc, "year", "") or "").strip()
+    entry_type = "inproceedings" if venue else "article"
+    fields = [
+        f"  author = {{{author_str}}}",
+        f"  title = {{{{{title}}}}}",
+    ]
+    if venue:
+        fields.append(f"  booktitle = {{{venue}}}")
+    elif arxiv:
+        fields.append(f"  journal = {{arXiv preprint arXiv:{arxiv}}}")
+    if year:
+        fields.append(f"  year = {{{year}}}")
+    if arxiv:
+        fields.append(f"  eprint = {{{arxiv}}}")
+    if doi:
+        fields.append(f"  doi = {{{doi}}}")
+    return key, f"@{entry_type}{{{key},\n" + ",\n".join(fields) + "\n}"
+
+
+def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) -> list[dict]:
+    """按 idea 检索（中文想法自动补英文检索词），按文献去重，保留每篇最相关的一段作为选题依据。"""
+    query = idea
+    if gateway.route() == "cloud" and len(re.findall(r"[\u4e00-\u9fff]", idea)) >= 2:
+        try:
+            from app.agents.nodes import _expand_query
+            query = _expand_query(idea)
+        except Exception:  # noqa: BLE001
+            query = idea
+    try:
+        hits = search_with_rerank(query, doc_ids or None, top_k=max(top_k * 3, 12))
     except Exception as exc:  # noqa: BLE001
         log.warning("写作选题检索失败：%s", exc)
         hits = []
@@ -109,12 +181,15 @@ def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) ->
         doc = db.get(Document, h.doc_id)
         if not doc:
             continue
+        bkey, btex = format_bibtex(doc, len(picked) + 1)
         picked[h.doc_id] = {
             "doc_id": doc.id,
             "title": doc.title or doc.filename,
             "year": doc.year or "",
             "arxiv": doc.arxiv_id or "",
             "gbt": format_gbt7714(doc),
+            "bib_key": bkey,
+            "bibtex": btex,
             "snippet": (h.text or "")[:400],
             "page": h.page,
         }
@@ -126,12 +201,15 @@ def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) ->
     if not picked:
         rows = db.scalars(select(Document).order_by(Document.created_at.desc()).limit(top_k)).all()
         for doc in rows:
+            bkey, btex = format_bibtex(doc, len(picked) + 1)
             picked[doc.id] = {
                 "doc_id": doc.id,
                 "title": doc.title or doc.filename,
                 "year": doc.year or "",
                 "arxiv": doc.arxiv_id or "",
                 "gbt": format_gbt7714(doc),
+                "bib_key": bkey,
+                "bibtex": btex,
                 "snippet": (doc.abstract or "")[:400],
                 "page": 1,
             }
@@ -161,11 +239,69 @@ def _scrub_citations(text: str, valid: set[int]) -> tuple[str, list[int], list[i
     return cleaned.strip(), sorted(used), sorted(invalid)
 
 
-def generate(db: Session, idea: str, doc_ids: list[str] | None = None, top_k: int = 6) -> dict:
-    """生成论文框架。返回结构直接给前端渲染，字段含义见模块文档。"""
+def _build_exports(title: str, sections: list[dict], references: list[dict]) -> dict:
+    """一次性生成 Markdown / LaTeX (.tex) / BibTeX (.bib) 三种可直接投稿或复用的导出文本。"""
+    cited_refs = [r for r in references if r.get("cited")] or references
+    key_by_idx = {r["index"]: r.get("bib_key") or f"ref{r['index']}" for r in references}
+
+    # 1) Markdown
+    md_lines = [f"# {title}", ""]
+    for s in sections:
+        md_lines += [f"## {s['name']}", "", s["text"], ""]
+    md_lines += ["## References", ""]
+    for r in cited_refs:
+        md_lines.append(f"- [{r['index']}] {r['gbt']}")
+    md_text = "\n".join(md_lines).strip() + "\n"
+
+    # 2) BibTeX（仅导出正文实际引用到的真实条目）
+    bib_text = "\n\n".join(r.get("bibtex", "") for r in cited_refs if r.get("bibtex")).strip() + "\n"
+
+    # 3) LaTeX（把正文里的 [1,2] 自动转成 \cite{key1,key2}）
+    def _to_tex_cite(txt: str) -> str:
+        def repl(m: re.Match) -> str:
+            nums = [int(x) for x in re.split(r"\s*,\s*", m.group(1)) if x.strip().isdigit()]
+            keys = [key_by_idx[n] for n in nums if n in key_by_idx]
+            return f"\\cite{{{','.join(keys)}}}" if keys else m.group(0)
+        return _RE_CITE.sub(repl, txt)
+
+    tex_lines = [
+        "% Generated by SciAgent (References strictly grounded in local library)",
+        "\\documentclass{article}",
+        "\\usepackage[utf8]{inputenc}",
+        "\\usepackage{cite}",
+        f"\\title{{{title}}}",
+        "\\begin{document}",
+        "\\maketitle",
+        "",
+    ]
+    for s in sections:
+        body = _to_tex_cite(s["text"])
+        if s["key"] == "abstract":
+            tex_lines += ["\\begin{abstract}", body, "\\end{abstract}", ""]
+        else:
+            sec_title = s["name"].split("·")[0].strip()
+            tex_lines += [f"\\section{{{sec_title}}}", body, ""]
+    tex_lines += [
+        "\\bibliographystyle{plain}",
+        "\\bibliography{references}",
+        "\\end{document}",
+    ]
+    tex_text = "\n".join(tex_lines).strip() + "\n"
+    return {"markdown": md_text, "latex": tex_text, "bibtex": bib_text}
+
+
+def generate(
+    db: Session,
+    idea: str,
+    doc_ids: list[str] | None = None,
+    top_k: int = 6,
+    lang: str = "en",
+) -> dict:
+    """生成论文框架（支持英文/中文双语与 Markdown/LaTeX/BibTeX 一键导出）。"""
     idea = (idea or "").strip()
     if not idea:
         return {"ok": False, "error": "请先写一句你的研究想法"}
+    eff_lang = "zh" if str(lang or "").lower().startswith("zh") else "en"
 
     docs = _pick_docs(db, idea, doc_ids, top_k)
     if not docs:
@@ -178,7 +314,7 @@ def generate(db: Session, idea: str, doc_ids: list[str] | None = None, top_k: in
     try:
         obj = gateway.chat_json(
             [
-                {"role": "system", "content": _SYS},
+                {"role": "system", "content": _SYS_ZH if eff_lang == "zh" else _SYS},
                 {
                     "role": "user",
                     "content": (
@@ -225,18 +361,25 @@ def generate(db: Session, idea: str, doc_ids: list[str] | None = None, top_k: in
         references.append({
             "index": i,
             "gbt": d["gbt"],
+            "bib_key": d.get("bib_key", f"ref{i}"),
+            "bibtex": d.get("bibtex", ""),
             "doc_id": d["doc_id"],
             "title": d["title"],
             "year": d["year"],
             "cited": i in used_all,
         })
 
+    final_title = str(obj.get("title") or idea)[:160]
+    exports = _build_exports(final_title, sections, references)
+
     return {
         "ok": True,
-        "title": str(obj.get("title") or idea)[:160],
+        "title": final_title,
         "idea": idea,
+        "lang": eff_lang,
         "sections": sections,
         "references": references,
+        "exports": exports,
         "checks": {
             "citations_total": sum(len(s["citations"]) for s in sections),
             "citations_valid": sum(1 for n in used_all if n in valid),

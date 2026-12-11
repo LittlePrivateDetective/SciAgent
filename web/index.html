@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=69" />
+  <link rel="stylesheet" href="/static/style.css?v=72" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -201,8 +201,9 @@
           </template>
           <template v-else-if="centerView === 'bilingual'">
             <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 8px"></el-switch>
-            <el-button size="small" text @click="translateAll" :loading="bi.job.running">
-              {{ bi.job.running ? `翻译中 ${bi.job.done}/${bi.job.total}` : '整篇翻译' }}
+            <el-button size="small" text @click="translateAll" :loading="bi.job.running"
+                       :title="biTranslateTitle">
+              {{ biTranslateLabel }}
             </el-button>
             <!-- 整篇译文的可读性输出（官方 1.3.3.2）：已译段落拼成 Markdown，可预览可下载 -->
             <el-button size="small" text :loading="zh.loading" @click="openZh"
@@ -443,9 +444,9 @@
       <!-- 写作 Copilot：idea → 论文框架（1.6.1）+ 架构拓扑图（1.6.2）+ 数据图表与图注（1.6.3） -->
       <div class="write-wrap" v-show="centerView === 'write'">
         <div class="wtabs">
-          <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="wr.tab = 'outline'">论文框架</span>
-          <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="wr.tab = 'topology'">架构图</span>
-          <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="wr.tab = 'chart'">数据图表</span>
+          <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">论文框架</span>
+          <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">架构图</span>
+          <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">数据图表</span>
           <span class="wtabs-note">官方 1.6.1 / 1.6.2 / 1.6.3</span>
         </div>
 
@@ -454,10 +455,16 @@
           <el-input v-model="wr.idea" type="textarea" :rows="2" resize="none"
                     placeholder="一句话描述你的研究想法，例如：把稀疏注意力用到长文档 RAG 上，降低显存占用同时保持检索质量"></el-input>
           <div class="write-actions">
-            <span class="write-hint">模型只负责组织论述并标注 [n]；条目文本由服务端按 GB/T 7714 从库内元数据拼出</span>
-            <el-button size="small" type="primary" :loading="wr.loading" @click="genOutline">
-              {{ wr.loading ? '生成中…' : '生成框架' }}
-            </el-button>
+            <span class="write-hint">模型只负责组织论述并标注 [n]；条目文本由服务端按 GB/T 7714 / BibTeX 从库内元数据拼出</span>
+            <div class="write-act-right">
+              <el-radio-group v-model="wr.lang" size="small">
+                <el-radio-button label="en">英文顶会</el-radio-button>
+                <el-radio-button label="zh">中文期刊</el-radio-button>
+              </el-radio-group>
+              <el-button size="small" type="primary" :loading="wr.loading" @click="genOutline">
+                {{ wr.loading ? '生成中…' : '生成框架' }}
+              </el-button>
+            </div>
           </div>
         </div>
 
@@ -465,7 +472,7 @@
           <div v-if="wr.error" class="write-error">{{ wr.error }}</div>
           <div v-if="!wr.result" class="empty big">
             写一句研究想法 → 自动生成 Abstract / Introduction / Related Work / Research Plan<br>
-            <small>References 只引用库内真实文献，编造的条目在结构上无法产生</small>
+            <small>References 只引用库内真实文献，支持一键导出 LaTeX / BibTeX 并联动生成架构图</small>
           </div>
 
           <template v-else>
@@ -477,6 +484,17 @@
                 越界引用 {{ wr.result.checks.citations_invalid.length }} 处
               </span>
               <span class="wc-item">正文引用 {{ wr.result.checks.citations_total }} 处 · 命中文献 {{ wr.result.checks.cited_refs }} 篇</span>
+            </div>
+
+            <!-- 导出与联动工作流条：Markdown / LaTeX / BibTeX + 一键联动 Tab 2 架构图 -->
+            <div class="write-export-bar" v-if="wr.result.exports">
+              <el-button size="small" text @click="copyText(wr.result.exports.markdown, 'Markdown 论文框架')">复制 Markdown</el-button>
+              <el-button size="small" text @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
+              <el-button size="small" text @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
+              <el-button size="small" text @click="copyText(wr.result.exports.bibtex, 'BibTeX 条目')">复制 BibTeX</el-button>
+              <el-button size="small" type="primary" plain class="write-flow-btn" @click="sendOutlineToTopology">
+                基于此框架生成架构图 →
+              </el-button>
             </div>
 
             <h2 class="write-title">{{ wr.result.title }}</h2>
@@ -509,10 +527,16 @@
           <el-input v-model="wv.idea" type="textarea" :rows="2" resize="none"
                     placeholder="一句话描述你的研究思路，例如：把块稀疏注意力用到长文档 RAG 上，用重排保住检索质量"></el-input>
           <div class="write-actions">
-            <span class="write-hint">模型只产出节点与边，四种绘图代码由渲染层生成 —— 语法不会因模型发挥而崩</span>
-            <el-button size="small" type="primary" :loading="wv.tLoading" @click="genTopology">
-              {{ wv.tLoading ? '生成中…' : '生成架构图' }}
-            </el-button>
+            <span class="write-hint">模型只产出节点与边，四种绘图代码由渲染层生成 —— 支持中文/英文顶会与增量微调</span>
+            <div class="write-act-right">
+              <el-radio-group v-model="wv.tLang" size="small">
+                <el-radio-button label="zh">中文节点</el-radio-button>
+                <el-radio-button label="en">英文顶会</el-radio-button>
+              </el-radio-group>
+              <el-button size="small" type="primary" :loading="wv.tLoading" @click="genTopology">
+                {{ wv.tLoading ? '生成中…' : '生成架构图' }}
+              </el-button>
+            </div>
           </div>
         </div>
 
@@ -520,7 +544,7 @@
           <div v-if="wv.tError" class="write-error">{{ wv.tError }}</div>
           <div v-if="!wv.topology" class="empty big">
             写一句研究思路 → 同一张架构图同时给出 Mermaid / Graphviz DOT / TikZ / Matplotlib 四种代码<br>
-            <small>Mermaid 可在这里直接看效果；DOT、TikZ、Python 复制走即可编译</small>
+            <small>支持直接下载高分辨率 PNG，并可通过自然语言局部微调增删模块与连线</small>
           </div>
 
           <template v-else>
@@ -537,6 +561,16 @@
             </div>
 
             <div class="viz-title">{{ wv.topology.title }}</div>
+
+            <!-- 增量微调输入条：不重画整张图，按指令局部增删节点/连线 -->
+            <div class="topo-refine-row">
+              <el-input v-model="wv.refine" size="small" clearable
+                        placeholder="局部微调指令，例如：在编码器后增加残差连接，或将检索模块拆为稠密与稀疏两路"
+                        @keydown.enter.prevent="refineTopology"></el-input>
+              <el-button size="small" type="primary" plain :loading="wv.rLoading" @click="refineTopology">
+                {{ wv.rLoading ? '微调中…' : '微调更新' }}
+              </el-button>
+            </div>
 
             <div class="viz-split">
               <div class="viz-pane">
@@ -555,7 +589,10 @@
               <div class="viz-pane">
                 <div class="viz-bar">
                   <span class="viz-bar-t">预览</span>
-                  <span class="viz-note">四种格式描述的是同一张图</span>
+                  <div class="viz-acts">
+                    <span class="viz-note">四种格式描述的是同一张图</span>
+                    <el-button size="small" text @click="downloadTopoPng">下载 PNG</el-button>
+                  </div>
                 </div>
                 <div ref="topoChart" class="topo-chart"></div>
               </div>
@@ -568,12 +605,24 @@
         <div class="write-head">
           <div class="csv-row">
             <el-input v-model="wv.csv" type="textarea" :rows="4" resize="none" class="csv-input"
-                      placeholder="粘贴实验 CSV：第一行表头，第一列是横轴标签&#10;Model,BLEU,Params&#10;Transformer,28.4,65"></el-input>
+                      placeholder="支持直接粘贴 CSV、Excel 表格（TSV）或 Markdown 表格（| Col1 | Col2 |）&#10;Model,BLEU,Params&#10;Transformer,28.4,65"></el-input>
             <div class="csv-side">
-              <el-button size="small" @click="$refs.csvFile.click()">选择 CSV 文件</el-button>
-              <el-button size="small" text @click="wv.csv = sampleCsv">示例数据</el-button>
-              <input ref="csvFile" type="file" accept=".csv,.tsv,.txt" @change="onCsvFile" hidden />
+              <el-button size="small" @click="$refs.csvFile.click()">选择文件</el-button>
+              <el-button size="small" plain :disabled="!activeDoc" :loading="wv.docTablesLoading"
+                         :title="activeDoc ? '从当前打开的 PDF 中提取实验表格转为 CSV' : '请先在左侧打开一篇论文'"
+                         @click="loadDocTables">从当前论文抽表</el-button>
+              <el-button size="small" text @click="wv.csv = wv.sampleCsv">示例数据</el-button>
+              <input ref="csvFile" type="file" accept=".csv,.tsv,.txt,.md" @change="onCsvFile" hidden />
             </div>
+          </div>
+          <div class="doc-tables-bar" v-if="wv.docTables.length && activeDoc && wv.docTablesDocId === activeDoc.id">
+            <span class="dt-label">已提取 {{ wv.docTables.length }} 张表：</span>
+            <el-select v-model="wv.pickedTable" size="small" class="dt-select"
+                       placeholder="选择一张实验表填入输入框" @change="pickDocTable">
+              <el-option v-for="(t, i) in wv.docTables" :key="t.chunk_id || i"
+                         :label="`p${t.page} · ${t.title} (${t.rows}×${t.cols})`"
+                         :value="String(i)"></el-option>
+            </el-select>
           </div>
           <div class="write-actions">
             <div class="chart-opts">
@@ -598,7 +647,7 @@
         <div class="write-body">
           <div v-if="wv.cError" class="write-error">{{ wv.cError }}</div>
           <div v-if="!wv.chart" class="empty big">
-            粘贴实验 CSV → 表格 / 柱状 / 折线 / 雷达，一次给出 Mermaid、TikZ、Matplotlib、LaTeX 代码<br>
+            粘贴 CSV / Excel / Markdown 表格，或从当前论文一键抽表 → 生成 Mermaid / TikZ / Matplotlib / LaTeX 三线表（自动加粗最优值）<br>
             <small>图注由模型按数值统计撰写，写完全部数字回查原表，查不到的直接列出来</small>
           </div>
 
@@ -629,12 +678,16 @@
                 <pre class="viz-pre">{{ wv.chart.code }}</pre>
               </div>
               <div class="viz-pane">
-                <div class="viz-bar"><span class="viz-bar-t">预览</span></div>
-                <!-- 预览画的是"数据形状"，与导出格式无关：柱/线/雷达都用 ECharts 画，
-                     这样选 TikZ / Matplotlib 也能看到图，而不是只剩一行"需编译"的提示。 -->
-                <div class="viz-prev" v-if="wv.chart.kind === 'table' && wv.chart.format === 'markdown'"
-                     v-html="mdTableHtml(wv.chart.code)"></div>
-                <div class="viz-prev-hint" v-else-if="wv.chart.kind === 'table'">{{ fmtHint(wv.chart.format) }}</div>
+                <div class="viz-bar">
+                  <span class="viz-bar-t">预览</span>
+                  <div class="viz-acts">
+                    <span class="viz-note" v-if="wv.chart.kind === 'table'">{{ fmtHint(wv.chart.format) }}</span>
+                    <el-button v-else size="small" text @click="downloadChartPng">下载 PNG</el-button>
+                  </div>
+                </div>
+                <!-- 表格统一渲染真实三线表预览（LaTeX 三线表也能直观核对加粗最优值） -->
+                <div class="viz-prev" v-if="wv.chart.kind === 'table'"
+                     v-html="chartTableHtml(wv.chart)"></div>
                 <div class="viz-prev" v-else>
                   <div ref="chartChart" class="chart-chart"></div>
                 </div>
@@ -688,9 +741,31 @@
       </div>
 
       <div class="chat-list" ref="chatList">
+        <!-- 空状态引导：根据当前打开论文或已勾选多篇自动提供一键提问胶囊 -->
+        <div v-if="!messages.length && !loading" class="chat-empty-guide">
+          <div class="ceg-title">
+            {{ selection.length >= 2
+               ? `已勾选 ${selection.length} 篇文献 · 支持跨文献对比问答`
+               : (activeDoc ? `正在阅读《${(activeDoc.title || activeDoc.filename).slice(0, 36)}》` : '选择一个问题开始科研问答') }}
+          </div>
+          <div class="ceg-sub">所有回答均附原文句级锚点与数值核验，支持多轮追问与划词问 AI</div>
+          <div class="ceg-chips">
+            <button v-for="(p, idx) in quickPrompts" :key="idx" type="button" class="ceg-chip"
+                    @click="ask(p.q)">
+              <span class="ceg-chip-t">{{ p.label }}</span>
+              <span class="ceg-chip-q">{{ p.q }}</span>
+            </button>
+          </div>
+        </div>
+
         <div v-for="(m,i) in messages" :key="m.id || i" class="msg" :class="m.role">
           <div class="bubble">
-            <div v-if="m.meta" class="msg-meta">{{ m.meta }}</div>
+            <div v-if="m.meta || (m.role === 'assistant' && m.rawText)" class="msg-meta">
+              <span>{{ m.meta }}</span>
+              <button v-if="m.role === 'assistant' && (m.rawText || m._raw) && !loading"
+                      type="button" class="msg-copy" title="复制回答"
+                      @click.stop="copyText(m.rawText || m._raw, '回答')">复制</button>
+            </div>
             <div v-if="m.thinking && m.thinking.length" class="think-timeline">
               <div v-for="(t,j) in m.thinking" :key="j" class="think-step"
                    :class="{ running: t.state === 'run' }">
@@ -711,27 +786,61 @@
             </div>
             <div class="md" v-math v-html="m.html"></div>
             <div v-if="m.verify && m.verify.total" class="verify"
-                 title="只校验 [n] 指向的原文片段存在、坐标有效；不代表该片段支持这条结论——结论与证据是否相符仍需自己点开核对">
-              引用锚点：{{ m.verify.valid }}/{{ m.verify.total }} 指向真实片段
-              <span v-if="m.verify.rate < 1" class="warn">（{{ m.verify.invalid }} 处未核实）</span>
+                 title="同时校验 [n] 锚点坐标合法性与回答内关键数值/实体绑核">
+              <span>引用锚点：{{ m.verify.valid }}/{{ m.verify.total }} 指向真实片段</span>
+              <span v-if="m.verify.avl_corrected" class="verify-pill ok"
+                    :title="'AVL 已对照原文自动补正：' + (m.verify.avl_correction || '')">
+                AVL 已自纠 ✓
+              </span>
+              <span v-else-if="m.verify.bad_bindings && m.verify.bad_bindings.length" class="verify-pill warn"
+                    :title="'实体绑核异常：' + m.verify.bad_bindings.join('、')">
+                数值绑核告警（{{ m.verify.bad_bindings.slice(0, 2).join('、') }}）
+              </span>
+              <span v-else-if="m.verify.bad_numbers && m.verify.bad_numbers.length" class="verify-pill warn"
+                    :title="'以下数字未在引用原文中找到：' + m.verify.bad_numbers.join('、')">
+                {{ m.verify.bad_numbers.length }} 处数字待复核
+              </span>
+              <span v-else class="verify-pill ok">数值绑核 ✓</span>
             </div>
             <div v-if="m.trace && m.trace.length" class="trace">
               <span v-for="(t,j) in m.trace" :key="j" class="step">{{ t.agent }}</span>
             </div>
             <div v-if="m.evidence && m.evidence.length" class="evid">
               <div class="evid-title">
-                <span>原文证据 · {{ m.evidence.length }} 条</span>
+                <span>
+                  原文证据 · {{ citedEvidence(m).length }} 条已引用
+                  <template v-if="uncitedEvidence(m).length">（另 {{ uncitedEvidence(m).length }} 条候选）</template>
+                </span>
                 <span class="evid-hint">点条目跳到原文，只高亮支撑该结论的原句</span>
               </div>
               <div class="evid-list">
-                <div v-for="(e,j) in m.evidence" :key="j" class="evid-item" @click="jump(e)">
-                  <span class="evid-idx">[{{ j+1 }}]</span>
+                <div v-for="(e,j) in citedEvidence(m)" :key="'c'+j" class="evid-item is-cited" @click="jump(e)">
+                  <span class="evid-idx">[{{ e.ref_num || (j+1) }}]</span>
                   <span class="evid-page">p{{ e.page }}</span>
+                  <span class="evid-kind" v-if="e.kind === 'table' || e.kind === 'figure' || e.kind === 'formula'">
+                    {{ e.kind === 'table' ? '表' : (e.kind === 'figure' ? '图' : '公式') }}
+                  </span>
                   <span class="evid-doc" :title="e.doc_name + ' 第' + e.page + '页'">{{ e.doc_name }}</span>
                   <span class="evid-txt">{{ (e.focus && e.focus[0]) || e.text.slice(0,90) }}</span>
                   <span class="evid-focus" v-if="e.focus && e.focus.length"
                         :title="'已定位到支撑这句结论的原句，点击只高亮该句'">关键句</span>
                 </div>
+                <template v-if="uncitedEvidence(m).length">
+                  <button type="button" class="evid-more-btn" @click="m.showAllEv = !m.showAllEv">
+                    {{ m.showAllEv ? '收起未引用的候选片段' : `展开其余 ${uncitedEvidence(m).length} 条候选检索片段` }}
+                  </button>
+                  <template v-if="m.showAllEv">
+                    <div v-for="(e,j) in uncitedEvidence(m)" :key="'u'+j" class="evid-item is-cand" @click="jump(e)">
+                      <span class="evid-idx">[{{ e.ref_num || (j+1) }}]</span>
+                      <span class="evid-page">p{{ e.page }}</span>
+                      <span class="evid-kind" v-if="e.kind === 'table' || e.kind === 'figure' || e.kind === 'formula'">
+                        {{ e.kind === 'table' ? '表' : (e.kind === 'figure' ? '图' : '公式') }}
+                      </span>
+                      <span class="evid-doc" :title="e.doc_name + ' 第' + e.page + '页'">{{ e.doc_name }}</span>
+                      <span class="evid-txt">{{ (e.focus && e.focus[0]) || e.text.slice(0,90) }}</span>
+                    </div>
+                  </template>
+                </template>
               </div>
             </div>
           </div>
@@ -760,8 +869,9 @@
                 @click="toggleThink()">
           <span class="think-dot"></span>{{ (thinkDeep && askRoute !== "local") ? "深思" : "快速" }}
         </button>
-        <el-input v-model="question" placeholder="问点什么…（Enter 发送）" @keyup.enter="ask()" :disabled="loading"></el-input>
-        <el-button type="primary" :loading="loading" @click="ask()">发送</el-button>
+        <el-input v-model="question" placeholder="问点什么…（支持多轮追问，Enter 发送）" @keyup.enter="ask()" :disabled="loading"></el-input>
+        <el-button v-if="loading" type="danger" plain @click="stopAsk()">停止</el-button>
+        <el-button v-else type="primary" @click="ask()">发送</el-button>
       </div>
     </section>
   </div>
@@ -1082,14 +1192,18 @@
               @pointerdown.stop @click="sel.visible = false">×</button>
     </div>
     <div class="sel-body">
-      <el-button v-if="!sel.zh" size="small" type="primary" :loading="sel.loading"
-                 @click="translateSelection">翻译这段</el-button>
+      <div v-if="!sel.zh" class="sel-acts">
+        <el-button size="small" type="primary" :loading="sel.loading"
+                   @click="translateSelection">翻译这段</el-button>
+        <el-button size="small" plain @click="askAboutSelection">问 AI</el-button>
+      </div>
       <template v-else>
         <div class="sel-src">{{ sel.src.length > 110 ? sel.src.slice(0, 110) + '…' : sel.src }}</div>
         <div class="sel-zh">{{ sel.zh }}</div>
         <div class="sel-foot">
           <span v-if="sel.truncated">文本较长，仅译前 4000 字符</span>
           <span v-else class="sel-tip">拖动标题栏可移开</span>
+          <el-button size="small" text class="sel-ask-btn" @click="askAboutSelection">结合全文问 AI →</el-button>
         </div>
       </template>
     </div>
@@ -1118,6 +1232,16 @@
     <div class="cite-pop-foot">
       <el-button text size="small" @click="openRefEntry(citePop)">跳到该条并高亮</el-button>
     </div>
+  </div>
+
+  <!-- 回答正文内 [pN ▸] 锚点悬停预览气泡：鼠标移到引用徽标直接预览原句与页码 -->
+  <div v-if="anchorPop.visible" class="anchor-pop" :style="anchorPop.style">
+    <div class="anchor-pop-head">
+      <span class="anchor-pop-pg">p{{ anchorPop.page }}</span>
+      <span class="anchor-pop-doc">{{ anchorPop.docName }}</span>
+    </div>
+    <div class="anchor-pop-txt">{{ anchorPop.text }}</div>
+    <div class="anchor-pop-hint">点击徽标跳转并句级高亮原文</div>
   </div>
 
   <!-- 悬停翻译浮层（官方 1.3.3.1）：跟着光标，永不拦截鼠标事件。
@@ -1177,6 +1301,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=81"></script>
+<script defer src="/static/app.js?v=84"></script>
 </body>
 </html>

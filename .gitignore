@@ -77,6 +77,7 @@ data/cache/
 # 评测/实验中间产物：脚本可重算，体积大（ab_local_vec.npy 单文件 55MB），不进仓库
 data/*.npy
 data/bench_*.json
+data/eval_*.json
 data/ab_embed.json
 data/sections_diff.txt
 *.bak-*
