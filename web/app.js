@@ -166,10 +166,16 @@ function mdToHtml(md) {
 
 /* ---------- 句级精确高亮：用词级文本层把一句话还原成"贴着行"的几个小框 ---------- */
 
-// 词形归一：只比字母数字。原文里 "state-of-the-art," 与检索文本里
-// "state-of-the-art" 必须归一成同一个 token，否则整句对不上。
+// 词形归一：保留字母、数字与汉字，展开 PDF 常见连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ）。
 function normTok(s) {
-  return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return String(s || "")
+    .replace(/\ufb00/g, "ff")
+    .replace(/\ufb01/g, "fi")
+    .replace(/\ufb02/g, "fl")
+    .replace(/\ufb03/g, "ffi")
+    .replace(/\ufb04/g, "ffl")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fff]+/g, "");
 }
 
 /**
@@ -315,8 +321,8 @@ const app = createApp({
       // 悬停翻译（官方 1.3.3.1）：默认关，打开后鼠标停 0.4 秒译整句。
       // cache 是为了"同一句反复悬停不重复请求"——一页读下来常见句子会被来回扫。
       // rects：当前悬停那一句在页面上的矩形（按行拆），用来把原句框出来
-      hover: { on: false, visible: false, loading: false, src: "", zh: "", style: {},
-               timer: null, cache: {}, si: null, rects: [] },
+      hover: { on: false, visible: false, loading: false, src: "", zh: "", note: "", style: {},
+               timer: null, hideTimer: null, cache: {}, si: null, rects: [], crossPage: 0, crossRects: [] },
       // 中文译本（官方 1.3.3.2）：读 translations 缓存拼 Markdown，可预览可下载
       zh: {
         visible: false, loading: false, markdown: "", chars: 0, total: 0,
@@ -352,8 +358,17 @@ const app = createApp({
         refLoading: false, refItems: [], refSelected: [], refTotal: 0, refMatched: 0,
         job: null, jobTimer: null,
         recLoading: false, recItems: [], recTopics: [], recDays: 180, recNote: "",
+        userId: "default",
+        users: [
+          { id: "default", label: "默认研究者", like: 0, dislike: 0, click: 0 },
+          { id: "nlp_researcher", label: "NLP / 大模型研究者", like: 0, dislike: 0, click: 0 },
+          { id: "multimodal_researcher", label: "多模态研究者", like: 0, dislike: 0, click: 0 },
+          { id: "agent_researcher", label: "Agent / RAG 研究者", like: 0, dislike: 0, click: 0 },
+        ],
+        cfActive: false,
         importing: "",
       },
+      formulaLatex: {},
       // 整篇中译英（官方 1.6.4）：后台任务 + 轮询，产出 Markdown
       en: {
         visible: false, running: false, done: 0, total: 0, error: "",
@@ -820,18 +835,36 @@ const app = createApp({
       }, 1500);
     },
 
+    async loadDiscUsers() {
+      try {
+        const r = await fetch("/api/discover/users").then((x) => x.json());
+        if (r && Array.isArray(r.users) && r.users.length) {
+          this.disc.users = r.users;
+        }
+      } catch (e) {
+        /* 忽略加载失败，保留内置预设列表 */
+      }
+    },
+
+    onDiscUserChange() {
+      this.loadRec();
+    },
+
     async loadRec() {
       if (this.disc.recLoading) return;
       this.disc.recLoading = true;
       this.disc.recNote = "";
+      this.loadDiscUsers();
       try {
         // 不传 doc_id：以「当前打开的那篇」作种子会把主题收窄到单篇（BERT 种子实测 12 条候选
         // 过完关键词/领域/语义三道闸只剩 1 条），三档时间窗都只剩零星结果。
-        // 全库兴趣画像才是「新论文推荐」该有的语义：覆盖 36 篇的共同方向。
-        const q = `limit=6&days=${this.disc.recDays}`;
+        // 全库兴趣画像 + 多用户 User-CF 才是「新论文推荐」该有的语义。
+        const uid = encodeURIComponent(this.disc.userId || "default");
+        const q = `limit=6&days=${this.disc.recDays}&user_id=${uid}`;
         const r = await fetch(`/api/discover/recommend?${q}`).then((x) => x.json());
         this.disc.recItems = r.items || [];
         this.disc.recTopics = r.topics || [];
+        this.disc.cfActive = !!r.cf_active;
         this.disc.recNote = r.note || r.error || "";
       } catch (e) {
         this.disc.recNote = "推荐加载失败，检查网络后重试";
@@ -845,14 +878,20 @@ const app = createApp({
         await fetch("/api/discover/feedback", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ arxiv_id: it.arxiv_id, action, reason: it.reason || "" }),
+          body: JSON.stringify({
+            arxiv_id: it.arxiv_id,
+            action,
+            reason: it.reason || "",
+            user_id: this.disc.userId || "default",
+          }),
         });
+        this.loadDiscUsers();
         if (action === "like") {
           it.liked = true;
-          ElementPlus.ElMessage.success("已记录，下次推荐会更多这类方向");
+          ElementPlus.ElMessage.success("已记录到当前研究者画像，下次推荐将结合 User-CF 加权");
         } else {
           this.disc.recItems = this.disc.recItems.filter((x) => x.arxiv_id !== it.arxiv_id);
-          ElementPlus.ElMessage.info("已隐藏，这类方向会减少");
+          ElementPlus.ElMessage.info("已为当前研究者隐藏该方向（不影响其他账号）");
         }
       } catch (e) {
         ElementPlus.ElMessage.error("反馈提交失败");
@@ -1227,9 +1266,31 @@ const app = createApp({
 
     flashSection(s, page) {
       clearTimeout(this._secFlashTimer);
-      const ms = Number(localStorage.getItem("sciagent.secFlashMs")) || 1000;
+      const ms = Number(localStorage.getItem("sciagent.secFlashMs")) || 1200;
       const words = this.page === page && this.tl.page === page ? this.tl.words : [];
-      const hit = words.length ? this.matchSectionWords(words, s.title) : [];
+      let hit = [];
+      // 优先使用服务端精准定位的多行 bbox：彻底避免多行标题/双栏/图注同名子串误高亮
+      if (Array.isArray(s.bbox) && s.bbox.length === 4) {
+        const [bx0, by0, bx1, by1] = s.bbox.map(Number);
+        if (bx1 > bx0 && by1 > by0) {
+          if (words.length) {
+            hit = words.filter((w) => {
+              const cx = w.x + (w.w || 0) / 2;
+              const cy = w.y + (w.h || 0) / 2;
+              return cx >= bx0 - 4 && cx <= bx1 + 4 && cy >= by0 - 4 && cy <= by1 + 4;
+            });
+          } else {
+            // 扫描件或无文本层时，直接用服务端 bbox 在页图上画临时高亮框
+            this.highlights = [{ page, bbox: [bx0, by0, bx1, by1], label: s.title }];
+            this.scrollToPage(page);
+            this._secFlashTimer = setTimeout(() => { this.highlights = []; }, ms);
+            return;
+          }
+        }
+      }
+      if (!hit.length && words.length) {
+        hit = this.matchSectionWords(words, s.title);
+      }
       if (hit.length) {
         hit.forEach((w) => { w.secflash = true; });
         this.centerOnFlash(ms);
@@ -1238,7 +1299,7 @@ const app = createApp({
         }, ms);
         return;
       }
-      // 没有文字层：整页描边闪一下，至少让读者知道"跳到这一页了"
+      // 实在定位不到：整页描边闪一下，绝不盲猜正文里的同名子串
       this.scrollToPage(page);
       this.secFlashPage = 0;
       this.$nextTick(() => {
@@ -1286,62 +1347,112 @@ const app = createApp({
       this._scrollLock = Date.now() + holdMs + 200;
     },
 
-    /// 在页面词层里找出"标题那一行"，返回该行的词数组。
+    /// 兜底：在页面词层里按栏用 1–4 行多行滑窗找出标题（去掉旧版 8 字符盲猜，杜绝误高亮正文）。
     matchSectionWords(words, title) {
-      const norm = (t) => String(t || "").replace(/\s+/g, "").toLowerCase();
-      const target = norm(title);
-      if (!target) return [];
+      const normAlnum = (t) =>
+        String(t || "")
+          .replace(/\ufb01/g, "fi")
+          .replace(/\ufb02/g, "fl")
+          .replace(/[^a-zA-Z0-9\u4e00-\u9fff]+/g, "")
+          .toLowerCase();
+      const target = normAlnum(title);
+      if (target.length < 2) return [];
+      const coreTitle = String(title || "").replace(
+        /^\s*(?:\d{1,2}(?:\.\d{1,2}){0,3}|[A-Z](?:\.\d{1,2}){0,3}|[IVXLCDM]{1,5})\.?\s+/,
+        ""
+      );
+      const targetCore = normAlnum(coreTitle);
+      const targets = [target];
+      if (targetCore && targetCore !== target && targetCore.length >= 3) targets.push(targetCore);
+
       const PH = this.tl.H || 792;
-      const lines = [];
+      const PW = this.tl.W || 612;
+      const rows = [];
       for (const w of words) {
-        // 同一个视觉行：y 相差小于 3pt。竖排/水印词（h 很大）不参与匹配。
         if (w.h > 40) continue;
-        let line = lines.find((l) => Math.abs(l.y - w.y) < 3);
-        if (!line) { line = { y: w.y, words: [] }; lines.push(line); }
-        line.words.push(w);
+        let row = rows.find((r) => Math.abs(r.y - w.y) < 3);
+        if (!row) { row = { y: w.y, words: [] }; rows.push(row); }
+        row.words.push(w);
       }
+      const lines = [];
+      const colGap = Math.max(16, PW * 0.028);
+      for (const r of rows) {
+        r.words.sort((a, b) => a.x - b.x);
+        let seg = [r.words[0]];
+        for (let i = 1; i < r.words.length; i++) {
+          const prev = r.words[i - 1];
+          const cur = r.words[i];
+          const prevRight = prev.x + (prev.w || 0);
+          if (cur.x - prevRight > colGap) {
+            lines.push({ y: r.y, words: seg });
+            seg = [cur];
+          } else {
+            seg.push(cur);
+          }
+        }
+        if (seg.length) lines.push({ y: r.y, words: seg });
+      }
+      const mid = PW * 0.5;
       for (const l of lines) {
-        l.words.sort((a, b) => a.x - b.x);
-        l.text = norm(l.words.map((w) => w.t).join(""));
-        // 字号取该行词高中的中位数，用来在多个候选里挑"最像标题"的那个
+        l.x0 = l.words[0].x;
+        const last = l.words[l.words.length - 1];
+        l.x1 = last.x + (last.w || 0);
+        l.y0 = Math.min(...l.words.map((w) => w.y));
+        l.y1 = Math.max(...l.words.map((w) => w.y + (w.h || 10)));
+        l.col = l.x0 < mid - 20 && l.x1 > mid + 20 ? 0 : (l.x0 + l.x1) * 0.5 < mid ? 1 : 2;
+        l.text = normAlnum(l.words.map((w) => w.t).join(""));
         const hs = l.words.map((w) => w.h).sort((a, b) => a - b);
         l.size = hs[Math.floor(hs.length / 2)] || 0;
-        // 页眉/页脚：书里每页顶部都印着"当前小节名 + 页码"，和小节标题**完全同名**。
-        // 不排除的话，点 1.2 会高亮到页眉那一条，正文里的真标题反而没亮（实测踩到）。
-        // 阈值放到 13%：这本书的页眉在 y≈108pt，比 9%（71pt）还低一点。
-        l.band = l.y < PH * 0.13 || l.y > PH * 0.94;
+        l.band = l.y0 < PH * 0.11 || l.y1 > PH * 0.94;
       }
-      // 先整行匹配；书名/期刊名里标题常带页码或连字符，再退一步用前 8 个字符
-      const keys = [target];
-      if (target.length > 8) keys.push(target.slice(0, 8));
-      for (const k of keys) {
-        if (k.length < 2) continue;
-        const cands = [];
-        for (const l of lines) {
-          const at = l.text.indexOf(k);
-          if (at < 0) continue;
-          cands.push({ line: l, at, exact: l.text === target });
+      lines.sort((a, b) => (a.col - b.col) || (a.y0 - b.y0) || (a.x0 - b.x0));
+
+      const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const cands = [];
+      for (let i = 0; i < lines.length; i++) {
+        const win = [lines[i]];
+        let winText = lines[i].text;
+        for (let span = 1; span <= 4; span++) {
+          if (span > 1) {
+            const j = i + span - 1;
+            if (j >= lines.length) break;
+            const prev = win[win.length - 1];
+            const nxt = lines[j];
+            if (nxt.col !== prev.col) break;
+            const lh = Math.max(prev.y1 - prev.y0, prev.size, 8);
+            const vgap = nxt.y0 - prev.y1;
+            if (vgap < -4 || vgap > Math.max(16, lh * 1.9)) break;
+            win.push(nxt);
+            winText += nxt.text;
+          }
+          if (!winText) continue;
+          let matched = null;
+          let at = -1;
+          for (const t of targets) {
+            const pos = winText.indexOf(t);
+            if (pos >= 0) { matched = t; at = pos; break; }
+          }
+          if (!matched) continue;
+          if (span > 1 && (win[0].text.includes(matched) || win[win.length - 1].text.includes(matched))) {
+            continue;
+          }
+          const numExact = new RegExp(
+            "^(?:\\d{1,2}(?:\\.\\d{1,2}){0,3}|[a-z](?:\\.\\d{1,2}){0,3}|[ivxlcdm]{1,5})" + escRe(matched) + "$"
+          ).test(winText);
+          const exact = winText === matched || numExact;
+          const coverage = matched.length / Math.max(winText.length, 1);
+          // 拒绝低覆盖率正文误命中（比如在长句中间只命中 "appendix" / "method"）
+          if (!exact && coverage < 0.45) continue;
+          const inBand = win.some((l) => l.band);
+          const avgSize = win.reduce((s, l) => s + l.size, 0) / win.length;
+          const score = (inBand ? -500 : 0) + (exact ? 1000 : 0) + coverage * 240 + (at <= 6 ? 80 : 0) + avgSize * 5 - (span - 1) * 4;
+          cands.push({ win, exact, score });
         }
-        if (!cands.length) continue;
-        // 排序：先排除页眉页脚 → 字号大的优先（标题总比正文大）→ 整行精确命中优先
-        cands.sort((a, b) => (a.line.band - b.line.band)
-          || (b.line.size - a.line.size)
-          || ((b.exact ? 1 : 0) - (a.exact ? 1 : 0)));
-        const best = cands[0];
-        const l = best.line;
-        // 只点亮标题那几个词：中文期刊常把"正文 + 小节标题"排在同一行，
-        // 整行涂色会连半句正文一起染黄，看起来像误选。
-        let acc = 0;
-        const sel = [];
-        for (const w of l.words) {
-          const t = norm(w.t);
-          const start = acc;
-          acc += t.length;
-          if (acc > best.at && start < best.at + k.length) sel.push(w);
-        }
-        return sel.length ? sel : l.words;
       }
-      return [];
+      if (!cands.length) return [];
+      cands.sort((a, b) => b.score - a.score);
+      if (cands[0].score < 180) return [];
+      return cands[0].win.flatMap((l) => l.words);
     },
 
     scrollToPage(p, smooth = true) {
@@ -1380,6 +1491,7 @@ const app = createApp({
           this.highlights = [];
           this.sel.visible = false;
           this.citePop.visible = false;
+          this.hideHover(true);
           // 文本层只跟当前页，切页才请求；滚动中连续请求会被"页码对不上就丢弃"挡掉
           this.loadTextLayer();
         }
@@ -1417,20 +1529,45 @@ const app = createApp({
         return;
       }
       const page = this.page;
+      if (!this._tlSentsCache) this._tlSentsCache = {};
+      const ck = `${doc.id}:${page}`;
+      const hit = this._tlSentsCache[ck];
+      if (hit && hit.words) {
+        hit.words.forEach((w) => { w.secflash = false; });
+        this.tl = {
+          words: hit.words,
+          sents: hit.sents,
+          loaded: true,
+          scale: this.tl.scale || 1,
+          W: hit.W,
+          H: hit.H,
+          page,
+          zhLoading: false,
+        };
+        this.$nextTick(() => this.syncTextScale());
+        this.prestitchCrossPage(doc.id, page, hit.sents);
+        return;
+      }
       this.tl = { words: [], sents: [], loaded: false, scale: this.tl.scale || 1, W: 0, H: 0, page, zhLoading: false };
       try {
         const r = await fetch(`/api/documents/${doc.id}/page/${page}/text`).then((x) => x.json());
         // 快速翻页时旧请求可能后到：页码或文献对不上就丢弃，否则会出现"第 5 页的
         // 文字叠在第 6 页图上"，比没有文本层更糟。
         if (this.page !== page || !this.activeDoc || this.activeDoc.id !== doc.id) return;
-        this.tl.W = r.width || 612;
-        this.tl.H = r.height || 792;
-        this.tl.words = (r.words || []).map((w) => this.makeWord(w));
-        // 悬停翻译要的是"整句"，不是单个词。句子在这里一次性切好，
-        // 悬停时只做一次数组取值——否则每次 mouseenter 都要重扫 200 个词。
-        this.tl.sents = this.buildSentences(this.tl.words);
+        const W = r.width || 612;
+        const H = r.height || 792;
+        const words = (r.words || []).map((w) => this.makeWord(w));
+        const sents = this.buildSentences(words, W, H);
+        if (Object.keys(this._tlSentsCache).length > 80) this._tlSentsCache = {};
+        this._tlSentsCache[ck] = { words, sents, W, H };
+        this.tl.W = W;
+        this.tl.H = H;
+        this.tl.words = words;
+        this.tl.sents = sents;
         this.tl.loaded = true;
         this.$nextTick(() => this.syncTextScale());
+        // 后台预拼接跨页整句：不阻塞渲染，鼠标移到页尾/页首时 0 延迟直接拿到完整句
+        this.prestitchCrossPage(doc.id, page, sents);
       } catch (e) {
         console.warn("文本层加载失败", e);
         this.tl.loaded = true;
@@ -1562,42 +1699,101 @@ const app = createApp({
      * 为什么在前端切而不是后端：句子只服务于悬停，和检索、锚点无关；
      * 放在这里就不用改文本层接口，也不会让"页码/坐标"这套契约多一个字段。
      */
-    buildSentences(words) {
+    buildSentences(words, pageW, pageH) {
       const sents = [];
-      // 这些缩写后面跟句点时不是句子结束，切错了译文会缺主语
-      const ABBR = /(?:e\.g|i\.e|et al|fig|eq|tab|sec|ref|vs|no|cf|approx|resp|dr|prof)\.$/i;
-      // 节标题是天然的句子边界：作者列表用逗号分隔、整段没有句号，
-      // 不切的话"作者行 + Abstract + 第一句"会粘成一大段，悬停作者名就译出几百字
-      const HEADS = /^(Abstract|Introduction|Related\s+Work|Background|Methods?|Experiments?|Results?|Discussion|Conclusions?|References|Appendix|Acknowledg\w*)$/i;
+      // 缩写尾匹配作用于整段累积文本 buf，正确覆盖 "et al." / "Table." / "Fig." / "Sec." / "Eq." / "e.g." / "i.e." / "vs." 等
+      const ABBR_END = /(?:^|[\s(\[])(?:e\.g|i\.e|et\s+al|al|fig|figs|figure|eq|eqs|tab|table|sec|secs|section|ref|refs|vs|v\.s|no|nos|cf|approx|resp|dr|prof|mr|mrs|ms|etc|inc|ltd|corp|dept|univ|vol|pp|p|ch|art|app|alg|thm|lem|prop|cor|def|ex|st|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$/i;
+      // 独立节标题/图注边界：只认「新起一行」且「首字母大写」的节名，绝不误切句中小写词 "results" / "methods" / "discussion"
+      const HEAD_LINE = /^(?:Abstract|Introduction|Background|Related|Methods?|Methodology|Approach|Experiments?|Experimental|Evaluation|Results?|Discussion|Conclusions?|Limitations?|References|Bibliography|Appendix|Acknowledg\w*|Figure|Fig\.|Table|Algorithm)$/;
+      const PW = pageW || this.tl.W || 612;
+      const PH = pageH || this.tl.H || 792;
       let cur = [];
       let buf = "";
       // 行高中位数：用来判断"下一行"是继续同一段，还是跳到了另一段/另一栏。
-      // 后端已经按（栏, y, x）给了阅读顺序，这里只负责在坐标跳变处断开，
-      // 不再让"正文最后一句 + 页脚人名"粘成一条。
-      const hs = words.map((w) => w.h).filter((h) => h > 0).sort((a, b) => a - b);
+      const hs = words.map((w) => w.h).filter((h) => h > 0 && h < 36).sort((a, b) => a - b);
       const hMed = hs.length ? hs[Math.floor(hs.length / 2)] : 10;
+
+      // 孤立页码只在同一视觉行没有其他词时才跳过（避免误删顶行正文里的 "Fig. 6" / "300 epochs"）
+      const isIsolatedRow = (idx) => {
+        const w = words[idx];
+        for (let k = Math.max(0, idx - 6); k < Math.min(words.length, idx + 7); k++) {
+          if (k !== idx && Math.abs(words[k].y - w.y) <= Math.max(4, hMed * 0.45)) return false;
+        }
+        return true;
+      };
+
+      // 识别侧边竖排水印词（如左页边旋转 90° 的 "arXiv:2106.02277v1 [cs.CV] 4 Jun 2021"）
+      // 以及页顶/页底孤立页码（如页脚的 "4"），避免它们截断跨页整句拼接。
+      const isIgnored = (w, idx) => {
+        if (!w) return true;
+        if (w.h > Math.max(18, hMed * 1.8) && w.h > (w.w || 1) * 1.05) return true;
+        if ((w.x + (w.w || 0)) < PW * 0.08 && (/^arXiv:/i.test(w.t) || w.h > hMed * 1.6)) return true;
+        if (PH > 200 && (w.y > PH * 0.90 || (w.y + w.h) < PH * 0.055) && /^\d{1,4}$/.test(w.t) && w.w < 36 && isIsolatedRow(idx)) {
+          return true;
+        }
+        return false;
+      };
+
       let lastY = null;
+      let lastRight = null;
+      let lastH = null;
       const flush = () => {
         if (!cur.length) return;
-        sents.push({ text: buf.trim(), idx: cur.slice() });
+        const y0 = Math.min(...cur.map((idx) => words[idx].y));
+        const y1 = Math.max(...cur.map((idx) => words[idx].y + words[idx].h));
+        sents.push({ text: buf.trim(), idx: cur.slice(), y0, y1 });
         cur = [];
         buf = "";
         lastY = null;
+        lastRight = null;
+        lastH = null;
       };
       words.forEach((w, i) => {
+        w.si = null;
+        if (isIgnored(w, i)) {
+          flush();
+          return;
+        }
+        let sameLine = false;
         if (cur.length && lastY != null) {
           const dy = w.y - lastY;
-          // 回到上方 = 换栏或换块；往下跳超过 2.4 行 = 换段。两者都不该跨句拼接
-          if (dy < -hMed * 0.6 || dy > hMed * 2.4) flush();
+          sameLine = Math.abs(dy) <= hMed * 0.6;
+          // 回到上方 = 换栏或换块；往下跳超过 2.4 行 = 换段；同行超大水平跳变 = 跨栏/边注
+          if (dy < -hMed * 0.6 || dy > hMed * 2.4 || (sameLine && lastRight != null && (w.x - lastRight) > Math.max(45, PW * 0.08))) {
+            flush();
+            sameLine = false;
+          }
+          // 换行且字号明显突变（正文→大号标题或标题→正文）
+          if (cur.length && !sameLine && lastH != null && Math.abs(w.h - lastH) > Math.max(2.2, hMed * 0.25) && w.h >= hMed * 0.9 && lastH >= hMed * 0.9) {
+            flush();
+          }
         }
-        if (cur.length && buf.length > 30 && HEADS.test(w.t)) flush();
+        // 只在新行行首遇到首字母大写的节标题/图注（且前段已有正文或仅为子图标号如 "(c)"）才切分
+        if (cur.length && !sameLine && HEAD_LINE.test(w.t)) {
+          const prevSubfig = /^(?:\([a-h]\)\s*)+$/i.test(buf.trim());
+          if (prevSubfig || buf.length > 25) flush();
+        }
         cur.push(i);
-        buf += (buf ? " " : "") + w.t;
+        // 跨行连字符断词合并后再送翻译（"in-" + 换行 + "spired" → "inspired"）
+        if (buf.length >= 2 && /[a-z]-$/.test(buf) && /^[a-z]/.test(w.t) && lastY != null && (w.y - lastY) > hMed * 0.4) {
+          buf = buf.slice(0, -1) + w.t;
+        } else {
+          buf += (buf ? " " : "") + w.t;
+        }
         lastY = w.y;
-        const ends = /[.?!]$/.test(w.t) && !ABBR.test(w.t);
-        // 240 字符封顶：超长"句子"多半是作者列表、表格行或断句失败的整段，
-        // 一次送去翻译既慢又贵，译出来也不准
-        if (ends || buf.length > 240) flush();
+        lastRight = w.x + (w.w || 0);
+        lastH = w.h;
+
+        const nextW = words[i + 1];
+        const endsPunct = /[.?!。！？]["'”’)\]]*$/.test(w.t);
+        const isAbbr = ABBR_END.test(buf) || /(?:^|\s)[A-Z]\.$/.test(buf);
+        // 句号后同行紧跟小写词、引用编号 [7] 或表子编号 4b) 时不是句末
+        const nextContinues = nextW && Math.abs(nextW.y - w.y) <= hMed * 0.6 && /^(?:[a-z]|\[\d|\d+[a-z]?\))/.test(nextW.t);
+        const ends = endsPunct && !isAbbr && !nextContinues;
+        // 学术长句常见 260–420 字：超过 320 字时优先在分号/冒号子句边界切分，
+        // 绝不在 "while still | enjoying" 这种词组中间腰斩；560 字才硬封顶。
+        const clauseBreak = buf.length > 320 && /[;；:：]$/.test(w.t);
+        if (ends || clauseBreak || buf.length > 560) flush();
       });
       flush();
       sents.forEach((s, si) => s.idx.forEach((i) => { words[i].si = si; }));
@@ -1610,33 +1806,229 @@ const app = createApp({
       if (w.cite) return;
       const sents = this.tl.sents || [];
       const sent = w.si != null ? sents[w.si] : null;
-      if (!sent || !sent.text || sent.text.length < 8) return;
+      const effText = sent ? (sent.fullText || sent.text || "") : "";
+      if (!sent || !effText || effText.length < 8) return;
       // 目录行（点线 + 页码）、表格碎片（字母占比过低）译出来没有意义，
       // 直接不弹：这类行以前会占着整个浮层，看起来像"选错句"
-      if (/\.{4,}|…{2,}/.test(sent.text)) return;
-      const letters = (sent.text.match(/[A-Za-z\u4e00-\u9fff]/g) || []).length;
-      if (letters / sent.text.length < 0.45) return;
+      if (/\.{4,}|…{2,}/.test(effText)) return;
+      const letters = (effText.match(/[A-Za-z\u4e00-\u9fff]/g) || []).length;
+      if (letters / effText.length < 0.45) return;
+
+      clearTimeout(this.hover.hideTimer);
+      // 鼠标在同一句话的不同单词间移动时，保持高亮与浮层稳定，不反复重置 380ms 计时器（消除卡顿感）
+      if (this.hover.si === w.si && (this.hover.visible || this.hover.loading || this.hover.timer)) {
+        return;
+      }
 
       // 高亮立刻给，不跟着 380ms 的翻译延迟：先告诉用户"要译的是这句"，
       // 再出译文，比等译文出来才标位置更符合"悬停即定位"的直觉
       if (this.hover.si !== w.si) {
         this.hover.si = w.si;
         this.hover.rects = this.sentenceRects(w.si);
+        // 若已预拼接跨页整句，立刻同步点亮相邻页的另一半句子
+        this.hover.crossPage = sent.crossPage || 0;
+        this.hover.crossRects = sent.crossRects || [];
+        // 切换到新句子时立刻收起上一句旧浮层，避免旧译文残留造成"卡住"错觉
+        this.hover.visible = false;
+        this.hover.loading = false;
+        this.hover.note = "";
       }
 
       clearTimeout(this.hover.timer);
+      const targetSi = w.si;
+      const cx = ev.clientX;
+      const cy = ev.clientY;
       // 380ms 是实测手感的上限：再短会在移动鼠标时连环触发，
       // 再长用户会以为没反应
-      this.hover.timer = setTimeout(
-        () => this.translateHover(sent.text, ev.clientX, ev.clientY),
-        380
-      );
+      this.hover.timer = setTimeout(async () => {
+        this.hover.timer = null;
+        if (this.hover.si !== targetSi) return;
+        let text = sent.fullText || sent.text;
+        let note = sent.crossNote || "";
+        if (!sent.crossChecked && (targetSi === 0 || targetSi === sents.length - 1)) {
+          const resolved = await this.resolveCrossPageSentence(targetSi, sents);
+          if (this.hover.si !== targetSi) return;
+          text = resolved.text || text;
+          note = resolved.note || note;
+          if (resolved.crossPage && resolved.crossRects) {
+            sent.crossChecked = true;
+            sent.fullText = text;
+            sent.crossNote = note;
+            sent.crossPage = resolved.crossPage;
+            sent.crossRects = resolved.crossRects;
+            this.hover.crossPage = resolved.crossPage;
+            this.hover.crossRects = resolved.crossRects;
+          }
+        }
+        this.translateHover(text, cx, cy, note);
+      }, 380);
+    },
+
+    async prestitchCrossPage(docId, pageNo, sents) {
+      if (!docId || !sents || !sents.length) return;
+      const lastIdx = sents.length - 1;
+      // 仅当页尾未完结或页首像续接时才异步预取相邻页，平时 0 额外请求
+      const last = sents[lastIdx];
+      if (last && !last.crossChecked && pageNo < this.pageCount && this._isIncompleteEnd(last.text)) {
+        const res = await this.resolveCrossPageSentence(lastIdx, sents, docId, pageNo);
+        last.crossChecked = true;
+        if (res && res.note) {
+          last.fullText = res.text;
+          last.crossNote = res.note;
+          last.crossPage = res.crossPage || 0;
+          last.crossRects = res.crossRects || [];
+          if (this.page === pageNo && this.hover.si === lastIdx) {
+            this.hover.crossPage = last.crossPage;
+            this.hover.crossRects = last.crossRects;
+          }
+        }
+      }
+      const first = sents[0];
+      if (first && !first.crossChecked && pageNo > 1 && this._isContinuationStart(first.text)) {
+        const res = await this.resolveCrossPageSentence(0, sents, docId, pageNo);
+        first.crossChecked = true;
+        if (res && res.note) {
+          first.fullText = res.text;
+          first.crossNote = res.note;
+          first.crossPage = res.crossPage || 0;
+          first.crossRects = res.crossRects || [];
+          if (this.page === pageNo && this.hover.si === 0) {
+            this.hover.crossPage = first.crossPage;
+            this.hover.crossRects = first.crossRects;
+          }
+        }
+      }
+    },
+
+    /** 计算相邻页某一句的百分比行矩形，用于跨页整句在两页同步高亮。 */
+    sentencePctRects(words, sentIdx, W, H) {
+      const ws = (words || []).filter((w) => w.si === sentIdx);
+      if (!ws.length || !W || !H) return [];
+      const rows = [];
+      ws.forEach((w) => {
+        const row = rows.find((r) => Math.abs(r.y - w.y) < Math.max(3, w.h * 0.5));
+        if (row) {
+          row.words.push(w);
+          row.y = Math.min(row.y, w.y);
+        } else {
+          rows.push({ y: w.y, words: [w] });
+        }
+      });
+      return rows.map((r) => {
+        const x0 = Math.max(0, Math.min(...r.words.map((w) => w.x)) - 1);
+        const x1 = Math.min(W, Math.max(...r.words.map((w) => w.x + w.w)) + 1);
+        const y0 = Math.max(0, Math.min(...r.words.map((w) => w.y)) - 1);
+        const y1 = Math.min(H, Math.max(...r.words.map((w) => w.y + w.h)) + 1);
+        return {
+          left: ((x0 / W) * 100).toFixed(3) + "%",
+          top: ((y0 / H) * 100).toFixed(3) + "%",
+          width: (((x1 - x0) / W) * 100).toFixed(3) + "%",
+          height: (((y1 - y0) / H) * 100).toFixed(3) + "%",
+        };
+      });
+    },
+
+    _isIncompleteEnd(t) {
+      const s = String(t || "").trim();
+      if (s.length < 2 || /[.?!。！？:：]$/.test(s)) return false;
+      if (!/[A-Za-z\u4e00-\u9fff]/.test(s)) return false;
+      // 排除独立章节号/标题/图注编号，避免把页底孤立标题拼进下一页正文
+      if (/^(?:\d+(?:\.\d+)*|[A-Z]\.|Figure\s+\d|Table\s+\d|Abstract|Introduction|Conclusion|References)$/i.test(s)) {
+        return false;
+      }
+      return true;
+    },
+
+    _isContinuationStart(t) {
+      const s = String(t || "").trim();
+      return s.length >= 2 && (/^[a-z]/.test(s) || /^[,;)\]]/.test(s) || /^[\u4e00-\u9fff]/.test(s));
+    },
+
+    async fetchPageSents(docId, pageNo) {
+      if (!docId || pageNo < 1 || pageNo > this.pageCount) return null;
+      if (!this._tlSentsCache) this._tlSentsCache = {};
+      const ck = `${docId}:${pageNo}`;
+      if (this._tlSentsCache[ck]) return this._tlSentsCache[ck];
+      try {
+        const r = await fetch(`/api/documents/${docId}/page/${pageNo}/text`).then((x) => x.json());
+        const W = r.width || 612;
+        const H = r.height || 792;
+        const words = (r.words || []).map((w) => this.makeWord(w));
+        const sents = this.buildSentences(words, W, H);
+        const entry = { words, sents, W, H };
+        if (Object.keys(this._tlSentsCache).length > 80) this._tlSentsCache = {};
+        this._tlSentsCache[ck] = entry;
+        return entry;
+      } catch (e) {
+        return null;
+      }
+    },
+
+    /**
+     * 跨页整句自动拼接（双向）：
+     * - 悬停在当前页最后一句且未以句末标点结束时，自动拉取下一页首句拼成完整一句；
+     * - 悬停在当前页第一句且以小写/续接开头时，自动拉取上一页末句拼成完整一句。
+     */
+    async resolveCrossPageSentence(si, sents, docIdArg, pageArg) {
+      const sent = sents[si];
+      if (!sent || !sent.text) return { text: "", note: "" };
+      const docId = docIdArg || (this.activeDoc && this.activeDoc.id);
+      const pg = pageArg || this.page;
+      if (!docId) return { text: sent.text, note: "" };
+
+      const joinCross = (a, b) => {
+        const left = String(a || "").trim();
+        const right = String(b || "").trim();
+        if (!left) return right;
+        if (!right) return left;
+        if (/[a-z]-$/.test(left) && /^[a-z]/.test(right)) return left.slice(0, -1) + right;
+        if (/[\u4e00-\u9fff]$/.test(left) && /^[\u4e00-\u9fff]/.test(right)) return left + right;
+        return left + " " + right;
+      };
+
+      // 1) 页尾未完结句 → 向下一页首句拼接
+      if (si === sents.length - 1 && pg < this.pageCount && this._isIncompleteEnd(sent.text)) {
+        const next = await this.fetchPageSents(docId, pg + 1);
+        if (next && next.sents && next.sents.length) {
+          const firstIdx = next.sents.findIndex(
+            (s) => s.text && s.text.length >= 2 && (s.y0 == null || s.y0 > next.H * 0.07 || this._isContinuationStart(s.text))
+          );
+          const firstNext = firstIdx >= 0 ? next.sents[firstIdx] : null;
+          if (firstNext && (this._isContinuationStart(firstNext.text) || /[,\-]$/.test(sent.text))) {
+            return {
+              text: joinCross(sent.text, firstNext.text).slice(0, 680),
+              note: `已自动合并跨页整句（p${pg}→p${pg + 1}）`,
+              crossPage: pg + 1,
+              crossRects: this.sentencePctRects(next.words, firstIdx, next.W, next.H),
+            };
+          }
+        }
+      }
+
+      // 2) 页首续接句 → 向上一页末句拼接
+      if (si === 0 && pg > 1 && this._isContinuationStart(sent.text)) {
+        const prev = await this.fetchPageSents(docId, pg - 1);
+        if (prev && prev.sents && prev.sents.length) {
+          const lastPrevIdx = prev.sents.length - 1;
+          const lastPrev = prev.sents[lastPrevIdx];
+          if (lastPrev && this._isIncompleteEnd(lastPrev.text)) {
+            return {
+              text: joinCross(lastPrev.text, sent.text).slice(0, 680),
+              note: `已自动合并跨页整句（p${pg - 1}→p${pg}）`,
+              crossPage: pg - 1,
+              crossRects: this.sentencePctRects(prev.words, lastPrevIdx, prev.W, prev.H),
+            };
+          }
+        }
+      }
+
+      return { text: sent.text, note: "", crossPage: 0, crossRects: [] };
     },
 
     onWordLeave() {
-      clearTimeout(this.hover.timer);
-      // 不立刻隐藏：移到相邻词上会先 leave 再 enter，立刻隐藏会闪一下
-      this.hover.timer = setTimeout(() => this.hideHover(), 260);
+      clearTimeout(this.hover.hideTimer);
+      // 不立刻隐藏：移到同句相邻词上会先 leave 再 enter，立刻隐藏会闪一下
+      this.hover.hideTimer = setTimeout(() => this.hideHover(), 280);
     },
 
     /// 某一句在页面上的矩形（按行拆成多条），坐标是 pt，与文本层同一套。
@@ -1665,13 +2057,13 @@ const app = createApp({
       });
     },
 
-    async translateHover(text, cx, cy) {
+    async translateHover(text, cx, cy, note) {
       const key = text.slice(0, 160);
       if (this.hover.cache[key]) {
-        this.showHover(text, this.hover.cache[key], cx, cy);
+        this.showHover(text, this.hover.cache[key], cx, cy, false, note);
         return;
       }
-      this.showHover(text, "", cx, cy, true);
+      this.showHover(text, "", cx, cy, true, note);
       try {
         const r = await fetch("/api/translate", {
           method: "POST",
@@ -1696,7 +2088,7 @@ const app = createApp({
       }
     },
 
-    showHover(src, zh, cx, cy, loading) {
+    showHover(src, zh, cx, cy, loading, note) {
       const W = 340;
       let left = cx + 16;
       let top = cy + 20;
@@ -1706,18 +2098,25 @@ const app = createApp({
       this.hover.visible = true;
       this.hover.src = src;
       this.hover.zh = zh;
+      this.hover.note = note || "";
       this.hover.loading = !!loading;
       this.hover.style = { left: left + "px", top: top + "px" };
     },
 
     hideHover(force) {
       clearTimeout(this.hover.timer);
+      clearTimeout(this.hover.hideTimer);
+      this.hover.timer = null;
+      this.hover.hideTimer = null;
       if (force || !this.hover.loading) {
         this.hover.visible = false;
         this.hover.loading = false;
+        this.hover.note = "";
         // 高亮和气泡同进同退：气泡收了还留着黄框，用户会以为选中了某个区域
         this.hover.si = null;
         this.hover.rects = [];
+        this.hover.crossPage = 0;
+        this.hover.crossRects = [];
       }
     },
 
@@ -2029,20 +2428,50 @@ const app = createApp({
         const toks = String(span || "").toLowerCase().split(/\s+/).map(normTok).filter(Boolean);
         if (!toks.length) continue;
 
-        // 贪心顺序对齐，允许跳过页面上没对上的词（连字符断词、"e.g." 被拆开等）。
-        // 不回退匹配位置，避免一个高频词把整句拖到别处。
+        // 贪心顺序对齐：同时支持跨行连字符断词（"in-" + "spired" ↔ "inspired"、
+        // "imple-" + "mented" ↔ "implemented"）及双向词合并，避免高亮出现白洞。
         const hit = [];
         let pi = 0;
-        for (const t of toks) {
+        for (let ti = 0; ti < toks.length; ti++) {
+          const t = toks[ti];
           const lim = Math.min(inside.length, pi + 40);
           for (let k = pi; k < lim; k++) {
-            if (inside[k].tok === t) { hit.push(k); pi = k + 1; break; }
+            if (inside[k].tok === t) {
+              hit.push(k);
+              pi = k + 1;
+              break;
+            }
+            // 页面上因换行被 "-" 拆成两词（in- / spired），检索文本已合并为 inspired
+            if (k + 1 < inside.length && (inside[k].tok + inside[k + 1].tok) === t) {
+              hit.push(k, k + 1);
+              pi = k + 2;
+              break;
+            }
+            // 反向：检索文本拆成两词（如 "in-" "spired"），页面词层已合并成一词
+            if (ti + 1 < toks.length && inside[k].tok === (t + toks[ti + 1])) {
+              hit.push(k);
+              pi = k + 1;
+              ti += 1;
+              break;
+            }
           }
         }
         // 命中太少说明这段文字并不在这块区域（或版本不一致），宁可不画也不乱画
         if (hit.length < Math.min(4, Math.max(2, Math.floor(toks.length * 0.3)))) continue;
 
-        for (const r of lineRects(inside, hit)) {
+        // 补齐句内 ≤3 个词的零星未命中空洞（如跨行连字符残片、公式符号、"e.g."），
+        // 只在首尾已命中词之间补全，绝不越过句子起止边界。
+        const filled = [hit[0]];
+        for (let m = 1; m < hit.length; m++) {
+          const prevIdx = hit[m - 1];
+          const curIdx = hit[m];
+          if (curIdx - prevIdx > 1 && curIdx - prevIdx <= 4) {
+            for (let g = prevIdx + 1; g < curIdx; g++) filled.push(g);
+          }
+          filled.push(curIdx);
+        }
+
+        for (const r of lineRects(inside, filled)) {
           const key = [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)].join(",");
           if (seen.has(key)) continue;
           seen.add(key);
@@ -3134,10 +3563,16 @@ const app = createApp({
       if (!doc) return;
       const docId = doc.id;
       if (reset) {
+        if (this._biJobTimer) {
+          clearInterval(this._biJobTimer);
+          this._biJobTimer = null;
+        }
         this.bi.segs = [];
         this.bi.loaded = 0;
         this.bi.cur = 0;
         this.bi.docId = docId;
+        this.bi.job = { running: false, done: 0, total: 0, error: "" };
+        this.checkBiJobStatus(docId);
       }
       if (this.bi.loadingMore) return;
       if (this.bi.loaded >= this.pageCount) return;
@@ -3191,10 +3626,57 @@ const app = createApp({
       }
     },
 
+    async checkBiJobStatus(docId) {
+      try {
+        const st = await fetch(`/api/documents/${docId}/bilingual/status`).then((x) => x.json());
+        if (this.bi.docId !== docId) return;
+        if (st.cached) this.bi.cached = st.cached;
+        if (st.job && st.job.running) {
+          this.bi.job = st.job;
+          this.pollBiJob(docId);
+        }
+      } catch (e) {
+        /* 状态探测失败不影响正常对照阅读 */
+      }
+    },
+
+    pollBiJob(docId) {
+      if (this._biJobTimer) clearInterval(this._biJobTimer);
+      let lastDone = (this.bi.job && this.bi.job.done) || 0;
+      this._biJobTimer = setInterval(async () => {
+        if (!this.activeDoc || this.activeDoc.id !== docId || this.bi.docId !== docId) {
+          clearInterval(this._biJobTimer);
+          this._biJobTimer = null;
+          return;
+        }
+        try {
+          const st = await fetch(`/api/documents/${docId}/bilingual/status`).then((x) => x.json());
+          if (this.bi.docId !== docId) return;
+          this.bi.job = st.job || this.bi.job;
+          this.bi.cached = st.cached || this.bi.cached;
+          // 每完成新的一页，增量刷新已展开页的译文，无需苦等整篇跑完
+          if (this.bi.job.done > lastDone && this.bi.loaded) {
+            lastDone = this.bi.job.done;
+            this.refreshLoaded();
+          }
+          if (!this.bi.job.running) {
+            clearInterval(this._biJobTimer);
+            this._biJobTimer = null;
+            if (this.bi.loaded) this.refreshLoaded();
+            if (this.bi.job.error) ElementPlus.ElMessage.error(this.bi.job.error);
+            else ElementPlus.ElMessage.success("整篇翻译完成");
+          }
+        } catch (e) {
+          /* 单次轮询网络波动不终止任务 */
+        }
+      }, 1500);
+    },
+
     async translateAll() {
       const doc = this.activeDoc;
       if (!doc) return;
-      const r = await fetch(`/api/documents/${doc.id}/bilingual/translate`, {
+      const docId = doc.id;
+      const r = await fetch(`/api/documents/${docId}/bilingual/translate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ all: true }),
@@ -3206,19 +3688,7 @@ const app = createApp({
       }
       this.bi.job = r.job || { running: true, done: 0, total: this.pageCount };
       ElementPlus.ElMessage.info(r.message || "已开始整篇翻译");
-
-      const timer = setInterval(async () => {
-        const st = await fetch(`/api/documents/${doc.id}/bilingual/status`).then((x) => x.json());
-        this.bi.job = st.job || this.bi.job;
-        this.bi.cached = st.cached || this.bi.cached;
-        if (!this.bi.job.running) {
-          clearInterval(timer);
-          // 译完把已加载的段落整体刷新一次，保持滚动位置不跳
-          if (this.bi.loaded) this.refreshLoaded();
-          if (this.bi.job.error) ElementPlus.ElMessage.error(this.bi.job.error);
-          else ElementPlus.ElMessage.success("整篇翻译完成");
-        }
-      }, 1500);
+      this.pollBiJob(docId);
     },
 
     async refreshLoaded() {
@@ -3244,6 +3714,62 @@ const app = createApp({
     // 图/表段落的裁剪预览：图注文字由段落渲染，这里只出图形本体
     figureUrl(docId, chunkId) {
       return `/api/documents/${docId}/figures/${chunkId}.png`;
+    },
+
+    // 公式块直接出原版 PDF 裁剪高清图（合并后的完整公式 bbox），避免抽字把上下标拆碎
+    formulaImgUrl(docId, seg) {
+      const bb = seg && seg.bbox ? `bbox=${encodeURIComponent(seg.bbox)}&` : "";
+      return `/api/documents/${docId}/formulas/${seg.chunk_id}.png?${bb}v=3`;
+    },
+
+    // 公式块按需 VLM 转 LaTeX 并交由 KaTeX 渲染
+    async convertFormula(seg) {
+      if (!this.activeDoc || !seg || !seg.chunk_id) return;
+      const cid = seg.chunk_id;
+      const prev = this.formulaLatex[cid] || {};
+      const refresh = !!prev.latex;
+      this.formulaLatex = { ...this.formulaLatex, [cid]: { ...prev, loading: true } };
+      try {
+        const params = [];
+        if (refresh) params.push("refresh=true");
+        if (seg.bbox) params.push(`bbox=${encodeURIComponent(seg.bbox)}`);
+        const q = params.length ? `?${params.join("&")}` : "";
+        const r = await fetch(`/api/documents/${this.activeDoc.id}/formulas/${cid}/latex${q}`).then((x) => x.json());
+        if (r && r.latex) {
+          this.formulaLatex = {
+            ...this.formulaLatex,
+            [cid]: { loading: false, latex: r.latex, source: r.source || "text_fallback", cached: !!r.cached },
+          };
+          ElementPlus.ElMessage.success(r.source === "vlm" ? "公式已转为 LaTeX" : "当前未启用 VLM，已展示原文公式");
+        } else {
+          this.formulaLatex = { ...this.formulaLatex, [cid]: { ...prev, loading: false } };
+          ElementPlus.ElMessage.warning((r && r.detail) || "公式识别未返回内容");
+        }
+      } catch (e) {
+        this.formulaLatex = { ...this.formulaLatex, [cid]: { ...prev, loading: false } };
+        ElementPlus.ElMessage.error("公式转 LaTeX 失败");
+      }
+    },
+
+    renderLatexHtml(tex) {
+      if (!tex) return "";
+      if (window.katex && typeof window.katex.renderToString === "function") {
+        try {
+          return window.katex.renderToString(tex, { displayMode: true, throwOnError: false });
+        } catch (e) {
+          /* KaTeX 失败时退回安全转义文本 */
+        }
+      }
+      return String(tex).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    },
+
+    async copyFormula(tex) {
+      try {
+        await navigator.clipboard.writeText(tex || "");
+        ElementPlus.ElMessage.success("LaTeX 已复制");
+      } catch (e) {
+        ElementPlus.ElMessage.warning("复制失败，请手动选中复制");
+      }
     },
 
     // 图谱的文献筛选（只把勾选的文献送进建图，不是把别的节点藏起来：
