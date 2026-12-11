@@ -1697,10 +1697,12 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 @keyframes blink { to { visibility: hidden; } }
 
 .think-stage {
-  display: inline-block; margin-right: 6px; padding: 0 5px;
+  flex: none; white-space: nowrap;
+  display: inline-block; padding: 0 6px;
   border-radius: 4px; background: #eef1f6; color: #5b6472;
-  font-size: 10.5px; line-height: 16px; vertical-align: 1px;
+  font-size: 10.5px; line-height: 17px; vertical-align: 1px;
 }
+.think-text { flex: 1; min-width: 0; word-break: break-word; }
 .think-step.running .think-stage { background: #e8f0ff; color: var(--brand); }
 .think-step.running .think-dot { animation: pulse 1.1s ease-in-out infinite; }
 @keyframes pulse {
