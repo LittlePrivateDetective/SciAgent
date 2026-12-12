@@ -25,6 +25,7 @@ from app.parse.structure import (
     finalize_ocr_structure,
     parse_pdf,
 )
+from app.core.cache import answer_cache
 from app.rag.chunker import build_chunks
 from app.rag.citation_graph import invalidate as invalidate_graph
 from app.rag.dedup import content_hash, family_key, find_duplicates, simhash64
@@ -430,6 +431,7 @@ def ingest(
     db.commit()
     invalidate_cache()
     invalidate_graph()
+    answer_cache.clear()
 
     # Chroma 双写（如果用 Chroma 后端）
     try:
@@ -485,6 +487,7 @@ def delete_document(db: Session, doc_id: str, actor: str = "", reason: str = "")
     db.commit()
     invalidate_cache()
     invalidate_graph()
+    answer_cache.clear()
     try:
         get_store().delete_by_doc(doc_id)
     except Exception as exc:  # noqa: BLE001 向量库清理失败不影响主流程
@@ -518,6 +521,7 @@ def restore_document(db: Session, doc_id: str, actor: str = "") -> dict:
     db.commit()
     invalidate_cache()
     invalidate_graph()
+    answer_cache.clear()
     # 重新解析会生成新的 doc_id，必须回给调用方，否则前端/QA 还拿旧 id 查会 404
     return {"ok": True, "restored": True, "doc_id": new_id,
             "old_doc_id": doc_id, "filename": entry.filename,
@@ -641,6 +645,7 @@ def purge_document(db: Session, doc_id: str, actor: str = "") -> dict:
     db.commit()
     invalidate_cache()
     invalidate_graph()
+    answer_cache.clear()
     log.info("已彻底删除 %s（%s），源文件：%s", doc_id, entry.filename,
              "已删" if removed_file else file_note or "未删")
     return {"ok": True, **detail, "message": "已彻底删除，无法恢复"}
@@ -731,6 +736,7 @@ def reembed_all(batch_size: int = 48) -> dict:
                 log.warning("Chroma 写入失败（SQLite 已写入）：%s", exc)
 
     invalidate_cache()
+    answer_cache.clear()
     elapsed = int((time.time() - t0) * 1000)
     log.info("全库向量重算完成：%d 块 / %d 维 / %dms", len(rows), dim, elapsed)
     return {

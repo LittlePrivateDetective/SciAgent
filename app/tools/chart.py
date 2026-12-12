@@ -163,12 +163,24 @@ def _md_esc(s: str) -> str:
     return str(s).replace("|", r"\|").replace("\n", " ")
 
 
+def _plot_numeric(p: dict) -> dict[str, list[str]]:
+    """画柱状/折线/雷达图时过滤掉纯文字备注列（如 Note: fast/slow），避免静默画成 0。"""
+    num_re = re.compile(r"[-+]?\d+(?:\.\d+)?")
+    kept = {
+        name: vals
+        for name, vals in p["numeric"].items()
+        if any(num_re.search(v or "") for v in vals)
+    }
+    return kept or p["numeric"]
+
+
 # ------------------------------------------------------------------ 图 1：Mermaid
 def to_mermaid(raw: str, title: str = "实验结果", kind: str = "bar") -> dict:
     p = parse_csv(raw)
-    if not p["series"]:
+    plot_num = _plot_numeric(p)
+    if not plot_num:
         raise ValueError("CSV 没有数值列")
-    allvals = [_num(v) for vals in p["numeric"].values() for v in vals]
+    allvals = [_num(v) for vals in plot_num.values() for v in vals]
     ymax = max(allvals + [1.0]) * 1.15
     ymin = min(allvals + [0.0])
     lo = min(0.0, ymin)
@@ -179,11 +191,11 @@ def to_mermaid(raw: str, title: str = "实验结果", kind: str = "bar") -> dict
         "    x-axis " + json.dumps(p["labels"], ensure_ascii=False),
         f'    y-axis "value" {lo:.4g} --> {ymax:.4g}',
     ]
-    for name, vals in p["numeric"].items():
+    for name, vals in plot_num.items():
         clean = [_g(v) for v in vals]
         lines.append(f"    {kind} [{', '.join(clean)}]  %% {name}")
     # 原始字面量（含 65M/28.4 原文）放在注释里，保证无损可核对
-    lines.append("    %% raw values: " + json.dumps(p["numeric"], ensure_ascii=False))
+    lines.append("    %% raw values: " + json.dumps(plot_num, ensure_ascii=False))
     return {"code": "\n".join(lines), "format": "mermaid", "kind": kind, "parsed": p}
 
 
@@ -193,6 +205,8 @@ def to_tikz(raw: str, title: str = "实验结果", kind: str = "bar") -> dict:
     if kind == "radar":
         return _tikz_radar(p, title)
 
+    plot_num = _plot_numeric(p)
+    has_neg = any(_num(v) < 0 for vals in plot_num.values() for v in vals)
     is_bar = kind == "bar"
     lines = [
         "% 需要 \\usepackage{pgfplots} 与 \\pgfplotsset{compat=1.18}",
@@ -203,7 +217,7 @@ def to_tikz(raw: str, title: str = "实验结果", kind: str = "bar") -> dict:
         "      width=0.9\\linewidth, height=5.2cm,",
         ("      ybar, bar width=10pt, nodes near coords, nodes near coords style={font=\\tiny},"
          if is_bar else "      grid=both, mark=*, mark size=1.6pt, line width=0.9pt,"),
-        "      enlargelimits=0.12, ymin=0,",
+        "      enlargelimits=0.12," if has_neg else "      enlargelimits=0.12, ymin=0,",
         "      legend style={at={(0.5,-0.16)},anchor=north,legend columns=-1,draw=none,font=\\small},",
         "      ylabel={value}, xlabel={}, tick label style={font=\\small},",
         f"      symbolic x coords={{{','.join(_pgf_label(lbl) for lbl in p['labels'])}}},",
@@ -211,14 +225,14 @@ def to_tikz(raw: str, title: str = "实验结果", kind: str = "bar") -> dict:
         f"      title={{{_tex_esc(title)}}},",
         "    ]",
     ]
-    for name in p["numeric"]:
+    for name in plot_num:
         vals = ", ".join(f"({_pgf_label(lbl)},{_g(v)})" for lbl, v in p["series"][name])
         lines.append(f"      \\addplot coordinates {{{vals}}};  % {_tex_esc(name)}")
         lines.append(f"      \\addlegendentry{{{_tex_esc(name)}}}")
     lines += [
         "    \\end{axis}",
         "  \\end{tikzpicture}",
-        f"  % raw values: {json.dumps(p['numeric'], ensure_ascii=False)}",
+        f"  % raw values: {json.dumps(plot_num, ensure_ascii=False)}",
         "  \\caption{待补图注}",
         "\\end{figure}",
     ]
@@ -290,11 +304,12 @@ series = %(series)s
 
 
 def _series_repr(p: dict) -> tuple[str, str]:
+    plot_num = _plot_numeric(p)
     labels = "[" + ", ".join(json.dumps(l, ensure_ascii=False) for l in p["labels"]) + "]"
     items = ", ".join(
         f"{json.dumps(name, ensure_ascii=False)}: "
-        f"[{', '.join(_g(v) for v in p['numeric'][name])}]"
-        for name in p["numeric"]
+        f"[{', '.join(_g(v) for v in plot_num[name])}]"
+        for name in plot_num
     )
     return labels, "{" + items + "}"
 

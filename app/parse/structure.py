@@ -536,6 +536,9 @@ def _is_toc_page(lines: list[Line]) -> bool:
     """
     if len(lines) < 6:
         return False
+    # 含独立「References / 参考文献」标题的页面绝不是目录页（如 Scaling Laws p28）
+    if any(RE_REF_HEAD.match(ln.text.strip()) for ln in lines):
+        return False
     leaders = sum(1 for ln in lines if RE_TOC_LEADER.search(ln.text))
     if leaders >= 4:
         return True

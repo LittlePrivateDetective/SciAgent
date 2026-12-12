@@ -522,7 +522,7 @@ def test_audit_logic_bug_regressions(monkeypatch):
         assert fw_other["items"] == []
 
     # 4) 附录子节标题（不带尾点、短于 30 字或带尾句点：A.2 / A.3 / B.1）不再被误杀
-    from app.parse.structure import Block, _is_heading
+    from app.parse.structure import Block, Line, _is_heading, _is_toc_page
     for txt in (
         "A.2 Pre-training Procedure",
         "A.3 Fine-tuning Procedure",
@@ -530,6 +530,32 @@ def test_audit_logic_bug_regressions(monkeypatch):
     ):
         ok, lvl = _is_heading(Block(13, 0, 0, txt, (72.0, 500.0, 220.0, 512.0), size=10.9, bold=True), body=10.0)
         assert ok is True and lvl == 2, (txt, ok, lvl)
+
+    # 5) 含独立 References 标题的页面绝不被 _is_toc_page 当目录页整页跳过
+    ref_page_lines = [
+        Line(28, (72, 80, 140, 92), "References", 12.0, True, "Nimbus"),
+        *[Line(28, (72, 100 + i * 14, 500, 112 + i * 14), f"Author {i} . . . . . . . . . {i}", 10.0, False, "Nimbus") for i in range(6)],
+    ]
+    assert _is_toc_page(ref_page_lines) is False
+
+    # 6) 双篇对比时若范围只选了不相关的第 3 篇，_scope_conflict_msg 必须提醒范围冲突
+    from app.api.routes import _scope_conflict_msg
+    with Session() as db:
+        msg = _scope_conflict_msg(
+            "对比 Attention Is All You Need 和 BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+            ["d_zh1"],
+            db,
+        )
+        assert msg is not None and "Attention" in msg and "BERT" in msg
+
+    # 7) chart.py 负数不被 ymin=0 裁切，纯文本备注列不画成 0
+    from app.tools import chart
+    neg_tikz = chart.to_tikz("Method,Delta\nA,-1.5\nB,2.3", kind="bar")["code"]
+    assert "ymin=0" not in neg_tikz
+    pos_tikz = chart.to_tikz("Method,BLEU\nA,28.4\nB,31.2", kind="bar")["code"]
+    assert "ymin=0" in pos_tikz
+    txt_mmd = chart.to_mermaid("Model,Note,BLEU\nA,fast,28.4\nB,slow,31.2", kind="bar")["code"]
+    assert "Note" not in txt_mmd and "BLEU" in txt_mmd
 
 
 

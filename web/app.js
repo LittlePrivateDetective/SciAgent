@@ -4221,16 +4221,21 @@ const app = createApp({
       }
 
       const kind = c.kind === "line" ? "line" : "bar";
-      const series = Object.keys(rows).map((name) => ({
+      // 过滤纯文字备注列（如 Note: fast/slow），避免在柱状/折线预览里画成全 0 柱子
+      const valKeys = Object.keys(rows).filter((k) =>
+        (rows[k] || []).some((v) => /[-+]?\d+(?:\.\d+)?/.test(String(v == null ? "" : v)))
+      );
+      const plotKeys = valKeys.length ? valKeys : Object.keys(rows);
+      const series = plotKeys.map((name) => ({
         name,
         type: kind,
         smooth: kind === "line",
         symbolSize: 7,
         barMaxWidth: 46,
         data: (rows[name] || []).map(num),
-        // 点位标数值：评委不用对着轴估，这也是"逐格可核对"的一部分
         label: { show: labels.length <= 6, position: "top", fontSize: 10, color: "#50596a" },
       }));
+      const hasNeg = series.some((s) => s.data.some((v) => v < 0));
       _chartChart.setOption({
         animationDuration: 320,
         grid: { left: 52, right: 20, top: 46, bottom: 36 },
@@ -4241,8 +4246,8 @@ const app = createApp({
         xAxis: { type: "category", data: labels,
                  axisLabel: { fontSize: 11, color: "#6b7280" },
                  axisLine: { lineStyle: { color: "#d8dee8" } } },
-        // min: 0 是这一段的重点：柱状图纵轴不从 0 起会放大差异，学术图表里是硬伤
-        yAxis: { type: "value", min: 0, axisLabel: { fontSize: 11, color: "#6b7280" },
+        // 全非负时纵轴从 0 起（防放大差异），存在负数时自适应下界（防裁切负柱）
+        yAxis: { type: "value", min: hasNeg ? null : 0, axisLabel: { fontSize: 11, color: "#6b7280" },
                  splitLine: { lineStyle: { color: "#eef1f5" } } },
         series,
       }, true);

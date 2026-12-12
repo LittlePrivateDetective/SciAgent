@@ -1798,14 +1798,20 @@ def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     locked = [str(i) for i in (st.get("doc_ids") or [])]
-    if len(locked) != 1 or locked[0] == ids[0]:
+    missing = [d for d in locked if d not in set(ids)]
+    if not missing:
         return None
     try:
-        want = (db.get(Document, locked[0]).title or "").strip()
+        want_list = [
+            (db.get(Document, mid).title or "").strip()
+            for mid in missing[:3]
+            if db.get(Document, mid)
+        ]
+        want_list = [w for w in want_list if w]
         have = (db.get(Document, ids[0]).title or "").strip()
     except Exception:  # noqa: BLE001
         return None
-    if not want or not have:
+    if not want_list or not have:
         return None
     # 文案要像人说话：先给事实，再给动作，不写"破坏了约定""不做推断"这类
     # 免责声明式的句子——那是给评审看的，不是给提问的人看的。
@@ -1819,9 +1825,10 @@ def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
             cut = cut[: cut.rfind(" ")]
         return cut + "…"
 
+    want_str = "、".join(f"《{short(w)}》" for w in want_list)
     return (
-        f"你问的《{short(want)}》不在当前范围里 —— 现在只查《{short(have)}》。\n\n"
-        f"切到「全部文献」就能答；也可以先在左侧选中它，再问一次。"
+        f"你问的{want_str}不在当前范围里 —— 现在只查《{short(have)}》。\n\n"
+        f"切到「全部文献」就能答；也可以先在左侧选中对应文献，再问一次。"
     )
 
 
