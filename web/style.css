@@ -1379,53 +1379,131 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 .viz-pre { font-size: calc(12px * var(--write-scale, 1)); }
 .viz-table { font-size: calc(13.5px * var(--write-scale, 1)); }
 
-/* 3) 写作多开会话 + 四步导航合一精简顶条（告别四层堆叠头重脚轻） */
+/* 3) 方案 A：极简顶栏下拉历史 + 轻盈新建（告别旧横排胶囊栏） */
 .wsess-bar {
-  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 6px 14px; background: #f8fafd; border-bottom: 1px solid #e2e8f0;
-  flex-wrap: wrap;
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; background: #f8fafd; border-bottom: 1px solid #e2e8f0;
+  flex-wrap: nowrap;
 }
 .wtabs-inline {
-  display: inline-flex; align-items: center; gap: 3px; flex: none;
+  display: inline-flex; align-items: center; gap: 2px; flex: none;
   background: #eef2f7; padding: 3px; border-radius: 8px;
 }
 .wtabs-inline .wtab {
-  padding: 4px 9px; font-size: 12.5px; border-radius: 6px;
+  padding: 4px 7px; font-size: 12px; border-radius: 6px; white-space: nowrap;
 }
 .wtabs-inline .wtab.on {
   background: #fff; color: var(--brand); box-shadow: 0 1px 3px rgba(15, 23, 42, .08);
 }
-.wsess-tabs {
-  display: flex; align-items: center; gap: 6px; overflow-x: auto; scrollbar-width: none;
-  flex: 1; min-width: 0;
+.sess-bar-actions {
+  display: inline-flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0;
 }
-.wsess-tabs::-webkit-scrollbar { display: none; }
-.wsess-tab {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 170px;
-  padding: 4px 10px; border-radius: 7px; font-size: 12px; font-weight: 500;
-  color: #475569; background: #f8fafd; border: 1px solid #d8e1ef;
-  cursor: pointer; user-select: none; flex: none; transition: all .14s;
+.sess-ico { width: 13.5px; height: 13.5px; flex: none; opacity: .82; }
+.sess-trigger {
+  appearance: none; display: inline-flex; align-items: center; gap: 5px;
+  max-width: 165px; min-width: 0; height: 28px; padding: 0 8px; border-radius: 7px;
+  font-size: 12px; font-weight: 500; color: #334155; background: #fff;
+  border: 1px solid #dbe2ee; cursor: pointer; transition: all .14s;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .03);
 }
-.wsess-tab:hover { background: #fff; border-color: #b7c9e8; color: #0f172a; }
-.wsess-tab.on {
-  background: #fff; color: #1d4ed8; border-color: #93b4f8; font-weight: 600;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, .10);
+.sess-trigger:hover { border-color: #93b4f8; color: #1d4ed8; background: #f8fbff; }
+.sess-trigger-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sess-badge {
+  font-size: 10.5px; font-weight: 700; color: #1d4ed8; background: #e8f0fe;
+  border-radius: 999px; padding: 0 5px; line-height: 15px; flex: none;
+  font-variant-numeric: tabular-nums;
 }
-.wsess-dot { width: 6px; height: 6px; border-radius: 50%; background: #cbd5e1; flex: none; }
-.wsess-tab.on .wsess-dot { background: #2563eb; }
-.wsess-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wsess-x {
+.sess-caret { font-size: 10px; color: #94a3b8; flex: none; }
+.sess-new-btn {
+  appearance: none; flex: none; height: 28px; padding: 0 10px; border-radius: 7px;
+  border: 1px solid transparent; background: #2563eb; color: #fff;
+  font-size: 12px; font-weight: 600; cursor: pointer; transition: all .14s;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, .18); white-space: nowrap;
+}
+.sess-new-btn:hover { background: #1d4ed8; }
+
+/* 4) 右侧问答顶栏：将历史下拉与新对话图标无痕融进顶栏 */
+.panel.right .panel-head.qa-head { padding: 0 8px; gap: 4px; }
+.qa-head-left { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: none; }
+.qa-head-title { font-weight: 600; font-size: 13px; color: #0f172a; white-space: nowrap; }
+.sess-icon-btn {
+  appearance: none; display: inline-flex; align-items: center; gap: 2px;
+  height: 23px; padding: 0 5px; border-radius: 6px; border: 1px solid #dde4f0;
+  background: #f8fafd; color: #475569; cursor: pointer; transition: all .14s;
+}
+.sess-icon-btn:hover { border-color: #93b4f8; color: #1d4ed8; background: #eff6ff; }
+.sess-icon-new {
+  appearance: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 23px; height: 23px; border-radius: 6px; border: 1px solid #dde4f0;
+  background: #fff; color: #2563eb; cursor: pointer; transition: all .14s;
+}
+.sess-icon-new:hover:not(:disabled) { border-color: #93b4f8; background: #eff6ff; color: #1d4ed8; }
+.sess-icon-new:disabled { opacity: .45; cursor: not-allowed; }
+.panel.right .chat-tools { gap: 4px; flex: none; }
+.panel.right .chat-tools .scope-select { width: 76px; }
+.panel.right .chat-tools .scope-select .el-select__wrapper { padding: 2px 6px; font-size: 11.5px; }
+.panel.right .chat-tools .zoom-ctrl.compact .zoom-btn { width: 18px; height: 22px; font-size: 12px; }
+.panel.right .chat-tools .zoom-ctrl.compact .zoom-val { min-width: 34px; padding: 0 2px; font-size: 11px; }
+
+/* 统一会话下拉浮层（Popover）样式 */
+.sess-pop.el-popover.el-popper {
+  padding: 6px !important; border-radius: 11px !important;
+  border: 1px solid #e2e8f0 !important;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, .12), 0 2px 6px rgba(15, 23, 42, .05) !important;
+}
+.sess-pop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 8px 7px; font-size: 11.5px; font-weight: 600; color: #64748b;
+  border-bottom: 1px solid #f1f5f9;
+}
+.sess-pop-act {
+  appearance: none; border: 0; background: transparent; color: #2563eb;
+  font-size: 11.5px; font-weight: 600; padding: 2px 6px; border-radius: 5px; cursor: pointer;
+}
+.sess-pop-act:hover:not(:disabled) { background: #eff6ff; }
+.sess-pop-act:disabled { opacity: .45; cursor: not-allowed; }
+.sess-pop-list {
+  max-height: 260px; overflow-y: auto; padding: 4px 0;
+  display: flex; flex-direction: column; gap: 2px;
+}
+.sess-pop-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 7px 8px; border-radius: 8px; cursor: pointer; transition: background .12s;
+}
+.sess-pop-item:hover { background: #f1f5f9; }
+.sess-pop-item.on { background: #eff6ff; }
+.sess-pop-main { min-width: 0; flex: 1; }
+.sess-pop-title {
+  font-size: 12.5px; font-weight: 500; color: #0f172a;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sess-pop-item.on .sess-pop-title { color: #1d4ed8; font-weight: 600; }
+.sess-pop-meta {
+  display: flex; align-items: center; gap: 6px; margin-top: 2px;
+  font-size: 11px; color: #94a3b8;
+}
+.sess-pop-tag {
+  padding: 0 5px; border-radius: 4px; background: #f1f5f9; color: #475569;
+  font-size: 10.5px; line-height: 16px;
+}
+.sess-pop-item.on .sess-pop-tag { background: #dbeafe; color: #1d4ed8; }
+.sess-pop-del {
   appearance: none; border: 0; background: transparent; color: #94a3b8;
-  font-size: 13px; line-height: 1; padding: 0 2px; border-radius: 4px; cursor: pointer;
+  width: 20px; height: 20px; border-radius: 5px; font-size: 14px; line-height: 1;
+  cursor: pointer; opacity: 0; transition: all .12s; flex: none;
 }
-.wsess-x:hover { background: #fee2e2; color: #dc2626; }
-.wsess-new {
-  appearance: none; flex: none; border: 1px dashed #93b4f8; background: #f5f8ff;
-  color: #2451c5; font-size: 12px; font-weight: 600; padding: 4px 10px;
-  border-radius: 7px; cursor: pointer; transition: all .14s;
+.sess-pop-item:hover .sess-pop-del { opacity: 1; }
+.sess-pop-del:hover { background: #fee2e2; color: #dc2626; }
+.sess-pop-foot {
+  padding: 6px 4px 2px; border-top: 1px solid #f1f5f9;
 }
-.wsess-new:hover { background: #eaf0ff; border-style: solid; border-color: #5b8af5; }
-.wsess-right { flex: none; display: flex; align-items: center; gap: 6px; }
+.sess-pop-link {
+  appearance: none; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 5px 8px; border-radius: 6px; font-size: 12px; font-weight: 500;
+  color: #475569; cursor: pointer; transition: all .12s;
+}
+.sess-pop-link:hover { background: #f8fafc; color: #1d4ed8; }
+.sess-pop-link.danger:hover:not(:disabled) { background: #fef2f2; color: #dc2626; }
 .hist-trigger {
   appearance: none; display: inline-flex; align-items: center; gap: 6px;
   padding: 4px 11px; border-radius: 7px; font-size: 12px; font-weight: 600;
@@ -1437,38 +1515,6 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
   font-size: 10.5px; font-weight: 700; color: #fff; background: #2563eb;
   border-radius: 999px; padding: 0 6px; line-height: 16px; font-variant-numeric: tabular-nums;
 }
-
-/* 4) 右侧多开问答会话栏 */
-.csess-bar {
-  flex: none; display: flex; align-items: center; gap: 6px;
-  padding: 5px 10px; background: #f4f7fc; border-bottom: 1px solid var(--line);
-}
-.csess-tabs {
-  display: flex; align-items: center; gap: 5px; overflow-x: auto; scrollbar-width: none;
-  flex: 1; min-width: 0;
-}
-.csess-tabs::-webkit-scrollbar { display: none; }
-.csess-tab {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 132px;
-  padding: 3px 8px; border-radius: 6px; font-size: 11.5px; color: #475569;
-  background: #fff; border: 1px solid #dce3f0; cursor: pointer; flex: none;
-  transition: all .14s;
-}
-.csess-tab:hover { border-color: #b0c4ea; color: #0f172a; }
-.csess-tab.on { background: #eaf0ff; border-color: #93b4f8; color: #1d4ed8; font-weight: 600; }
-.csess-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.csess-x {
-  appearance: none; border: 0; background: transparent; color: #94a3b8;
-  font-size: 12px; line-height: 1; padding: 0 2px; border-radius: 3px; cursor: pointer;
-}
-.csess-x:hover { background: #fee2e2; color: #dc2626; }
-.csess-new {
-  appearance: none; flex: none; border: 1px solid #bfd2f8; background: #fff;
-  color: #2451c5; font-size: 11.5px; font-weight: 600; padding: 3px 8px;
-  border-radius: 6px; cursor: pointer; transition: all .14s;
-}
-.csess-new:hover:not(:disabled) { background: #eaf0ff; border-color: #7ea5f5; }
-.csess-new:disabled { opacity: .45; cursor: not-allowed; }
 
 /* 5) 写作生成历史抽屉 */
 .whist-bar {

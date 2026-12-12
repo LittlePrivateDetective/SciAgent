@@ -320,6 +320,7 @@ const app = createApp({
       // 写作多会话工作区 + 生成记录历史（自动持久化到 localStorage）
       wrSessions: [],
       wrActiveId: "",
+      wrSessPop: false,
       wrHistory: [],
       wrHistOpen: false,
       wrHistFilter: "all",
@@ -330,6 +331,7 @@ const app = createApp({
       // 右侧智能问答多开会话
       chatSessions: [],
       chatActiveId: "",
+      chatSessPop: false,
       // 架构拓扑图（1.6.2）+ 数据图表与图注（1.6.3）：两块共用一套代码/预览布局
       wv: {
         idea: "", tLang: "zh", refine: "", rLoading: false,
@@ -521,6 +523,14 @@ const app = createApp({
     },
     viewTitle() {
       return { reader: "阅读器", bilingual: "中英对照", graph: "引用图谱", write: "写作助手" }[this.centerView] || "阅读器";
+    },
+    activeWrSessionTitle() {
+      const cur = (this.wrSessions || []).find((s) => s.id === this.wrActiveId);
+      return (cur && cur.title) || "写作 1";
+    },
+    activeChatSessionTitle() {
+      const cur = (this.chatSessions || []).find((s) => s.id === this.chatActiveId);
+      return (cur && cur.title) || "新对话";
     },
     pageUrl() {
       return this.pageUrlFor(this.page);
@@ -2776,10 +2786,12 @@ const app = createApp({
       this.chatSessions.push(s);
       this.chatActiveId = s.id;
       this.messages = [];
+      this.chatSessPop = false;
       this.saveChatState();
     },
 
     switchChatSession(id) {
+      this.chatSessPop = false;
       if (id === this.chatActiveId) return;
       if (this.loading) {
         ElementPlus.ElMessage.warning("正在生成回答，请稍后再切换对话");
@@ -3487,11 +3499,13 @@ const app = createApp({
       s.title = this._deriveWriteTitle(s);
       this.wrSessions.push(s);
       this.wrActiveId = s.id;
+      this.wrSessPop = false;
       this._applyWriteSession(s);
       this.saveWriteSessions();
     },
 
     switchWriteSession(id) {
+      this.wrSessPop = false;
       if (id === this.wrActiveId) return;
       this.saveWriteSessions();
       const target = this.wrSessions.find((s) => s.id === id);
@@ -3499,6 +3513,23 @@ const app = createApp({
       this.wrActiveId = target.id;
       this._applyWriteSession(target);
       this.saveWriteSessions();
+    },
+
+    wrTabLabel(tab) {
+      return { outline: "论文框架", topology: "架构图", chart: "数据图表", translate: "论文译英" }[tab] || "写作";
+    },
+
+    fmtSessionTime(ts) {
+      if (!ts) return "";
+      const diff = Date.now() - ts;
+      if (diff < 60 * 1000) return "刚刚";
+      if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前`;
+      const d = new Date(ts);
+      const now = new Date();
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      if (d.toDateString() === now.toDateString()) return `今天 ${hh}:${mm}`;
+      return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
     },
 
     closeWriteSession(id) {

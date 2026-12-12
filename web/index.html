@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=79" />
+  <link rel="stylesheet" href="/static/style.css?v=81" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -458,21 +458,8 @@
 
       <!-- 写作 Copilot：多会话工作台 + 生成记录 + 1.6.1~1.6.4 四大模块 -->
       <div class="write-wrap" v-show="centerView === 'write'">
-        <!-- 紧凑单条多开会话栏 -->
+        <!-- 极简写作顶条：左侧四步模块导航，右侧方案 A 顶栏下拉历史 + 轻盈新建 -->
         <div class="wsess-bar">
-          <div class="wsess-tabs">
-            <div v-for="s in wrSessions" :key="s.id" class="wsess-tab"
-                 :class="{ on: s.id === wrActiveId }"
-                 :title="s.title" @click="switchWriteSession(s.id)">
-              <span class="wsess-dot"></span>
-              <span class="wsess-name">{{ s.title }}</span>
-              <button v-if="wrSessions.length > 1" type="button" class="wsess-x"
-                      title="关闭此写作会话" @click.stop="closeWriteSession(s.id)">×</button>
-            </div>
-            <button type="button" class="wsess-new" title="新开一个独立的写作工作区" @click="newWriteSession()">
-              ＋ 新建写作
-            </button>
-          </div>
           <div class="wtabs-inline">
             <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
               <em class="wtab-num">01</em>论文框架
@@ -486,6 +473,45 @@
             <span class="wtab" :class="{ on: wr.tab === 'translate' }" @click="switchWriteTab('translate')">
               <em class="wtab-num">04</em>论文译英
             </span>
+          </div>
+          <div class="sess-bar-actions">
+            <el-popover v-model:visible="wrSessPop" placement="bottom-end" :width="310" trigger="click"
+                        popper-class="sess-pop">
+              <template #reference>
+                <button type="button" class="sess-trigger" :title="'当前草稿：' + activeWrSessionTitle">
+                  <svg class="sess-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+                  <span class="sess-trigger-name">{{ activeWrSessionTitle }}</span>
+                  <span class="sess-badge" v-if="wrSessions.length > 1">{{ wrSessions.length }}</span>
+                  <span class="sess-caret">▾</span>
+                </button>
+              </template>
+              <div class="sess-pop-head">
+                <span>写作草稿 ({{ wrSessions.length }})</span>
+                <button type="button" class="sess-pop-act" @click="newWriteSession()">＋ 新建草稿</button>
+              </div>
+              <div class="sess-pop-list">
+                <div v-for="s in wrSessions" :key="s.id" class="sess-pop-item"
+                     :class="{ on: s.id === wrActiveId }" @click="switchWriteSession(s.id)">
+                  <div class="sess-pop-main">
+                    <div class="sess-pop-title">{{ s.title }}</div>
+                    <div class="sess-pop-meta">
+                      <span class="sess-pop-tag">{{ wrTabLabel(s.tab) }}</span>
+                      <span v-if="s.updatedAt">{{ fmtSessionTime(s.updatedAt) }}</span>
+                    </div>
+                  </div>
+                  <button v-if="wrSessions.length > 1" type="button" class="sess-pop-del"
+                          title="删除此草稿" @click.stop="closeWriteSession(s.id)">×</button>
+                </div>
+              </div>
+              <div class="sess-pop-foot">
+                <button type="button" class="sess-pop-link" @click="wrSessPop = false; wrHistOpen = true">
+                  查看全部生成记录 ({{ wrHistory.length }}) →
+                </button>
+              </div>
+            </el-popover>
+            <button type="button" class="sess-new-btn" title="新开一个独立的写作草稿" @click="newWriteSession()">
+              ＋ 新建
+            </button>
           </div>
         </div>
 
@@ -862,8 +888,47 @@
 
     <!-- 右：对话 -->
     <section class="panel right">
-      <div class="panel-head">
-        <span>智能问答</span>
+      <div class="panel-head qa-head">
+        <div class="qa-head-left">
+          <span class="qa-head-title">智能问答</span>
+          <el-popover v-model:visible="chatSessPop" placement="bottom-start" :width="300" trigger="click"
+                      popper-class="sess-pop">
+            <template #reference>
+              <button type="button" class="sess-icon-btn"
+                      :title="'历史对话 · 当前：' + activeChatSessionTitle">
+                <svg class="sess-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+                <span class="sess-badge" v-if="chatSessions.length > 1">{{ chatSessions.length }}</span>
+                <span class="sess-caret">▾</span>
+              </button>
+            </template>
+            <div class="sess-pop-head">
+              <span>历史对话 ({{ chatSessions.length }})</span>
+              <button type="button" class="sess-pop-act" :disabled="loading" @click="newChatSession()">＋ 新对话</button>
+            </div>
+            <div class="sess-pop-list">
+              <div v-for="c in chatSessions" :key="c.id" class="sess-pop-item"
+                   :class="{ on: c.id === chatActiveId }" @click="switchChatSession(c.id)">
+                <div class="sess-pop-main">
+                  <div class="sess-pop-title">{{ c.title }}</div>
+                  <div class="sess-pop-meta">
+                    <span>{{ (c.id === chatActiveId ? messages.length : (c.messages || []).length) }} 条消息</span>
+                    <span v-if="c.updatedAt">· {{ fmtSessionTime(c.updatedAt) }}</span>
+                  </div>
+                </div>
+                <button v-if="chatSessions.length > 1" type="button" class="sess-pop-del"
+                        title="删除此对话" @click.stop="closeChatSession(c.id)">×</button>
+              </div>
+            </div>
+            <div class="sess-pop-foot" v-if="messages.length">
+              <button type="button" class="sess-pop-link danger" :disabled="loading"
+                      @click="chatSessPop = false; clearChat()">清空当前对话 ({{ messages.length }} 条)</button>
+            </div>
+          </el-popover>
+          <button type="button" class="sess-icon-new" :disabled="loading"
+                  title="开启新对话" @click="newChatSession()">
+            <svg class="sess-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M11.5 2.5a1.5 1.5 0 0 1 2.1 2.1L6.2 12l-3 .8.8-3 7.5-7.3z"/></svg>
+          </button>
+        </div>
         <div class="chat-tools">
           <el-select v-model="scope" size="small" class="scope-select"
                      title="当前文献：只在这篇里找证据；全部文献：跨库检索。问题里带「对比/区别」时，选全部文献即可自动生成对照答案">
@@ -879,26 +944,7 @@
             <button type="button" class="zoom-val" @click="setChatZoom(100)">{{ chatZoom }}%</button>
             <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom + 10)" :disabled="chatZoom >= 135">+</button>
           </div>
-          <button v-if="messages.length" type="button" class="chat-clear"
-                  :disabled="loading"
-                  :title="'清空当前对话（共 ' + messages.length + ' 条）'"
-                  @click="clearChat()">清空</button>
         </div>
-      </div>
-
-      <!-- 多开对话栏：支持并行开启多个科研问答上下文 -->
-      <div class="csess-bar">
-        <div class="csess-tabs">
-          <div v-for="c in chatSessions" :key="c.id" class="csess-tab"
-               :class="{ on: c.id === chatActiveId }"
-               :title="c.title" @click="switchChatSession(c.id)">
-            <span class="csess-name">{{ c.title }}</span>
-            <button v-if="chatSessions.length > 1" type="button" class="csess-x"
-                    title="关闭此对话" @click.stop="closeChatSession(c.id)">×</button>
-          </div>
-        </div>
-        <button type="button" class="csess-new" :disabled="loading"
-                title="开启一个新的独立问答会话" @click="newChatSession()">＋ 新对话</button>
       </div>
 
       <div class="chat-list" ref="chatList" :style="{ '--chat-scale': chatZoom / 100 }">
@@ -1499,6 +1545,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=92"></script>
+<script defer src="/static/app.js?v=93"></script>
 </body>
 </html>
