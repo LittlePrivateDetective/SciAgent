@@ -558,6 +558,66 @@ def test_audit_logic_bug_regressions(monkeypatch):
     assert "Note" not in txt_mmd and "BLEU" in txt_mmd
 
 
+def test_api_embed_parallel_order_and_retry(monkeypatch):
+    """并发分批向量化：即使批次乱序返回或遇到 429 重试，最终矩阵仍严格按输入顺序对齐。"""
+    import time as _t
+    from app.rag import embed as emb_mod
+
+    monkeypatch.setattr(emb_mod.settings, "emb_base_url", "http://mock-emb.local/v1")
+    monkeypatch.setattr(emb_mod.settings, "emb_api_key", "test-key")
+    monkeypatch.setattr(emb_mod.settings, "emb_model", "mock-emb")
+    monkeypatch.setattr(emb_mod.time, "sleep", lambda _: None)
+
+    seen_429 = {"done": False}
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, headers=None, json=None):
+            batch = json["input"]
+            first_id = int(batch[0].split("_")[1])
+            # 第 0 批刻意慢一点并先触发一次 429，确保后批先返回时仍能按原顺序重组
+            if first_id == 0 and not seen_429["done"]:
+                seen_429["done"] = True
+                return _FakeResp(429, {})
+            if first_id == 0:
+                _t.sleep(0.02)
+            # 批次内也刻意倒序返回 index，验证按 index 排序兜底
+            items = [
+                {"index": j, "embedding": [float(int(t.split("_")[1])), 1.0]}
+                for j, t in enumerate(batch)
+            ]
+            items.reverse()
+            return _FakeResp(200, {"data": items})
+
+    monkeypatch.setattr(emb_mod.httpx, "Client", _FakeClient)
+    texts = [f"chunk_{i}" for i in range(40)]
+    mat = emb_mod._api_embed(texts, batch_size=16, max_workers=4)
+    assert mat.shape == (40, 2)
+    assert [int(mat[i, 0]) for i in range(40)] == list(range(40))
+    assert seen_429["done"] is True
+
+
+
 
 
 

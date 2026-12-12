@@ -130,12 +130,14 @@ class ChromaVectorStore:
     def upsert(self, items: list[dict]) -> None:
         if not items:
             return
-        self._col.upsert(
-            ids=[it["id"] for it in items],
-            embeddings=[it["embedding"] for it in items],
-            metadatas=[{"doc_id": it["doc_id"], "page": it["page"]} for it in items],
-            documents=[it["text"][:2000] for it in items],
-        )
+        for i in range(0, len(items), 500):
+            batch = items[i : i + 500]
+            self._col.upsert(
+                ids=[it["id"] for it in batch],
+                embeddings=[it["embedding"] for it in batch],
+                metadatas=[{"doc_id": it["doc_id"], "page": it["page"]} for it in batch],
+                documents=[it["text"][:2000] for it in batch],
+            )
 
     def reset(self) -> None:
         """整体重建集合：换模型时旧向量维度/语义都不兼容，直接销毁重建最干净。"""

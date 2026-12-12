@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
 import httpx
@@ -42,17 +44,50 @@ def _hash_embed(text: str, dim: int) -> np.ndarray:
     return vec / norm if norm > 0 else vec
 
 
-def _api_embed(texts: list[str]) -> np.ndarray:
+def _api_embed(texts: list[str], batch_size: int = 16, max_workers: int = 6) -> np.ndarray:
     url = f"{settings.emb_base_url.rstrip('/')}/embeddings"
     headers = {"Authorization": f"Bearer {settings.emb_api_key}"}
-    out: list[list[float]] = []
-    with httpx.Client(timeout=60) as client:
-        for i in range(0, len(texts), 16):  # 分批，避免单次请求过大
-            batch = [t[:6000] for t in texts[i : i + 16]]
-            resp = client.post(url, headers=headers, json={"model": settings.emb_model, "input": batch})
-            resp.raise_for_status()
-            data = resp.json()["data"]
-            out.extend([d["embedding"] for d in data])
+    batches = [
+        (i, [t[:6000] for t in texts[i : i + batch_size]])
+        for i in range(0, len(texts), batch_size)
+    ]
+
+    def _call_batch(client: httpx.Client, batch: list[str]) -> list[list[float]]:
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = client.post(url, headers=headers, json={"model": settings.emb_model, "input": batch})
+                if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()["data"]
+                # OpenAI 兼容接口理论上按 index 排序，显式按 index 兜底确保严格对齐原顺序
+                if data and isinstance(data[0], dict) and "index" in data[0]:
+                    data = sorted(data, key=lambda d: d["index"])
+                return [d["embedding"] for d in data]
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    time.sleep(0.4 * (attempt + 1))
+                    continue
+                raise
+        raise last_exc or RuntimeError("embedding request failed")
+
+    workers = min(max_workers, len(batches))
+    limits = httpx.Limits(max_connections=workers + 2, max_keepalive_connections=workers + 2)
+    with httpx.Client(timeout=60, limits=limits) as client:
+        if workers <= 1:
+            out = _call_batch(client, batches[0][1])
+        else:
+            results: dict[int, list[list[float]]] = {}
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = {ex.submit(_call_batch, client, b): idx for idx, b in batches}
+                for fut, idx in futs.items():
+                    results[idx] = fut.result()
+            out = []
+            for idx, _ in batches:
+                out.extend(results[idx])
     return np.asarray(out, dtype=np.float32)
 
 

@@ -311,7 +311,7 @@ def _decode_filename(name: str) -> str:
 
 
 @router.post("/documents/upload")
-async def upload_document(
+def upload_document(
     file: UploadFile = File(...),
     force: bool = Form(False),
     replace_doc_id: str | None = Form(None),
@@ -321,7 +321,7 @@ async def upload_document(
     if not filename.lower().endswith(".pdf"):
         raise HTTPException(400, "只支持 PDF")
 
-    data = await file.read()
+    data = file.file.read()
     if len(data) > settings.max_upload_mb * 1024 * 1024:
         raise HTTPException(413, f"文件超过 {settings.max_upload_mb}MB 限制")
     if not data.startswith(b"%PDF-"):

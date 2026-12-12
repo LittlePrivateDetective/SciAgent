@@ -339,13 +339,20 @@ def ingest(
     if not chunks:
         return {"ok": False, "stage": "chunk", "error": "未切出有效文本块，可能是空文件或加密 PDF"}
 
-    # 5) 向量化（批量，失败自动降级 hash 向量）
+    # 5) 向量化（并发批量，失败自动降级 hash 向量）；若规则未抽到作者，并行跑首页作者兜底以隐藏延迟
     t_emb = time.time()
-    vectors = embed_texts([c["text"] for c in chunks])
+    if not parsed.authors:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=1) as _ex:
+            _auth_fut = _ex.submit(_fallback_authors_from_page1, parsed, path)
+            vectors = embed_texts([c["text"] for c in chunks])
+            _auth_fut.result()
+    else:
+        vectors = embed_texts([c["text"] for c in chunks])
     emb_ms = int((time.time() - t_emb) * 1000)
 
     # 6) 落库
-    _fallback_authors_from_page1(parsed, path)
     version = 1
     fam = family_key(arxiv_id, title, full_text[:8000])
     if replace_doc_id:
