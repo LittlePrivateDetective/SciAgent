@@ -629,7 +629,7 @@ def _merge_chapter_number(blocks: list[Block]) -> list[Block]:
     return out
 
 
-_RE_ALPHA_HEAD = re.compile(r"^([A-Z])\.(\d{1,3}\.)*\s+\S")
+_RE_ALPHA_HEAD = re.compile(r"^([A-Z])(?:\.\d{1,3})+\.?\s+\S|^([A-Z])\.\s+\S")
 # "J. Schulman, …" / "A. Vaswani et al. 2017" —— 参考文献条目，不是附录标题
 _RE_CITATION_HEAD = re.compile(r"^[A-Z]\.\s*[A-Z][a-z]+[,.]|(?:19|20)\d{2}")
 
@@ -1101,8 +1101,9 @@ def _is_heading(block: Block, body: float, left: float | None = None,
     # 这类行行列位置也贴栏左、字号也不小，只有"数字密度"能把它和标题分开。
     if _looks_like_data_row(txt):
         return False, 0
-    # 短且带数字却不是编号开头 → 表格数据行（"WSJ 23 F1"）
-    if len(txt) < 30 and any(c.isdigit() for c in txt) and not RE_NUM_HEADING.match(txt):
+    # 短且带数字却不是编号开头 → 表格数据行（"WSJ 23 F1"）；附录子节 "A.2 ..." 放行
+    if len(txt) < 30 and any(c.isdigit() for c in txt) and not (
+            RE_NUM_HEADING.match(txt) or _RE_ALPHA_HEAD.match(txt)):
         return False, 0
 
     low = txt.lower().rstrip(" :")

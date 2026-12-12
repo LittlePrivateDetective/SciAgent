@@ -521,6 +521,16 @@ def test_audit_logic_bug_regressions(monkeypatch):
         fw_other = future_work.collect_future_work(db, max_items=20, doc_ids=["d_attn"])
         assert fw_other["items"] == []
 
+    # 4) 附录子节标题（不带尾点、短于 30 字或带尾句点：A.2 / A.3 / B.1）不再被误杀
+    from app.parse.structure import Block, _is_heading
+    for txt in (
+        "A.2 Pre-training Procedure",
+        "A.3 Fine-tuning Procedure",
+        "B.1 Detailed Descriptions for the GLUE Benchmark Experiments.",
+    ):
+        ok, lvl = _is_heading(Block(13, 0, 0, txt, (72.0, 500.0, 220.0, 512.0), size=10.9, bold=True), body=10.0)
+        assert ok is True and lvl == 2, (txt, ok, lvl)
+
 
 
 
