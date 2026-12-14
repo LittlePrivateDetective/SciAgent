@@ -432,6 +432,55 @@ def run_multi_agent_debate(q: str) -> tuple[str, list[dict], dict | None]:
     return final_ans or ans_a, evs, None
 
 
+def run_hetero_debate(q: str) -> tuple[str, list[dict], dict | None]:
+    """组 11：三家族异构 Debate（DeepSeek-V4.1-Flash 作答 + Qwen-Plus 审稿质询 + Kimi-K2.5 第三方裁判）。"""
+    evs = _hybrid_dicts(q, top_k=10)
+    ev_txt = _fmt_ev(evs, 10)
+
+    # Agent A (DeepSeek)：主作答者
+    ans_a = gateway.chat(
+        [
+            {"role": "system", "content": _BASE_SYS},
+            {"role": "user", "content": f"【原文片段】\n{ev_txt}\n\n【问题】\n{q}\n\n请给出详尽、带 [n] 引用的初步回答。"},
+        ],
+        model="deepseek-v4.1-flash",
+        temperature=0.1,
+        max_tokens=650,
+        thinking=False,
+    ).text
+
+    # Agent B (Qwen)：异构审稿质询专家
+    critique_b = gateway.chat(
+        [
+            {
+                "role": "system",
+                "content": "你是严谨的科研审稿质询专家。请逐条核对 Agent A 的回答是否与【原文片段】完全一致，指出任何遗漏要点、数值偏差、张冠李戴或过度推断；若无问题则说明已核对通过。",
+            },
+            {"role": "user", "content": f"【问题】{q}\n\n【Agent A 回答】\n{ans_a}\n\n【原文片段】\n{ev_txt}"},
+        ],
+        model="qwen-plus",
+        temperature=0.1,
+        max_tokens=450,
+        thinking=False,
+    ).text
+
+    # Judge (Kimi)：第三方中立终审裁判
+    final_ans = gateway.chat(
+        [
+            {"role": "system", "content": _BASE_SYS + " 请综合 Agent A 的回答与 Agent B 的审稿意见，只保留有原文依据的结论，输出最终定稿。"},
+            {
+                "role": "user",
+                "content": f"【问题】{q}\n\n【Agent A】\n{ans_a}\n\n【Agent B 审稿意见】\n{critique_b}\n\n【原文片段】\n{ev_txt}\n\n请输出最终回答（带 [n] 引用）。",
+            },
+        ],
+        model="kimi-k2.5",
+        temperature=0.1,
+        max_tokens=700,
+        thinking=False,
+    ).text
+    return final_ans or ans_a, evs, None
+
+
 PARADIGMS = [
     ("1. Naive RAG", run_naive_rag),
     ("2. Advanced RAG", run_advanced_rag),
@@ -443,6 +492,7 @@ PARADIGMS = [
     ("8. SciAgent Full (P&E+AVL+Reflect)", run_sciagent_full),
     ("9. GraphRAG (Citation 1-hop)", run_graph_rag),
     ("10. Multi-Agent Debate (A+B+Judge)", run_multi_agent_debate),
+    ("11. Hetero Debate (DS+Qwen+Kimi)", run_hetero_debate),
 ]
 
 
