@@ -91,6 +91,8 @@ def parse_author_query(question: str) -> dict | None:
         return None
     if _RE_COUNT.search(q):
         return {"kind": "count"}
+    if _RE_FIRST.search(q) and _RE_LAST.search(q):
+        return {"kind": "first_and_last"}
     if _RE_FIRST.search(q):
         return {"kind": "nth", "n": 1}
     if _RE_LAST.search(q):
@@ -246,6 +248,18 @@ def author_answer(question: str, authors: list[str], pdf_path: str = "",
             f"{aff_txt}（直接依据 PDF 首页作者元数据，不依赖参考文献片段。）"
         )
 
+    if q["kind"] == "first_and_last":
+        first_name = authors[0]
+        last_name = authors[-1]
+        af1 = affiliation_of(first_name, pdf_path, authors)
+        af2 = affiliation_of(last_name, pdf_path, authors)
+        s1 = f"{first_name}（{af1}）" if af1 else first_name
+        s2 = f"{last_name}（{af2}）" if af2 else last_name
+        return (
+            f"第 1 作者（第一作者）是 {s1}，最后一位作者（第 {total} 位）是 {s2}。"
+            f"（共 {total} 位作者，直接按 PDF 首页署名顺序提取，不依赖检索片段。）"
+        )
+
     n = total if q["kind"] == "last" else int(q.get("n") or 0)
     if not 1 <= n <= total:
         # 名单只有 total 位却问第 n 位：直接说没有，不能交给模型。
@@ -297,6 +311,19 @@ def check_author_claim(question: str, answer: str, authors: list[str]) -> dict:
             "ok": ok,
             "detail": "" if ok else f"首页署名作者为 {'、'.join(authors[:6])}（共 {total} 位）",
         }
+    if q["kind"] == "first_and_last":
+        first_sur = _surname(authors[0]).lower()
+        last_sur = _surname(authors[-1]).lower()
+        ok = bool(first_sur and first_sur in low) and bool(last_sur and last_sur in low)
+        return {
+            "applicable": True,
+            "position": 0,
+            "expected": f"{authors[0]} / {authors[-1]}",
+            "mentioned": mentioned[:8],
+            "ok": ok,
+            "detail": "" if ok else f"第一作者应为 {authors[0]}，最后一位作者应为 {authors[-1]}",
+        }
+
     n = total if q["kind"] == "last" else int(q.get("n") or 0)
     if not 1 <= n <= total:
         return {"applicable": False}

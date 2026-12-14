@@ -279,24 +279,46 @@ def _expand_query(question: str) -> str:
         return question
 
 
+_RE_COMPARE_Q = re.compile(r"对比|比较|区别|差异|演进|\bvs\.?\b|\bversus\b|\bcompare\b", re.I)
+_TITLE_ALIASES: tuple[tuple[str, str], ...] = (
+    (r"\bgpt[\s\-]?1\b", "improving language understanding by generative pre training"),
+    (r"\bgpt[\s\-]?3\b", "language models are few shot learners"),
+    (r"\bgpt[\s\-]?4\b", "gpt 4 technical report"),
+    (r"\bllama[\s\-]?1\b|\bllama\b(?!\s*3)", "llama open and efficient foundation language models"),
+    (r"\bllama[\s\-]?3\b", "the llama 3 herd of models"),
+    (r"\bdeepseek[\s\-]?v3\b", "deepseek v3 technical report"),
+    (r"\bdeepseek[\s\-]?r1\b", "deepseek r1 incentivizing reasoning capability in llms"),
+    (r"\bbert\b", "bert pre training of deep bidirectional transformers for language understanding"),
+    (r"\btransformer\b", "attention is all you need"),
+    (r"\bscaling\s+laws?\b", "scaling laws for neural language models"),
+)
+
+
 # ---------------- 检索 ----------------
 def _lock_doc_by_title(state: dict) -> None:
     """问题里点名了某篇（或某几篇）论文时，把检索范围收窄到被点名的论文集合。
 
     修复双篇对比误锁漏洞：
-    - 若问题只点名 1 篇（如「Attention Is All You Need 的第 6 作者是谁」），锁到该 1 篇；
-    - 若问题同时点名 ≥2 篇不同论文（如「对比 Attention Is All You Need 和 BERT...」），
-      把检索范围收窄到这几篇被点名论文的并集，绝不只锁标题更长的那一篇！
+    - 同时支持完整标题、冒号前缀简称（如 BERT / LLaMA / DeepSeek-V3）与常见别名（GPT-1/GPT-3）；
+    - 若问题为对比/演进题但只匹配到 1 篇，绝不锁单篇（防止把未用全称的另一篇论文误排除！）。
     """
     ids = state.get("doc_ids") or []
     if len(ids) == 1:
         return
-    core = re.sub(r"[^0-9a-z\u4e00-\u9fa5]+", " ", (state.get("goal") or "").lower()).strip()
+    raw_goal = state.get("goal") or ""
+    core = re.sub(r"[^0-9a-z\u4e00-\u9fa5]+", " ", raw_goal.lower()).strip()
     if not core:
         return
     g = core.split()
+    is_compare = bool(_RE_COMPARE_Q.search(raw_goal))
     with SessionLocal() as db:
         rows = db.execute(select(Document.id, Document.title, Document.version)).all()
+
+    # 别名扩展：把问题里提到的 GPT-3 / BERT / LLaMA-1 等映射为对应的规范化目标标题
+    alias_targets: set[str] = set()
+    for pat, target_norm in _TITLE_ALIASES:
+        if re.search(pat, raw_goal, re.I):
+            alias_targets.add(target_norm)
 
     # 按规范化标题去重（库里偶发同题多版本时优先保留最新 version）
     by_norm: dict[str, tuple[int, str, int]] = {}
@@ -311,6 +333,13 @@ def _lock_doc_by_title(state: dict) -> None:
                 if g[i : i + len(toks)] == toks:
                     score = len(t)
                     break
+        # 别名或冒号前短简称匹配（如 "BERT: ..." 中的 "bert"）
+        if not score and t in alias_targets:
+            score = len(t)
+        if not score and ":" in (title or ""):
+            prefix = re.sub(r"[^0-9a-z\u4e00-\u9fa5]+", " ", (title or "").split(":", 1)[0].lower()).strip()
+            if len(prefix) >= 4 and re.search(rf"(?<![0-9a-z]){re.escape(prefix)}(?![0-9a-z])", core):
+                score = len(prefix)
         if score <= 0:
             continue
         prev = by_norm.get(t)
@@ -329,6 +358,10 @@ def _lock_doc_by_title(state: dict) -> None:
             continue
         kept_titles.append(t)
         kept_ids.append(by_norm[t][1])
+
+    # 关键保护：对比题若只匹配到 1 篇，不能把范围锁死在这 1 篇上（否则另一篇将被彻底排除）
+    if is_compare and len(kept_ids) == 1:
+        return
 
     if kept_ids:
         state["doc_ids"] = kept_ids
@@ -354,12 +387,36 @@ def node_retrieve(state: dict) -> dict:
     # 而 16 秒的等待里相当一部分是在等 prefill。
     k = budget.top_k(query, mode)
     kn = budget.stitch_n(query, mode)
-    hits = search_with_rerank(
-        expanded, state.get("doc_ids"), top_k=k, stitch_n=kn,
-        # 三路异构召回：改写后的 expanded 走语义路，原问题 query 走词法路与结构路。
-        # 开关默认关，保持线上行为不变，验证有收益后再开。
-        multi=settings.retrieval_multi, raw_query=query,
-    )
+    locked_ids = state.get("doc_ids") or []
+    # 多篇对比子查询拆分（吸收 ReAct 分步检索优势，零额外 LLM 调用）：
+    # 对每篇目标文献分别独立检索再交错合并，确保对比双方都有足额高相关证据，不被其中一篇独占 Top-K。
+    if 2 <= len(locked_ids) <= 4 and (_RE_COMPARE_Q.search(state.get("goal") or "") or mode == "compare"):
+        per_k = max(4, (k + len(locked_ids) - 1) // len(locked_ids))
+        per_lists = [
+            search_with_rerank(
+                expanded, [did], top_k=per_k, stitch_n=max(1, kn // len(locked_ids)),
+                multi=settings.retrieval_multi, raw_query=query,
+            )
+            for did in locked_ids
+        ]
+        merged: list = []
+        seen_cids: set[str] = set()
+        max_len = max((len(lst) for lst in per_lists), default=0)
+        for idx_i in range(max_len):
+            for lst in per_lists:
+                if idx_i < len(lst):
+                    h = lst[idx_i]
+                    if h.chunk_id not in seen_cids:
+                        seen_cids.add(h.chunk_id)
+                        merged.append(h)
+        hits = merged[: k + kn]
+    else:
+        hits = search_with_rerank(
+            expanded, locked_ids or None, top_k=k, stitch_n=kn,
+            # 三路异构召回：改写后的 expanded 走语义路，原问题 query 走词法路与结构路。
+            # 开关默认关，保持线上行为不变，验证有收益后再开。
+            multi=settings.retrieval_multi, raw_query=query,
+        )
     evidence = [h.to_dict() for h in hits]
     state["evidence"] = evidence
     state["retrieval_query"] = expanded
