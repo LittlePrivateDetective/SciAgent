@@ -1510,6 +1510,57 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 }
 .sess-pop-link:hover { background: #f8fafc; color: #1d4ed8; }
 .sess-pop-link.danger:hover:not(:disabled) { background: #fef2f2; color: #dc2626; }
+
+/* 会话内联系统提示条（范围/文献/模式切换即时反馈） */
+.msg.system {
+  display: flex; align-items: center; justify-content: center;
+  width: 100%; max-width: 100%; margin: 2px 0 6px; padding: 0 4px;
+}
+.sys-notice {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+}
+.sys-notice-line {
+  flex: 1; height: 1px; background: linear-gradient(90deg, transparent, #e2e8f0, transparent);
+}
+.sys-notice-pill {
+  flex: none; max-width: 88%; padding: 3px 10px; border-radius: 999px;
+  background: #f1f5f9; border: 1px solid #e2e8f0; color: #64748b;
+  font-size: 11px; line-height: 1.45; text-align: center;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 空状态：全库范围条 */
+.ceg-all-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-bottom: 4px;
+}
+.ceg-all-title { font-size: 13px; font-weight: 600; color: #1d4ed8; }
+.ceg-all-back {
+  appearance: none; border: 1px solid #bfdbfe; background: #eff6ff; color: #1d4ed8;
+  font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px;
+  cursor: pointer; flex: none; transition: all .14s;
+}
+.ceg-all-back:hover { background: #dbeafe; }
+
+/* 输入框上方多文献锁定提示条 */
+.chat-lock-bar {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 5px 10px; background: #eff6ff; border-top: 1px solid #dbeafe;
+  font-size: 11.5px; color: #1e40af;
+}
+.clb-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: #2563eb; flex: none;
+}
+.clb-text {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
+.clb-clear {
+  appearance: none; border: 0; background: transparent; color: #2563eb;
+  font-size: 11.5px; font-weight: 600; padding: 1px 6px; border-radius: 4px;
+  cursor: pointer; flex: none;
+}
+.clb-clear:hover { background: #dbeafe; color: #1d4ed8; }
 .hist-trigger {
   appearance: none; display: inline-flex; align-items: center; gap: 6px;
   padding: 4px 11px; border-radius: 7px; font-size: 12px; font-weight: 600;

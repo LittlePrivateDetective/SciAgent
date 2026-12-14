@@ -471,6 +471,14 @@ const app = createApp({
           { label: "演进脉络", q: "梳理这些工作之间的技术承袭与关键演进变化" },
         ];
       }
+      if (this.scope === "all" && this.docs.length) {
+        return [
+          { label: "跨篇对比", q: "对比库中不同代表性模型在核心架构与注意力机制上的演进差异" },
+          { label: "基准汇总", q: "汇总库中多篇论文在主要公开基准上的实验指标与对比结论" },
+          { label: "方法脉络", q: "梳理本库文献从基础架构到大模型扩展的关键技术路线" },
+          { label: "共性局限", q: "总结库中多篇论文共同提到的局限性与未来研究方向" },
+        ];
+      }
       if (this.activeDoc) {
         return [
           { label: "核心方法", q: "这篇论文的核心方法、架构设计和主要创新点是什么？" },
@@ -531,6 +539,39 @@ const app = createApp({
     activeChatSessionTitle() {
       const cur = (this.chatSessions || []).find((s) => s.id === this.chatActiveId);
       return (cur && cur.title) || "新对话";
+    },
+    selectedDocSummary() {
+      if (!this.selection.length) return "";
+      const names = this.docs
+        .filter((d) => this.selection.includes(d.id))
+        .map((d) => {
+          const t = d.title || d.filename || "";
+          return t.length > 16 ? t.slice(0, 16) + "…" : t;
+        });
+      if (names.length <= 2) return names.join("、");
+      return `${names.slice(0, 2).join("、")} 等 ${names.length} 篇`;
+    },
+    selectedDocTitles() {
+      return this.docs
+        .filter((d) => this.selection.includes(d.id))
+        .map((d) => d.title || d.filename)
+        .join(" / ");
+    },
+    chatPlaceholder() {
+      if (this.selection.length >= 2) {
+        return `对比已勾选的 ${this.selection.length} 篇文献…（Enter 发送）`;
+      }
+      if (this.scope === "all") {
+        return this.docs.length
+          ? `向全库 ${this.docs.length} 篇文献提问，支持跨论文对比…（Enter 发送）`
+          : "向全部文献提问…（Enter 发送）";
+      }
+      if (this.activeDoc) {
+        const raw = this.activeDoc.title || this.activeDoc.filename || "";
+        const short = raw.length > 16 ? raw.slice(0, 16) + "…" : raw;
+        return `针对《${short}》提问…（Enter 发送）`;
+      }
+      return "问点什么…（Enter 发送）";
     },
     pageUrl() {
       return this.pageUrlFor(this.page);
@@ -1068,19 +1109,74 @@ const app = createApp({
       }
     },
     syncSelection() {
+      const prev = this.selection.length;
       this.selection = this.docs.filter((d) => d._sel).map((d) => d.id);
+      this._notifySelectionChange(prev, this.selection.length);
     },
 
     toggleSelectAll() {
       if (!this.docs.length) return;
+      const prev = this.selection.length;
       const all = this.selection.length === this.docs.length;
       this.docs.forEach((d) => { d._sel = !all; });
       this.selection = all ? [] : this.docs.map((d) => d.id);
+      this._notifySelectionChange(prev, this.selection.length);
     },
 
     clearSelection() {
+      const prev = this.selection.length;
       this.docs.forEach((d) => { d._sel = false; });
       this.selection = [];
+      this._notifySelectionChange(prev, 0);
+    },
+
+    _notifySelectionChange(prevLen, nextLen) {
+      if (nextLen >= 2) {
+        this.pushSystemNotice("selection", `已锁定勾选的 ${nextLen} 篇文献用于对比检索`);
+      } else if (prevLen >= 2 && nextLen < 2) {
+        const curName = this.scope === "all"
+          ? `全部文献（${this.docs.length} 篇）`
+          : (this.activeDoc ? `当前文献《${(this.activeDoc.title || this.activeDoc.filename || "").slice(0, 22)}》` : "当前文献");
+        this.pushSystemNotice("selection", `已取消多文献锁定，恢复为「${curName}」`);
+      }
+    },
+
+    pushSystemNotice(kind, text) {
+      if (!text || !this.messages.length) return;
+      const last = this.messages[this.messages.length - 1];
+      if (last && last.role === "system" && last.kind === kind) {
+        last.text = text;
+      } else {
+        this.messages.push(reactive({
+          id: ++this.msgSeq,
+          role: "system",
+          kind,
+          text,
+        }));
+      }
+      this.saveChatState();
+      this.scrollChat();
+    },
+
+    onScopeChange(val) {
+      if (val === "all") {
+        const msg = `已切换检索范围：全部文献（共 ${this.docs.length} 篇），支持跨论文对比`;
+        if (this.messages.length) this.pushSystemNotice("scope", msg);
+        else ElementPlus.ElMessage.info({ message: msg, duration: 2000 });
+      } else {
+        const raw = this.activeDoc ? (this.activeDoc.title || this.activeDoc.filename || "") : "当前文献";
+        const short = raw.length > 26 ? raw.slice(0, 26) + "…" : raw;
+        const msg = `已切换检索范围：当前文献《${short}》`;
+        if (this.messages.length) this.pushSystemNotice("scope", msg);
+        else ElementPlus.ElMessage.info({ message: msg, duration: 2000 });
+      }
+    },
+
+    onBiSyncChange(v) {
+      ElementPlus.ElMessage.info({
+        message: v ? "双栏联动已开启：滚动任意一栏将自动对齐" : "双栏联动已关闭：可独立滚动原文与译文",
+        duration: 1800,
+      });
     },
 
     /// 批量删除选中项。走 /batch-delete 一次收口，失败项单独报。
@@ -1228,9 +1324,17 @@ const app = createApp({
     },
 
     async openDoc(d) {
+      const prevDocId = this.activeDoc ? this.activeDoc.id : "";
+      const prevScope = this.scope;
       this.activeDoc = d;
       this.mobilePane = "reader";   // 手机上点文献名 = 想看这篇，直接切过去
       this.scope = "doc";
+      if (prevDocId && prevDocId !== d.id && this.messages.length && this.selection.length < 2) {
+        const raw = d.title || d.filename || "";
+        const short = raw.length > 26 ? raw.slice(0, 26) + "…" : raw;
+        const suffix = prevScope === "all" ? "（检索范围已切回当前文献）" : "";
+        this.pushSystemNotice("doc", `已切换当前文献：《${short}》${suffix}`);
+      }
       this.page = 1;
       this.pageCount = d.page_count || 1;
       this.highlights = [];
@@ -1830,6 +1934,10 @@ const app = createApp({
         /* 隐私模式下 localStorage 会抛异常，功能不该因此失效 */
       }
       if (!v) this.hideHover(true);
+      ElementPlus.ElMessage.info({
+        message: v ? "悬停翻译已开启：将鼠标停在任意英文句子上约 0.4 秒即可翻译" : "悬停翻译已关闭",
+        duration: v ? 2600 : 1500,
+      });
     },
 
     /**
@@ -2693,6 +2801,8 @@ const app = createApp({
         const keep = this.messages.slice(-16).map((m) => ({
           id: m.id,
           role: m.role,
+          kind: m.kind || "",
+          text: m.text || "",
           rawText: m.rawText || m._raw || "",
           html: m.html || "",
           meta: m.meta || "",
@@ -3077,12 +3187,19 @@ const app = createApp({
         return;
       }
       this.thinkDeep = !this.thinkDeep;
-      ElementPlus.ElMessage({
-        message: this.thinkDeep
-          ? "深思：模型先推理再作答，慢约 2–3 秒，概念辨析题更准"
-          : "快速：直接作答，适合查数值、列举、结构化抽取",
-        type: "info", duration: 2000,
-      });
+      const tip = this.thinkDeep
+        ? "已开启「深思模式」· 展示推理链与数值核验"
+        : "已切换为「快速模式」· 精简推理直出";
+      if (this.messages.length) {
+        this.pushSystemNotice("mode", tip);
+      } else {
+        ElementPlus.ElMessage({
+          message: this.thinkDeep
+            ? "深思：模型先推理再作答，慢约 2–3 秒，概念辨析题更准"
+            : "快速：直接作答，适合查数值、列举、结构化抽取",
+          type: "info", duration: 2000,
+        });
+      }
     },
 
     // 标签显示在回答上方。把耗时写出来是有意的：让"深思换到了什么"变成看得见的东西
@@ -3123,6 +3240,12 @@ const app = createApp({
         await this.toggleOffline(false);
       }
       this.askRoute = route;
+      if (this.messages.length) {
+        const label = route === "local"
+          ? `本地模型（${(this.info.local && this.info.local.model) || "3B"} · 离线）`
+          : `云端模型（${(this.info.llm && this.info.llm.model) || "云端"}）`;
+        this.pushSystemNotice("route", `已切换推理引擎：${label}`);
+      }
     },
 
     // 明确告诉后端"这一问走哪"。只在两边不一致时才发头：一致时保持空请求，

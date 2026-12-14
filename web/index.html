@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=82" />
+  <link rel="stylesheet" href="/static/style.css?v=83" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -201,7 +201,7 @@
             </el-button>
           </template>
           <template v-else-if="centerView === 'bilingual'">
-            <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 4px"></el-switch>
+            <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 4px" @change="onBiSyncChange"></el-switch>
             <el-button size="small" text :class="{ 'is-done': !bi.job.running && bi.cached.total > 0 && bi.cached.done >= bi.cached.total }"
                        @click="translateAll" :loading="bi.job.running" :title="biTranslateTitle">
               {{ biTranslateLabel }}
@@ -940,7 +940,7 @@
           </button>
         </div>
         <div class="chat-tools">
-          <el-select v-model="scope" size="small" class="scope-select"
+          <el-select v-model="scope" size="small" class="scope-select" @change="onScopeChange"
                      title="当前文献：只在这篇里找证据；全部文献：跨库检索。问题里带「对比/区别」时，选全部文献即可自动生成对照答案">
             <el-option label="当前文献" value="doc" :disabled="!activeDoc"></el-option>
             <el-option label="全部文献" value="all"></el-option>
@@ -963,6 +963,12 @@
           <div v-if="selection.length >= 2" class="ceg-title">
             已勾选 {{ selection.length }} 篇文献 · 支持跨文献对比问答
           </div>
+          <div v-else-if="scope === 'all' && docs.length" class="ceg-all-bar">
+            <span class="ceg-all-title">当前检索范围：全部文献（共 {{ docs.length }} 篇）</span>
+            <button v-if="activeDoc" type="button" class="ceg-all-back" @click="scope = 'doc'; onScopeChange('doc')">
+              切回当前文献
+            </button>
+          </div>
           <div v-else-if="docs.length" class="ceg-doc-pick">
             <span class="ceg-doc-lbl">正在阅读</span>
             <el-select :model-value="activeDocId" size="small" filterable class="ceg-doc-sel"
@@ -983,6 +989,12 @@
         </div>
 
         <div v-for="(m,i) in messages" :key="m.id || i" class="msg" :class="m.role">
+          <div v-if="m.role === 'system'" class="sys-notice">
+            <span class="sys-notice-line"></span>
+            <span class="sys-notice-pill">{{ m.text }}</span>
+            <span class="sys-notice-line"></span>
+          </div>
+          <template v-else>
           <div class="bubble">
             <div v-if="m.meta || (m.role === 'assistant' && m.rawText)" class="msg-meta">
               <span>{{ m.meta }}</span>
@@ -1073,6 +1085,7 @@
           <button type="button" class="msg-del"
                   :title="m.role === 'user' ? '删除这条提问' : '删除这条回答'"
                   @click.stop="delMsg(i)">×</button>
+          </template>
         </div>
         <!-- 只在"还没有任何正文"时显示等待气泡：流式期间正文已经在写了，
              底下再挂一个"Agent 正在执行…"会让人以为卡住了 -->
@@ -1080,6 +1093,11 @@
              class="msg assistant"><div class="bubble loading">Agent 正在执行…</div></div>
       </div>
 
+      <div v-if="selection.length >= 2" class="chat-lock-bar">
+        <span class="clb-dot"></span>
+        <span class="clb-text" :title="selectedDocTitles">已锁定 {{ selection.length }} 篇对比：{{ selectedDocSummary }}</span>
+        <button type="button" class="clb-clear" @click="clearSelection()">取消锁定</button>
+      </div>
       <div class="ask-bar">
         <!-- 本地 3B 没有思维链：切到本地时这个按钮必须锁掉，否则用户会以为
              点一下"深思"就换了模型，实际后端两条分支跑的是同一个模型和同一段提示词。 -->
@@ -1093,7 +1111,7 @@
                 @click="toggleThink()">
           <span class="think-dot"></span>{{ (thinkDeep && askRoute !== "local") ? "深思" : "快速" }}
         </button>
-        <el-input v-model="question" placeholder="问点什么…（Enter 发送）" @keyup.enter="ask()" :disabled="loading"></el-input>
+        <el-input v-model="question" :placeholder="chatPlaceholder" @keyup.enter="ask()" :disabled="loading"></el-input>
         <el-button v-if="loading" type="danger" plain @click="stopAsk()">停止</el-button>
         <el-button v-else type="primary" @click="ask()">发送</el-button>
       </div>
@@ -1555,6 +1573,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=94"></script>
+<script defer src="/static/app.js?v=95"></script>
 </body>
 </html>
