@@ -482,6 +482,56 @@ def run_hetero_flagship(q: str):
     return _run_debate_triplet(q, "deepseek-v4-pro", "qwen-max", "glm-5.2-fast-preview", 0.7)
 
 
+def run_advanced_rag_think(q: str):
+    evs = _hybrid_dicts(q, top_k=10)
+    prompt = f"【原文片段】\n{_fmt_ev(evs)}\n\n【问题】\n{q}\n\n请简洁准确作答并标注 [n] 引用。"
+    res = gateway.chat(
+        [{"role": "system", "content": _BASE_SYS}, {"role": "user", "content": prompt}],
+        temperature=0.1, max_tokens=1400, thinking=True,
+    )
+    return res.text or "", evs, None
+
+
+def run_react_think(q: str):
+    sys_p = (
+        "你是 ReAct 科研智能体。每步只能输出以下两种格式之一：\n"
+        "格式1（检索）：Thought: ...\nAction: search[检索关键词]\n"
+        "格式2（作答）：Thought: ...\nFinal Answer: <基于观察结果的简洁回答，带 [1][2] 引用；若无证据须明确说明未提及>"
+    )
+    msgs = [{"role": "system", "content": sys_p}, {"role": "user", "content": f"问题：{q}"}]
+    all_evs: list[dict] = []
+    seen: set[str] = set()
+    final_ans = ""
+    for _step in range(4):
+        out = gateway.chat(msgs, temperature=0.1, max_tokens=1200, thinking=True).text
+        msgs.append({"role": "assistant", "content": out})
+        m_fin = re.search(r"Final Answer\s*[:：]\s*(.+)", out, re.S | re.I)
+        if m_fin:
+            final_ans = m_fin.group(1).strip()
+            break
+        m_act = re.search(r"Action\s*[:：]\s*search\[([^\]]+)\]", out, re.I)
+        if m_act:
+            kw = m_act.group(1).strip()
+            hits = _hybrid_dicts(kw, top_k=6)
+            for h in hits:
+                if h["chunk_id"] not in seen:
+                    seen.add(h["chunk_id"])
+                    all_evs.append(h)
+            obs = _fmt_ev(all_evs[-6:], 6) if all_evs else "（未检索到相关片段）"
+            msgs.append({"role": "user", "content": f"Observation:\n{obs}"})
+        else:
+            final_ans = out.strip()
+            break
+    if not final_ans:
+        final_ans = _direct_answer(q, all_evs) if all_evs else "未能在限定步数内完成作答。"
+    return final_ans, all_evs, None
+
+
+def run_sciagent_full_think(q: str):
+    r = agent_graph.run(q, doc_ids=[], mode="qa", thinking=True)
+    return r.get("answer") or "", r.get("evidence") or [], r.get("verify") or None
+
+
 PARADIGMS = [
     ("1. Naive RAG", run_naive_rag),
     ("2. Advanced RAG", run_advanced_rag),
@@ -495,6 +545,9 @@ PARADIGMS = [
     ("10. Debate-Homo (DS-4.1×3)", run_homo_debate),
     ("11. Debate-Hetero-Fast (DS+QwenF+Kimi3)", run_hetero_fast),
     ("12. Debate-Hetero-Flagship (DSPro+QwenMax+GLM5)", run_hetero_flagship),
+    ("13. Advanced RAG + 深思 (thinking=True)", run_advanced_rag_think),
+    ("14. ReAct + 深思 (thinking=True)", run_react_think),
+    ("15. SciAgent Full + 深思 (thinking=True)", run_sciagent_full_think),
 ]
 
 
