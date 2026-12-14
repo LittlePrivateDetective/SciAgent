@@ -433,7 +433,7 @@ def run_multi_agent_debate(q: str) -> tuple[str, list[dict], dict | None]:
 
 
 def run_hetero_debate(q: str) -> tuple[str, list[dict], dict | None]:
-    """组 11：三家族异构 Debate（DeepSeek-V4.1-Flash 作答 + Qwen-Plus 审稿质询 + Kimi-K2.5 第三方裁判）。"""
+    """组 11：三家族极速异构 Debate（DeepSeek-V4.1-Flash 作答 + Qwen-Flash 审稿质询 + Kimi-K3 第三方裁判）。"""
     evs = _hybrid_dicts(q, top_k=10)
     ev_txt = _fmt_ev(evs, 10)
 
@@ -449,7 +449,7 @@ def run_hetero_debate(q: str) -> tuple[str, list[dict], dict | None]:
         thinking=False,
     ).text
 
-    # Agent B (Qwen)：异构审稿质询专家
+    # Agent B (Qwen-Flash)：异构审稿质询专家
     critique_b = gateway.chat(
         [
             {
@@ -458,13 +458,13 @@ def run_hetero_debate(q: str) -> tuple[str, list[dict], dict | None]:
             },
             {"role": "user", "content": f"【问题】{q}\n\n【Agent A 回答】\n{ans_a}\n\n【原文片段】\n{ev_txt}"},
         ],
-        model="qwen-plus",
+        model="qwen-flash",
         temperature=0.1,
         max_tokens=450,
         thinking=False,
     ).text
 
-    # Judge (Kimi)：第三方中立终审裁判
+    # Judge (Kimi-K3)：第三方中立终审裁判
     final_ans = gateway.chat(
         [
             {"role": "system", "content": _BASE_SYS + " 请综合 Agent A 的回答与 Agent B 的审稿意见，只保留有原文依据的结论，输出最终定稿。"},
@@ -473,8 +473,8 @@ def run_hetero_debate(q: str) -> tuple[str, list[dict], dict | None]:
                 "content": f"【问题】{q}\n\n【Agent A】\n{ans_a}\n\n【Agent B 审稿意见】\n{critique_b}\n\n【原文片段】\n{ev_txt}\n\n请输出最终回答（带 [n] 引用）。",
             },
         ],
-        model="kimi-k2.5",
-        temperature=0.1,
+        model="kimi-k3",
+        temperature=1.0,
         max_tokens=700,
         thinking=False,
     ).text
