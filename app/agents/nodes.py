@@ -869,7 +869,7 @@ def node_review(state: dict) -> dict:
                 },
             ],
             temperature=0.1,
-            thinking=state.get("thinking"),
+            thinking=False,
         )
         state["review"] = data
         if data.get("fixed_answer") and (data.get("score", 100) < 60):

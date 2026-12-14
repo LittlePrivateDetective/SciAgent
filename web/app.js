@@ -310,7 +310,7 @@ const app = createApp({
       // 对话模式：false=快速（直接作答），true=深思（模型先推理再作答）。
       // 默认深思：官方要求展示思考过程，而快速模式下模型不产出推理内容，
       // 界面上就只剩几条管线阶段——那不叫"思考"。觉得慢可以点一下切成快速。
-      thinkDeep: true,
+      thinkDeep: false,
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
       wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
       // 文献库实时筛选关键词
