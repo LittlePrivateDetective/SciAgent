@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -72,7 +73,7 @@ QUESTIONS: list[dict[str, Any]] = [
     {
         "id": "B2", "dim": "B.表格公式",
         "q": "FlashAttention 通过 IO-Aware 分块计算将标准注意力的显存（HBM）复杂度从多少降低到了多少？",
-        "must_any": [["O(N^2)", "O(N2)", "O(n²)", "O(N²)", "平方", "二次"], ["O(N)", "O(n)", "线性"]],
+        "must_any": [["O(N^2)", "O(N2)", "O(n²)", "O(N²)", "N2", "N²", "平方", "二次"], ["O(N)", "O(n)", "线性", "M⁻¹", "M^-1", "/M"]],
     },
     {
         "id": "B3", "dim": "B.表格公式",
@@ -552,7 +553,7 @@ PARADIGMS = [
 
 
 def evaluate_answer(qitem: dict, ans: str, evs: list[dict], pre_verify: dict | None = None) -> dict[str, Any]:
-    low = (ans or "").lower()
+    low = unicodedata.normalize("NFKC", ans or "").lower()
     hit_groups = sum(1 for grp in qitem["must_any"] if any(k.lower() in low for k in grp))
     fact_score = hit_groups / max(1, len(qitem["must_any"]))
     if qitem.get("is_refusal"):

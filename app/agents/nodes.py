@@ -590,6 +590,30 @@ def _author_meta(state: dict) -> dict | None:
         return None
 
 
+def _unwrap_answer_text(text: str) -> str:
+    """防止 chat_json 在长表格截断时把原始 JSON 壳 `{"answer": "...` 泄漏给用户。"""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.I).strip()
+    if re.match(r'^\{\s*"(?:answer|fixed_answer)"\s*:\s*"', s):
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                val = obj.get("answer") or obj.get("fixed_answer")
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+        except Exception:  # noqa: BLE001 截断的 JSON 手动剥壳并反转义
+            m = re.match(r'^\{\s*"(?:answer|fixed_answer)"\s*:\s*"(.*)$', s, re.S)
+            if m:
+                body = m.group(1)
+                body = re.sub(r'"\s*(?:,\s*"(?:confidence|missing|score|issues)"[\s\S]*)?\}?\s*$', "", body)
+                body = body.replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"').replace("\\\\", "\\")
+                return body.strip()
+    return s
+
+
 def node_answer(state: dict) -> dict:
     t0 = time.time()
     evidence = state.get("evidence") or []
@@ -703,14 +727,14 @@ def node_answer(state: dict) -> dict:
     except LLMError as exc:
         data = {"answer": f"作答失败：{exc}", "confidence": "low", "missing": ""}
 
-    answer = (data.get("answer") or data.get("_raw") or "").strip()
+    answer = _unwrap_answer_text(data.get("answer") or data.get("_raw") or "")
     # 对比模式要输出表格，推理模型的思维 token 会把默认预算吃光，
     # 结果 content 为空。这里再放大预算重试一次，仍为空才报错。
     if not answer:
         try:
             data = gateway.chat_json(msgs, temperature=0.2, max_tokens=4096,
                                     thinking=state.get("thinking"))
-            answer = (data.get("answer") or data.get("_raw") or "").strip()
+            answer = _unwrap_answer_text(data.get("answer") or data.get("_raw") or "")
             _step(state, "writer", "retry_empty", note="首次返回空内容，已放大输出预算重试")
         except LLMError as exc:
             log.warning("空回答重试失败：%s", exc)
@@ -849,7 +873,7 @@ def node_review(state: dict) -> dict:
         )
         state["review"] = data
         if data.get("fixed_answer") and (data.get("score", 100) < 60):
-            state["answer"] = data["fixed_answer"]
+            state["answer"] = _unwrap_answer_text(str(data["fixed_answer"]))
     except LLMError:
         state["review"] = {}
     _step(state, "reviewer", "self_review", score=(state.get("review") or {}).get("score"))

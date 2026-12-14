@@ -78,16 +78,25 @@ def _to_int(s: str) -> int:
     return _CN_DIGIT.get(s, 0)
 
 
+_RE_COMPOSITE_NON_AUTHOR = re.compile(
+    r"出版社|出版商|出版|页数|章节|方法|模型|架构|实验|指标|准确率|参数|损失|公式|结论|局限|创新|发表于|哪一年|年份|会议|期刊"
+    r"|\b(?:publisher|published|method|experiment|dataset|accuracy|parameter|conclusion|limitation)\b",
+    re.I,
+)
+
+
 def parse_author_query(question: str) -> dict | None:
     """识别作者类问题（位次 / 数量 / 全部作者是谁）。不是这类问题就返回 None。
 
-    注意排除两类误伤：
+    注意排除三类误伤：
     1) 问「参考文献里的作者」（如"引用的关于 Layer Normalization 的参考文献作者"），
        那是在问被引文献，必须交给 RAG 检索 References；
-    2) 问「作者的贡献/提出的方法是什么」，不是在问人名，交给正常检索。
+    2) 问「作者的贡献/提出的方法是什么」，不是在问人名，交给正常检索；
+    3) 复合问法（如「作者是谁，由哪家出版社出版？」），若走纯作者短路会漏答后半句，
+       应交由正常检索（doc_meta_header 仍会注入准确作者元数据）。
     """
     q = (question or "").strip()
-    if not q or _RE_REF_AUTHOR.search(q):
+    if not q or _RE_REF_AUTHOR.search(q) or _RE_COMPOSITE_NON_AUTHOR.search(q):
         return None
     if _RE_COUNT.search(q):
         return {"kind": "count"}

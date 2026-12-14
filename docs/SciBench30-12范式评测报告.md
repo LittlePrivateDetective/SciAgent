@@ -22,7 +22,7 @@
 | 12. Debate-Hetero-Flagship (DSPro+QwenMax+GLM5) | 56.7% | 77.5% | 70.0% | 100.0% | 15.29 | 3.00 | 5179 |
 | 13. Advanced RAG + 深思 (thinking=True) | 50.0% | 71.9% | 86.7% | 100.0% | 4.98 | 1.00 | 1676 |
 | 14. ReAct + 深思 (thinking=True) | 86.7% | 93.9% | 70.0% | 90.0% | 7.69 | 2.37 | 2309 |
-| 15. SciAgent Full + 深思 (thinking=True) | 76.7% | 88.1% | 100.0% | 100.0% | 32.83 | 4.07 | 9208 |
+| 15. SciAgent Full + 深思 (thinking=True) | 80.0% | 90.6% | 90.0% | 100.0% | 28.90 | 4.17 | 9611 |
 
 ## 二、6 大能力维度分项得分（要点覆盖率 %，可直接绘制 6 维雷达图）
 
@@ -42,4 +42,4 @@
 | 12. Debate-Hetero-Flagship (DSPro+QwenMax+GLM5) | 73.3% | 80.0% | 66.7% | 85.0% | 60.0% | 100.0% |
 | 13. Advanced RAG + 深思 (thinking=True) | 66.7% | 60.0% | 60.0% | 85.0% | 60.0% | 100.0% |
 | 14. ReAct + 深思 (thinking=True) | 86.7% | 100.0% | 83.3% | 93.3% | 100.0% | 100.0% |
-| 15. SciAgent Full + 深思 (thinking=True) | 93.3% | 80.0% | 86.7% | 78.3% | 90.0% | 100.0% |
+| 15. SciAgent Full + 深思 (thinking=True) | 93.3% | 90.0% | 86.7% | 73.3% | 100.0% | 100.0% |

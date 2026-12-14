@@ -617,6 +617,23 @@ def test_api_embed_parallel_order_and_retry(monkeypatch):
     assert seen_429["done"] is True
 
 
+def test_unwrap_answer_and_composite_author_guard():
+    """长表格截断 JSON 壳剥离 + 复合问法（作者+出版社）不走纯作者短路。"""
+    from app.agents.factcheck import parse_author_query
+    from app.agents.nodes import _unwrap_answer_text
+
+    # 1) 完整与截断的 {"answer": "..."} 均能剥壳并反转义换行
+    trunc = '{"answer": "| 维度 | A | B |\\n|---|---|---|\\n| 架构 | Encoder | Decoder'
+    unwrapped = _unwrap_answer_text(trunc)
+    assert unwrapped.startswith("| 维度 | A | B |\n|---|---|---|")
+    assert '"answer"' not in unwrapped
+
+    # 2) 纯作者问法继续命中，含出版社/方法等非作者子问题时交回完整 RAG
+    assert parse_author_query("Attention Is All You Need 的第一作者和最后一位作者分别是谁？") == {"kind": "first_and_last"}
+    assert parse_author_query("《Understanding Deep Learning》的作者是谁，该书由哪家出版社出版？") is None
+
+
+
 
 
 
