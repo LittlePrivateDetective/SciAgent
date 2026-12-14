@@ -615,6 +615,12 @@ body {
 /* 段落头（页码 + 章节名）跟着正文一起放大，否则正文变大、标签还是小字，读起来割裂 */
 .bi-meta { font-size: calc(10.5px * var(--bi-scale, 1)); }
 .bi-more, .bi-end { padding: 12px; text-align: center; font-size: 11.5px; color: var(--muted); }
+.bi-load-btn {
+  appearance: none; border: 1px solid #cbd5e1; background: #fff; color: #334155;
+  font-size: 12px; font-weight: 500; padding: 6px 14px; border-radius: 7px;
+  cursor: pointer; transition: all .14s;
+}
+.bi-load-btn:hover { border-color: #93b4f8; color: #1d4ed8; background: #f8fbff; }
 
 /* 流式思考过程时间线：精致卡片化步骤条 */
 .think-timeline {

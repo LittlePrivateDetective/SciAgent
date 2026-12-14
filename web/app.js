@@ -4500,7 +4500,7 @@ const app = createApp({
       this.bi.cur = Number(s.dataset.i);
     },
 
-    async loadBi(reset) {
+    async loadBi(reset, _autoFill = 0) {
       const doc = this.activeDoc;
       if (!doc) return;
       const docId = doc.id;
@@ -4521,6 +4521,7 @@ const app = createApp({
 
       const from = this.bi.loaded + 1;
       this.bi.loadingMore = true;
+      let shouldFillMore = false;
       try {
         // 第一段请求先不翻译（快），英文立刻可见；译文随后补齐
         const r = await fetch(
@@ -4537,10 +4538,22 @@ const app = createApp({
 
         // 译文补齐（异步，不挡渲染）
         if (add.some((s) => !s.zh)) this.fillZh(docId, from, this.bi.loaded);
+        shouldFillMore = this.bi.loaded < this.pageCount && _autoFill < 5;
       } catch (e) {
         ElementPlus.ElMessage.error("对照加载失败：" + e);
       } finally {
         this.bi.loadingMore = false;
+      }
+
+      // 若封面/版权页内容很短、连一屏都没撑满（根本出不来滚动条），自动续载下一页直到可滚动；
+      // 严格限制最多自动补 5 页，绝不会把 541 页长书全量刷完。
+      if (shouldFillMore && this.bi.docId === docId && this.centerView === "bilingual") {
+        this.$nextTick(() => {
+          const el = this.$refs.biEn;
+          if (el && el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 80) {
+            this.loadBi(false, _autoFill + 1);
+          }
+        });
       }
     },
 

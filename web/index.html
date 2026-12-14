@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=81" />
+  <link rel="stylesheet" href="/static/style.css?v=82" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -361,6 +361,11 @@
               <p v-if="s.kind !== 'formula'" class="bi-text" :class="{'bi-caption': s.kind === 'figure' || s.kind === 'table'}">{{ s.en }}</p>
             </div>
             <div class="bi-more" v-if="bi.loadingMore">正在载入第 {{ bi.loaded + 1 }} 页…</div>
+            <div class="bi-more" v-else-if="bi.loaded < pageCount">
+              <button type="button" class="bi-load-btn" @click="loadBi(false)">
+                加载下一页（已加载 {{ bi.loaded }} / {{ pageCount }} 页）
+              </button>
+            </div>
             <div class="bi-end" v-else-if="bi.loaded >= pageCount && bi.segs.length">— 全文结束 —</div>
           </div>
 
@@ -392,6 +397,11 @@
               <p class="bi-text pending" v-else-if="s.kind !== 'formula'">译文生成中…</p>
             </div>
             <div class="bi-more" v-if="bi.loadingMore">正在翻译…</div>
+            <div class="bi-more" v-else-if="bi.loaded < pageCount">
+              <button type="button" class="bi-load-btn" @click="loadBi(false)">
+                加载下一页（已加载 {{ bi.loaded }} / {{ pageCount }} 页）
+              </button>
+            </div>
           </div>
         </div>
         <div v-else class="empty big">选择左侧文献开始对照阅读</div>
@@ -1545,6 +1555,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=93"></script>
+<script defer src="/static/app.js?v=94"></script>
 </body>
 </html>
