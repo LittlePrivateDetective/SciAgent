@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=83" />
+  <link rel="stylesheet" href="/static/style.css?v=84" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -1099,21 +1099,30 @@
         <button type="button" class="clb-clear" @click="clearSelection()">取消锁定</button>
       </div>
       <div class="ask-bar">
-        <!-- 本地 3B 没有思维链：切到本地时这个按钮必须锁掉，否则用户会以为
-             点一下"深思"就换了模型，实际后端两条分支跑的是同一个模型和同一段提示词。 -->
-        <button class="think-btn" :class="{ on: thinkDeep && askRoute !== 'local', locked: askRoute === 'local' }"
-                :disabled="loading || askRoute === 'local'"
-                :title="askRoute === 'local'
-                  ? '本地 3B 不支持深思：它没有思维链，深思/快速跑的是同一个模型、同一段提示词'
-                  : (thinkDeep
-                     ? '深思：模型先推理再作答，慢 2–3 秒，概念辨析题更准'
-                     : '快速：直接作答，最快，适合查数值 / 列举 / 结构化抽取')"
-                @click="toggleThink()">
-          <span class="think-dot"></span>{{ (thinkDeep && askRoute !== "local") ? "深思" : "快速" }}
-        </button>
-        <el-input v-model="question" :placeholder="chatPlaceholder" @keyup.enter="ask()" :disabled="loading"></el-input>
-        <el-button v-if="loading" type="danger" plain @click="stopAsk()">停止</el-button>
-        <el-button v-else type="primary" @click="ask()">发送</el-button>
+        <div class="ask-composer" :class="{ disabled: loading }">
+          <!-- 本地 3B 没有思维链：切到本地时这个按钮必须锁掉，否则用户会以为
+               点一下"深思"就换了模型，实际后端两条分支跑的是同一个模型和同一段提示词。 -->
+          <button type="button" class="think-btn" :class="{ on: thinkDeep && askRoute !== 'local', locked: askRoute === 'local' }"
+                  :disabled="loading || askRoute === 'local'"
+                  :title="askRoute === 'local'
+                    ? '本地 3B 不支持深思：它没有思维链，深思/快速跑的是同一个模型、同一段提示词'
+                    : (thinkDeep
+                       ? '深思：模型先推理再作答，慢 2–3 秒，概念辨析题更准'
+                       : '快速：直接作答，最快，适合查数值 / 列举 / 结构化抽取')"
+                  @click="toggleThink()">
+            <span class="think-dot"></span>{{ (thinkDeep && askRoute !== "local") ? "深思" : "快速" }}
+          </button>
+          <textarea ref="askInput" v-model="question" rows="1" class="ask-textarea"
+                    :placeholder="chatPlaceholder" :disabled="loading"
+                    @input="resizeAskInput" @keydown="onAskKeydown"></textarea>
+          <button v-if="loading" type="button" class="ask-send-btn stop" title="停止生成" @click="stopAsk()">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8"/></svg>
+          </button>
+          <button v-else type="button" class="ask-send-btn" :disabled="!question.trim()"
+                  title="发送（Enter 发送，Shift+Enter 换行）" @click="ask()">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12.5V3.5"/><path d="M4 7.2L8 3.2l4 4"/></svg>
+          </button>
+        </div>
       </div>
     </section>
   </div>
@@ -1573,6 +1582,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=95"></script>
+<script defer src="/static/app.js?v=96"></script>
 </body>
 </html>

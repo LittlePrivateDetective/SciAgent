@@ -3045,10 +3045,25 @@ const app = createApp({
       this.ask(`请结合当前论文上下文，通俗解释下面这段内容（含关键术语或公式含义）：\n\n> ${snippet}`);
     },
 
+    resizeAskInput() {
+      const el = this.$refs.askInput;
+      if (!el) return;
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, 128) + "px";
+    },
+
+    onAskKeydown(e) {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        this.ask();
+      }
+    },
+
     async ask(text) {
       const q = (text || this.question || "").trim();
       if (!q || this.loading) return;
       this.question = "";
+      this.$nextTick(() => this.resizeAskInput());
       this.messages.push({ id: ++this.msgSeq, role: "user", rawText: q, html: mdToHtml(q) });
       this.scrollChat();
       if (this.streamMode) return this.askStream(q);
