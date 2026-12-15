@@ -84,7 +84,7 @@ from app.rag.store import get_store
 from app.research.future_work import collect_future_work
 from app.research.reproducibility import collect_reproducibility
 from app.research import discover as discover_mod
-from app.research.writer import generate as generate_outline
+from app.research.writer import generate as generate_outline, refine_outline
 from app.tools.chart import convert as convert_chart, extract_table_csv
 from app.tools.external import TOOL_SCHEMAS
 from app.tools.external import decide as tool_decide
@@ -1189,6 +1189,7 @@ def get_translate_status(doc_id: str, db: Session = Depends(get_db)):
 class TextTranslateIn(BaseModel):
     text: str = Field(min_length=1, max_length=8000)
     to: str = ""   # "" = 按源语言自动判方向；"zh" / "en" 强制方向
+    style: str = "standard"   # standard / polish
 
 
 @router.post("/translate")
@@ -1201,7 +1202,8 @@ def translate_arbitrary(body: TextTranslateIn):
     `to` 留空即自动判方向：英→中（官方 1.3.3.1）、中→英（官方 1.6.4）共用这一条通道。
     """
     target = body.to if body.to in {"zh", "en"} else ""
-    return translate_selection(body.text, target)
+    st = body.style if body.style in {"standard", "polish"} else "standard"
+    return translate_selection(body.text, target, style=st)
 
 
 # ---------------- 整篇中译英（官方 1.6.4） ----------------
@@ -1656,6 +1658,31 @@ def write_outline(body: WriteIn, db: Session = Depends(get_db)):
     return generate_outline(db, body.idea, body.doc_ids or None, top_k=body.top_k, lang=body.lang)
 
 
+class OutlineRefineIn(BaseModel):
+    title: str = Field(default="", max_length=300)
+    idea: str = Field(default="", max_length=1200)
+    lang: str = "en"
+    section_key: str = "all"   # abstract / introduction / related_work / plan / all
+    instruction: str = Field(min_length=2, max_length=800)
+    sections: list[dict] = Field(default_factory=list)
+    references: list[dict] = Field(default_factory=list)
+
+
+@router.post("/write/outline/refine")
+def write_outline_refine(body: OutlineRefineIn, db: Session = Depends(get_db)):
+    """对已生成的论文框架进行单章或全文局部精修，保持真实文献池不变。"""
+    return refine_outline(
+        db,
+        title=body.title,
+        idea=body.idea,
+        lang=body.lang,
+        section_key=body.section_key,
+        instruction=body.instruction,
+        sections=body.sections,
+        references=body.references,
+    )
+
+
 class TopologyIn(BaseModel):
     idea: str = Field(min_length=2, max_length=1200)
     outline: str = Field(default="", max_length=6000)
@@ -1671,6 +1698,53 @@ def write_topology(body: TopologyIn):
         body.idea, body.outline, lang=body.lang,
         refine=body.refine, current_graph=body.current_graph,
     )
+
+
+class TopologyFromDocIn(BaseModel):
+    doc_id: str
+    lang: str = "zh"
+
+
+_METHOD_SEC_RE = re.compile(r"method|approach|architecture|model|framework|system|overview|方法|架构|模型|框架", re.I)
+
+
+@router.post("/write/topology/from_doc")
+def write_topology_from_doc(body: TopologyFromDocIn, db: Session = Depends(get_db)):
+    """从库内指定论文抽取摘要与方法/架构章节，一键反向生成论文架构拓扑图与四套源码。"""
+    doc = db.get(Document, body.doc_id)
+    if not doc:
+        raise HTTPException(404, "文档不存在")
+    chunks = list(
+        db.scalars(
+            select(Chunk)
+            .where(Chunk.doc_id == body.doc_id, Chunk.kind != "reference")
+            .order_by(Chunk.page, Chunk.idx)
+            .limit(80)
+        ).all()
+    )
+    method_parts: list[str] = []
+    other_parts: list[str] = []
+    for c in chunks:
+        sec = (c.section_path or "").strip()
+        txt = (c.text or "").strip()
+        if not txt:
+            continue
+        snippet = f"[{sec or f'p{c.page}'}] {txt[:520]}"
+        if _METHOD_SEC_RE.search(sec):
+            method_parts.append(snippet)
+        elif len(other_parts) < 4:
+            other_parts.append(snippet)
+    outline_parts = []
+    if doc.abstract:
+        outline_parts.append(f"摘要：{doc.abstract[:700]}")
+    outline_parts.extend((method_parts[:5] if method_parts else other_parts[:5]))
+    outline_txt = "\n\n".join(outline_parts)[:3600]
+    title = (doc.title or doc.filename or "论文方法架构")[:120]
+    res = generate_topology(f"提取论文《{title}》的系统与方法架构图", outline_txt, title=title, lang=body.lang)
+    if res.get("ok"):
+        res["from_doc_id"] = doc.id
+        res["from_doc_title"] = title
+    return res
 
 
 @router.get("/documents/{doc_id}/tables")

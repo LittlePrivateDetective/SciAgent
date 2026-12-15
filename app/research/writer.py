@@ -424,3 +424,129 @@ def generate(
         },
         "source_pool": len(docs),
     }
+
+
+def refine_outline(
+    db: Session,
+    *,
+    title: str,
+    idea: str,
+    lang: str,
+    section_key: str,
+    instruction: str,
+    sections: list[dict],
+    references: list[dict],
+) -> dict:
+    """对已生成的论文框架进行单章或全文局部精修，严格锁定既有真实文献编号 [1]..[N]。"""
+    instruction = (instruction or "").strip()
+    if len(instruction) < 2:
+        return {"ok": False, "error": "请先输入具体的局部修改意见"}
+    if not references:
+        return {"ok": False, "error": "缺少真实参考文献池，请先生成一次完整框架"}
+
+    eff_lang = "zh" if str(lang or "").lower().startswith("zh") else "en"
+    target_key = section_key if section_key in _SECTIONS else "all"
+
+    # 重建带片段的真实文献目录，保持 [1]..[N] 原索引不变，确保引用编号不漂移、零幻觉
+    doc_ids = [r.get("doc_id") for r in references if r.get("doc_id")]
+    docs_map = {
+        d.id: d for d in db.scalars(select(Document).where(Document.id.in_(doc_ids))).all()
+    } if doc_ids else {}
+    catalog_lines = []
+    for r in references:
+        idx = int(r["index"])
+        d = docs_map.get(r.get("doc_id"))
+        snip = ((d.abstract if d else "") or r.get("gbt") or "")[:280].replace("\n", " ")
+        catalog_lines.append(f"[{idx}] {r.get('title', '')}（{r.get('year') or '年份未知'}）\n    摘要线索：{snip}")
+    catalog = "\n".join(catalog_lines)
+
+    cur_by_key = {str(s.get("key")): str(s.get("text") or "").strip() for s in (sections or [])}
+    valid = {int(r["index"]) for r in references if str(r.get("index", "")).isdigit()}
+
+    lang_rule = "规范学术中文（专有名词可用英文缩写）" if eff_lang == "zh" else "自然地道的学术英文（顶会风格）"
+    if target_key == "all":
+        cur_blob = "\n\n".join(f"### {k}\n{cur_by_key.get(k, '')}" for k in _SECTIONS)
+        sys_msg = (
+            f"你是学术论文审稿与写作润色助手。请严格按用户指令修改全文框架（语言：{lang_rule}）。\n"
+            f"硬性规则：正文引用只能使用【可用文献清单】中的 [1]..[{max(valid) if valid else 1}] 编号，"
+            "严禁编造文献或数据；只输出 JSON："
+            '{"title": "...", "abstract": "...", "introduction": "...", "related_work": "...", "plan": "..."}'
+        )
+        user_msg = (
+            f"研究想法：{idea}\n当前标题：{title}\n\n【当前框架】\n{cur_blob}\n\n"
+            f"【可用文献清单】\n{catalog}\n\n【局部修改指令】\n{instruction}\n\n请输出修订后的完整 JSON。"
+        )
+        try:
+            obj = gateway.chat_json(
+                [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+                temperature=0.25, max_tokens=settings.write_max_tokens, model=settings.write_model,
+            )
+        except LLMError as exc:
+            return {"ok": False, "error": f"局部精修调用失败：{exc}"}
+        if not any(str(obj.get(k) or "").strip() for k in _SECTIONS):
+            return {"ok": False, "error": "模型本次未返回有效修订章节，请重试"}
+        new_title = str(obj.get("title") or title)[:160]
+        new_texts = {k: str(obj.get(k) or cur_by_key.get(k, "")).strip() for k in _SECTIONS}
+    else:
+        sec_label = _SECTION_CN.get(target_key, target_key)
+        cur_txt = cur_by_key.get(target_key, "")
+        other_ctx = "\n".join(f"- {k}: {cur_by_key.get(k, '')[:220]}" for k in _SECTIONS if k != target_key)
+        sys_msg = (
+            f"你是学术论文写作润色助手。请仅按用户指令重写或扩写 `{sec_label}` 这一章节（语言：{lang_rule}）。\n"
+            f"硬性规则：引用只能使用【可用文献清单】中的 [1]..[{max(valid) if valid else 1}] 编号，"
+            "严禁编造文献或未提供指标；只输出 JSON："
+            f'{{"{target_key}": "修订后的该章节正文"}}'
+        )
+        user_msg = (
+            f"论文标题：{title}\n研究想法：{idea}\n其余章节概览：\n{other_ctx}\n\n"
+            f"【待修订章节：{sec_label}】\n{cur_txt}\n\n"
+            f"【可用文献清单】\n{catalog}\n\n【修改指令】\n{instruction}"
+        )
+        try:
+            obj = gateway.chat_json(
+                [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+                temperature=0.25, max_tokens=1800, model=settings.write_model,
+            )
+        except LLMError as exc:
+            return {"ok": False, "error": f"局部精修调用失败：{exc}"}
+        revised = str(obj.get(target_key) or obj.get("text") or obj.get("answer") or "").strip()
+        if not revised:
+            return {"ok": False, "error": "模型未返回有效修订内容，请重试"}
+        new_title = title
+        new_texts = {k: (revised if k == target_key else cur_by_key.get(k, "")) for k in _SECTIONS}
+
+    new_sections = []
+    used_all: set[int] = set()
+    invalid_all: set[int] = set()
+    for key in _SECTIONS:
+        cleaned, used, invalid = _scrub_citations(new_texts[key], valid)
+        used_all.update(used)
+        invalid_all.update(invalid)
+        new_sections.append({
+            "key": key,
+            "name": _SECTION_CN[key],
+            "text": cleaned,
+            "citations": [f"[{n}]" for n in used],
+        })
+
+    new_refs = [{**r, "cited": int(r["index"]) in used_all} for r in references]
+    exports = _build_exports(new_title, new_sections, new_refs)
+    return {
+        "ok": True,
+        "title": new_title,
+        "idea": idea,
+        "lang": eff_lang,
+        "refined": target_key,
+        "sections": new_sections,
+        "references": new_refs,
+        "exports": exports,
+        "checks": {
+            "citations_total": sum(len(s["citations"]) for s in new_sections),
+            "citations_valid": sum(1 for n in used_all if n in valid),
+            "citations_invalid": sorted(invalid_all),
+            "refs_from_library": len(new_refs),
+            "refs_generated_by_llm": 0,
+            "cited_refs": len(used_all),
+        },
+        "source_pool": len(new_refs),
+    }

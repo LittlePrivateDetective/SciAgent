@@ -686,4 +686,21 @@ def convert(raw: str, fmt: str = "mermaid", title: str = "实验结果",
         cap.pop("stats", None)      # 统计明细只用于模型提示词，前端不需要
         cap.pop("labels", None)
         out["caption"] = cap
+        cap_en = (cap.get("en") or "").strip()
+        if cap_en and fmt in {"tikz", "latex"}:
+            slug = re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower() or "result"
+            esc_cap = _tex_esc(cap_en)
+            if fmt == "tikz":
+                out["code"] = out["code"].replace(
+                    "  \\caption{待补图注}",
+                    f"  \\caption{{{esc_cap}}}\n  \\label{{fig:{slug}}}",
+                    1,
+                )
+            else:
+                out["code"] = re.sub(
+                    r"  \\caption\{[^\n]*\}",
+                    f"  \\caption{{{esc_cap}}}",
+                    out["code"],
+                    count=1,
+                )
     return out

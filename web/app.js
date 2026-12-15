@@ -313,11 +313,14 @@ const app = createApp({
       // 推理深度模式：auto（默认，基于 SciBench-30 & LongDoc-20 实测边界自适应路由）| fast | deep
       thinkMode: "auto",
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
-      wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
+      wr: {
+        idea: "", lang: "en", topK: 6, loading: false, rLoading: false,
+        refineSec: "all", refineInst: "", result: null, error: "", tab: "outline",
+      },
       // 文献库实时筛选关键词
       docQuery: "",
-      // 写作助手 Tab 04（论文译英 1.6.4）：中文摘要/段落即时学术英译
-      wt: { src: "", out: "", loading: false, error: "" },
+      // 写作助手 Tab 04（论文译英 1.6.4）：中文摘要/段落即时学术英译 + LaTeX 公式保护
+      wt: { src: "", out: "", style: "polish", loading: false, error: "" },
       // 写作多会话工作区 + 生成记录历史（自动持久化到 localStorage）
       wrSessions: [],
       wrActiveId: "",
@@ -2991,18 +2994,20 @@ const app = createApp({
       this.wt.loading = true;
       this.wt.error = "";
       try {
+        const style = this.wt.style || "polish";
         const r = await fetch("/api/translate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, to: "en" }),
+          body: JSON.stringify({ text, to: "en", style }),
         }).then((x) => x.json());
-        if (r && r.translation) {
-          this.wt.out = r.translation;
+        const outText = r && (r.translation || r.text || r.zh);
+        if (r && r.ok !== false && outText) {
+          this.wt.out = outText;
           this.pushWriteHistory(
             "translate",
             text.slice(0, 36),
-            `ZH → EN · 原文 ${text.length} 字 / 译文 ${r.translation.length} 字符`,
-            { src: text, out: r.translation }
+            `${style === "polish" ? "顶会润色" : "标准英译"} · 原文 ${text.length} 字 / 译文 ${outText.length} 字符`,
+            { src: text, out: outText, style }
           );
           this.saveWriteSessions();
         } else {
@@ -3579,6 +3584,7 @@ const app = createApp({
         tab: "outline",
         idea: "",
         lang: "en",
+        topK: 6,
         outlineResult: null,
         topoIdea: "",
         tLang: "zh",
@@ -3591,6 +3597,7 @@ const app = createApp({
         chartResult: null,
         wtSrc: "",
         wtOut: "",
+        wtStyle: "polish",
       };
     },
 
@@ -3610,6 +3617,7 @@ const app = createApp({
       cur.tab = this.wr.tab;
       cur.idea = this.wr.idea;
       cur.lang = this.wr.lang;
+      cur.topK = this.wr.topK || 6;
       cur.outlineResult = this.wr.result;
       cur.topoIdea = this.wv.idea;
       cur.tLang = this.wv.tLang;
@@ -3622,6 +3630,7 @@ const app = createApp({
       cur.chartResult = this.wv.chart;
       cur.wtSrc = this.wt.src;
       cur.wtOut = this.wt.out;
+      cur.wtStyle = this.wt.style || "polish";
       cur.title = this._deriveWriteTitle(cur);
       cur.updatedAt = Date.now();
     },
@@ -3631,6 +3640,9 @@ const app = createApp({
       this.wr.tab = s.tab || "outline";
       this.wr.idea = s.idea || "";
       this.wr.lang = s.lang || "en";
+      this.wr.topK = s.topK || 6;
+      this.wr.refineSec = "all";
+      this.wr.refineInst = "";
       this.wr.result = s.outlineResult || null;
       this.wr.error = "";
       this.wv.idea = s.topoIdea || "";
@@ -3648,6 +3660,7 @@ const app = createApp({
       this.wv.chartStale = false;
       this.wt.src = s.wtSrc || "";
       this.wt.out = s.wtOut || "";
+      this.wt.style = s.wtStyle || "polish";
       this.wt.error = "";
       this.$nextTick(() => {
         if (this.wr.tab === "topology" && this.wv.topology) this.renderTopoChart();
@@ -3933,7 +3946,12 @@ const app = createApp({
         const r = await fetch("/api/write/outline", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ idea, doc_ids: scope || [], top_k: 6, lang: this.wr.lang || "en" }),
+          body: JSON.stringify({
+            idea,
+            doc_ids: scope || [],
+            top_k: Number(this.wr.topK) || 6,
+            lang: this.wr.lang || "en",
+          }),
         }).then((x) => x.json());
         if (!r.ok) {
           this.wr.error = r.error || "生成失败";
@@ -3958,12 +3976,73 @@ const app = createApp({
       }
     },
 
+    async refineOutline() {
+      const inst = (this.wr.refineInst || "").trim();
+      if (inst.length < 2) {
+        ElementPlus.ElMessage.warning("请输入具体局部修改意见，例如：在 Research Plan 补充消融实验");
+        return;
+      }
+      if (!this.wr.result || this.wr.rLoading || this.wr.loading) return;
+      this.wr.rLoading = true;
+      this.wr.error = "";
+      try {
+        const cur = this.wr.result;
+        const r = await fetch("/api/write/outline/refine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: cur.title || "",
+            idea: cur.idea || this.wr.idea || "",
+            lang: cur.lang || this.wr.lang || "en",
+            section_key: this.wr.refineSec || "all",
+            instruction: inst,
+            sections: cur.sections || [],
+            references: cur.references || [],
+          }),
+        }).then((x) => x.json());
+        if (!r.ok) {
+          ElementPlus.ElMessage.error(r.error || r.detail || "局部精修失败");
+        } else {
+          this.wr.result = r;
+          this.wr.refineInst = "";
+          const ck = r.checks || {};
+          this.pushWriteHistory(
+            "outline",
+            r.title || cur.title,
+            `局部精修(${this.wr.refineSec}) · 命中 ${ck.cited_refs || 0}/${ck.refs_from_library || 0} 篇文献`,
+            { idea: r.idea || this.wr.idea, lang: r.lang || this.wr.lang, result: r }
+          );
+          this.saveWriteSessions();
+          ElementPlus.ElMessage.success("局部精修完成，引用已同步校验");
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("精修请求失败：" + e);
+      } finally {
+        this.wr.rLoading = false;
+      }
+    },
+
     /// Tab 1 → Tab 2 一键联动：带着当前框架的大纲与语言偏好直接生成架构图
     sendOutlineToTopology() {
       if ((this.wr.idea || "").trim()) this.wv.idea = this.wr.idea.trim();
       this.wv.tLang = this.wr.lang === "en" ? "en" : "zh";
       this.wr.tab = "topology";
       this.$nextTick(() => this.genTopology());
+    },
+
+    /// Tab 1 → Tab 4 一键联动：把当前论文框架标题与章节带入论文译英做学术润色
+    sendOutlineToTranslate() {
+      if (!this.wr.result || !(this.wr.result.sections || []).length) return;
+      const lines = [this.wr.result.title || ""];
+      for (const s of this.wr.result.sections) {
+        lines.push(`${s.name}\n${s.text}`);
+      }
+      this.wt.src = lines.filter(Boolean).join("\n\n").slice(0, 3800);
+      this.wt.out = "";
+      this.wt.style = "polish";
+      this.wr.tab = "translate";
+      this.saveWriteSessions();
+      this.$nextTick(() => this.translateWriteEn());
     },
 
     // 点 References 里的一条 → 打开那篇文献读原文（条目本身就是真实库内文献，所以一定打得开）
@@ -4023,6 +4102,43 @@ const app = createApp({
             r.title || idea,
             `${this.wv.tLang === "en" ? "英文顶会" : "中文节点"} · ${ck.node_count || 0} 节点 / ${ck.edge_count || 0} 边`,
             { idea, lang: this.wv.tLang || "zh", result: r }
+          );
+          this.saveWriteSessions();
+          await this.$nextTick();
+          this.renderTopoChart();
+        }
+      } catch (e) {
+        this.wv.tError = "请求失败，请检查服务是否在运行";
+        ElementPlus.ElMessage.error(this.wv.tError);
+      } finally {
+        this.wv.tLoading = false;
+      }
+    },
+
+    /// 从左侧当前阅读的论文直接提取方法/架构章并生成拓扑图
+    async genTopologyFromDoc() {
+      if (!this.activeDoc || this.wv.tLoading) return;
+      this.wv.tLoading = true;
+      this.wv.tError = "";
+      try {
+        const r = await fetch("/api/write/topology/from_doc", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ doc_id: this.activeDoc.id, lang: this.wv.tLang || "zh" }),
+        }).then((x) => x.json());
+        if (!r.ok) {
+          this.wv.tError = r.error || r.detail || "提取失败";
+          ElementPlus.ElMessage.error(this.wv.tError);
+        } else {
+          this.wv.topology = r;
+          this.wv.tFmt = "mermaid";
+          this.wv.idea = `从《${(this.activeDoc.title || this.activeDoc.filename || "").slice(0, 48)}》提取架构图`;
+          const ck = r.checks || {};
+          this.pushWriteHistory(
+            "topology",
+            r.title || this.activeDoc.title,
+            `论文提取 · ${ck.node_count || 0} 节点 / ${ck.edge_count || 0} 边`,
+            { idea: this.wv.idea, lang: this.wv.tLang || "zh", result: r }
           );
           this.saveWriteSessions();
           await this.$nextTick();

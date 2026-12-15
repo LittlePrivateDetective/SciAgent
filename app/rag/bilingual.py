@@ -371,7 +371,8 @@ def _model_label(model: str | None = None) -> str:
     return model or settings.trans_model
 
 
-def _translate_batch(texts: list[str], to: str = "zh", model: str | None = None) -> list[str]:
+def _translate_batch(texts: list[str], to: str = "zh", model: str | None = None,
+                     extra_sys: str = "") -> list[str]:
     """一次译若干段，返回严格等长的译文列表；失败返回空列表由调用方降级。
 
     `to="en"` 走中译英提示词（官方 1.6.4）。两个方向的输出预算不同：
@@ -394,6 +395,8 @@ def _translate_batch(texts: list[str], to: str = "zh", model: str | None = None)
         terms = glossary.for_text("\n".join(texts))
         if terms:
             sys_prompt = sys_prompt + "\n\n" + glossary.prompt_block(terms)
+    if extra_sys:
+        sys_prompt = sys_prompt + "\n\n" + extra_sys
     try:
         obj = gateway.chat_json(
             [
@@ -762,13 +765,33 @@ def detect_lang(text: str) -> str:
     return "zh" if len(_RE_CJK.findall(s)) / len(s) > 0.18 else "en"
 
 
-def translate_selection(text: str, to: str = "") -> dict:
+_RE_TEX_MATH = re.compile(r"\$\$[\s\S]+?\$\$|\$[^$\n]+?\$|\\\([\s\S]+?\\\)|\\\[[\s\S]+?\\\]")
+
+
+def _protect_math(text: str) -> tuple[str, list[str]]:
+    """用占位符保护行内/块级 LaTeX 公式，防止翻译时被拆词或改符号。"""
+    holders: list[str] = []
+
+    def repl(m: re.Match) -> str:
+        tok = f"__SCIMATH_{len(holders)}__"
+        holders.append(m.group(0))
+        return tok
+
+    return _RE_TEX_MATH.sub(repl, text), holders
+
+
+def _restore_math(text: str, holders: list[str]) -> str:
+    out = text or ""
+    for i, formula in enumerate(holders):
+        out = out.replace(f"__SCIMATH_{i}__", formula)
+    return out
+
+
+def translate_selection(text: str, to: str = "", style: str = "standard") -> dict:
     """划词/悬停翻译：英译中（官方 1.3.3.1）与中译英（官方 1.6.4）共用一条通道。
 
     `to` 为空时按源语言自动选方向：中文→英文、英文→中文。
-    与整篇翻译共用同一套模型，区别只在于：
-    - 不落库（选中的是临时片段，缓存没有复用价值，还会污染译文统计）；
-    - 超长选区先截断，避免一次划到整页拖垮交互（用户等 30 秒会以为坏了）。
+    支持 `style="polish"`（面向 NeurIPS/ACL/IEEE 投稿的高地道学术润色）+ LaTeX 公式占位保护。
     """
     raw = (text or "").strip()
     if not raw:
@@ -779,12 +802,24 @@ def translate_selection(text: str, to: str = "") -> dict:
     if len(raw) > 4000:
         raw = raw[:4000]
         truncated = True
-    out = _translate_batch([raw], to=target)
+    masked, holders = _protect_math(raw)
+    extra_sys = ""
+    if target == "en" and style == "polish":
+        extra_sys = (
+            "润色要求（顶会投稿级）：在严格忠实原意、数值与 __SCIMATH_i__ 公式占位符原封不动的前提下，"
+            "使用 NeurIPS / ACL / IEEE 顶会的高质量学术英文表达（精准动词、紧凑句式、避免中式英语与冗余词），"
+            "必须原样保留所有 __SCIMATH_i__ 占位符。"
+        )
+    elif holders:
+        extra_sys = "注意：输入中的 __SCIMATH_i__ 为数学公式占位符，译文中必须原样保留，不得翻译或删改。"
+    out = _translate_batch([masked], to=target, extra_sys=extra_sys)
     if not out or not out[0]:
         return {"ok": False, "error": "翻译服务暂时不可用，请稍后重试",
                 "text": "", "to": target, "truncated": truncated}
-    # `zh` 保留旧字段名（前端历史上读的是它），`text` 是与方向无关的通用字段
-    return {"ok": True, "src": src, "to": target, "text": out[0], "zh": out[0],
+    final = _restore_math(out[0], holders)
+    # 同时返回 `text`、`translation`、`zh` 保证划词与写作 Tab 04 调用兼容
+    return {"ok": True, "src": src, "to": target, "style": style,
+            "text": final, "translation": final, "zh": final,
             "chars": len(raw), "truncated": truncated}
 
 

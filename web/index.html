@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=85" />
+  <link rel="stylesheet" href="/static/style.css?v=86" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -527,11 +527,21 @@
 
         <template v-if="wr.tab === 'outline'">
         <div class="write-head">
+          <div v-if="selection.length" class="chat-lock-bar write-lock-bar">
+            <span class="clb-dot"></span>
+            <span class="clb-text" :title="selectedDocTitles">已锁定左侧 {{ selection.length }} 篇文献作为写作核心文献：{{ selectedDocSummary }}</span>
+            <button type="button" class="clb-clear" @click="clearSelection()">取消锁定</button>
+          </div>
           <el-input v-model="wr.idea" type="textarea" :rows="2" resize="none" class="write-idea-input"
                     placeholder="一句话描述你的研究想法，例如：把稀疏注意力用到长文档 RAG 上，降低显存占用同时保持检索质量"></el-input>
           <div class="write-actions">
             <span class="write-hint">模型只组织论述与 [n] 引用；GB/T 7714 与 BibTeX 全部由服务端基于库内真实文献生成</span>
             <div class="write-act-right">
+              <el-select v-model="wr.topK" size="small" class="wr-topk-select" title="检索并纳入可用文献池的论文上限">
+                <el-option label="引 6 篇" :value="6"></el-option>
+                <el-option label="引 8 篇" :value="8"></el-option>
+                <el-option label="引 10 篇" :value="10"></el-option>
+              </el-select>
               <el-radio-group v-model="wr.lang" size="small">
                 <el-radio-button label="en">英文顶会</el-radio-button>
                 <el-radio-button label="zh">中文期刊</el-radio-button>
@@ -577,10 +587,28 @@
                   <el-button size="small" plain @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
                   <el-button size="small" plain @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
                   <el-button size="small" text @click="copyText(wr.result.exports.bibtex, 'BibTeX 条目')">复制 BibTeX</el-button>
+                  <el-button size="small" plain @click="sendOutlineToTranslate">送去译英 →</el-button>
                   <el-button size="small" type="primary" class="write-flow-btn" @click="sendOutlineToTopology">
                     基于此框架生成架构图 →
                   </el-button>
                 </div>
+              </div>
+
+              <!-- 单章/全文局部精修条：定向重写不推翻整篇 -->
+              <div class="wr-refine-row">
+                <el-select v-model="wr.refineSec" size="small" class="wr-refine-sec">
+                  <el-option label="全文联动" value="all"></el-option>
+                  <el-option label="01 Abstract" value="abstract"></el-option>
+                  <el-option label="02 Introduction" value="introduction"></el-option>
+                  <el-option label="03 Related Work" value="related_work"></el-option>
+                  <el-option label="04 Research Plan" value="plan"></el-option>
+                </el-select>
+                <el-input v-model="wr.refineInst" size="small" clearable
+                          placeholder="输入局部精修意见，例如：在 Research Plan 中补充消融实验与基线对比设置"
+                          @keydown.enter.prevent="refineOutline"></el-input>
+                <el-button size="small" type="primary" plain :loading="wr.rLoading" @click="refineOutline">
+                  {{ wr.rLoading ? '精修中…' : '局部精修' }}
+                </el-button>
               </div>
 
               <!-- 论文手稿纸张视图：拉大标题/章节/正文层级，提升学术阅读体验 -->
@@ -596,6 +624,7 @@
                     <span class="write-sec-num">{{ String(idx + 1).padStart(2, '0') }}</span>
                     <h2 class="write-sec-title">{{ s.name }}</h2>
                     <span class="write-sec-cites" v-if="s.citations.length">{{ s.citations.join(' ') }}</span>
+                    <button type="button" class="sec-copy-btn" @click="copyText(s.text, s.name)">复制本章</button>
                   </div>
                   <div class="write-sec-text" v-html="citeHtml(s.text)"></div>
                 </section>
@@ -626,6 +655,9 @@
           <div class="write-actions">
             <span class="write-hint">模型产出结构化节点与边，渲染层保证四套代码语法 100% 合法 —— 支持中文/英文顶会与局部微调</span>
             <div class="write-act-right">
+              <el-button v-if="activeDoc" size="small" plain :loading="wv.tLoading"
+                         :title="'直接提取《' + (activeDoc.title || activeDoc.filename) + '》的方法与系统架构'"
+                         @click="genTopologyFromDoc">从当前论文提取</el-button>
               <el-radio-group v-model="wv.tLang" size="small">
                 <el-radio-button label="zh">中文节点</el-radio-button>
                 <el-radio-button label="en">英文顶会</el-radio-button>
@@ -647,6 +679,9 @@
               <div class="we-chips">
                 <button type="button" class="we-chip" @click="wv.idea = '双路混合检索 + 交叉重排 + AVL 数值自纠闭环的可验证科研智能体架构'">
                   示例：混合检索 + AVL 自纠架构
+                </button>
+                <button type="button" class="we-chip" v-if="activeDoc" @click="genTopologyFromDoc">
+                  提取当前论文《{{ (activeDoc.title || activeDoc.filename).slice(0, 18) }}》架构图
                 </button>
               </div>
             </div>
@@ -851,8 +886,12 @@
           <el-input v-model="wt.src" type="textarea" :rows="4" resize="none" class="write-idea-input"
                     placeholder="粘贴中文论文摘要、引言或方法段落，点击「学术译英」生成符合顶会表达习惯的英文稿…"></el-input>
           <div class="write-actions">
-            <span class="write-hint">支持任意中文摘要/段落即时译英，也可一键对当前打开的中文 PDF 执行整篇翻译</span>
+            <span class="write-hint">支持任意中文摘要/段落即时译英（自动保护 $公式$ 不乱码），也可对当前 PDF 整篇译英</span>
             <div class="write-act-right">
+              <el-radio-group v-model="wt.style" size="small">
+                <el-radio-button label="polish">顶会润色</el-radio-button>
+                <el-radio-button label="standard">标准英译</el-radio-button>
+              </el-radio-group>
               <el-button size="small" plain :disabled="!activeDoc" :loading="en.running" @click="openEn">
                 {{ en.running ? `整篇译英 ${en.done}/${en.total}` : '当前 PDF 整篇译英' }}
               </el-button>
@@ -1579,6 +1618,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=98"></script>
+<script defer src="/static/app.js?v=99"></script>
 </body>
 </html>

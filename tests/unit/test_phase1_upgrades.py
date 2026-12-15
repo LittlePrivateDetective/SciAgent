@@ -633,6 +633,92 @@ def test_unwrap_answer_and_composite_author_guard():
     assert parse_author_query("《Understanding Deep Learning》的作者是谁，该书由哪家出版社出版？") is None
 
 
+def test_writing_assistant_5_upgrades(monkeypatch):
+    """写作助手 5 项升级回归：局部精修、LaTeX 自动图注注入、公式保护英译润色、从当前论文抽架构。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from app.db.models import Base, Chunk, Document
+    from app.rag import bilingual
+    from app.research import writer
+    from app.tools import chart
+
+    # 1) refine_outline：锁定原文献池 + 剔除越界 [99] + 重算 exports
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    with Session() as db:
+        d1 = Document(id="d_w1", filename="a.pdf", title="Attention Is All You Need", year=2017, file_path="a.pdf", status="ready")
+        d2 = Document(id="d_w2", filename="b.pdf", title="BERT", year=2018, file_path="b.pdf", status="ready")
+        db.add_all([d1, d2])
+        db.commit()
+
+        monkeypatch.setattr(
+            writer.gateway, "chat_json",
+            lambda *a, **kw: {"related_work": "Sparse attention builds on [1] and [99] outperforms [2]."},
+        )
+        refs = [
+            {"index": 1, "doc_id": "d_w1", "title": "Attention Is All You Need", "year": 2017,
+             "gbt": "VASWANI A. Attention[C]. 2017.", "bib_key": "vaswani2017", "bibtex": "@inproceedings{vaswani2017, title={Attention}}", "cited": True},
+            {"index": 2, "doc_id": "d_w2", "title": "BERT", "year": 2018,
+             "gbt": "DEVLIN J. BERT[C]. 2018.", "bib_key": "devlin2018", "bibtex": "@inproceedings{devlin2018, title={BERT}}", "cited": False},
+        ]
+        secs = [
+            {"key": "abstract", "name": "Abstract", "text": "Our work improves [1].", "citations": ["[1]"]},
+            {"key": "introduction", "name": "Introduction", "text": "Intro text.", "citations": []},
+            {"key": "related_work", "name": "Related Work", "text": "Old rw.", "citations": []},
+            {"key": "plan", "name": "Research Plan", "text": "Old plan.", "citations": []},
+        ]
+        res = writer.refine_outline(
+            db, title="Long RAG", idea="Sparse attention", lang="en",
+            section_key="related_work", instruction="Compare [1] and [2]",
+            sections=secs, references=refs,
+        )
+        assert res["ok"] is True
+        assert res["checks"]["citations_invalid"] == [99]
+        assert res["checks"]["cited_refs"] == 2
+        assert "\\cite{vaswani2017}" in res["exports"]["latex"]
+        assert "\\cite{devlin2018}" in res["exports"]["latex"]
+
+        # 4) /write/topology/from_doc：抽取方法章节生成拓扑图
+        from app.api.routes import TopologyFromDocIn, write_topology_from_doc
+        from app.tools import topology
+        db.add(Chunk(doc_id="d_w1", idx=0, page=3, bbox="0,0,10,10", section_path="3 Model Architecture",
+                     text="Encoder-decoder uses multi-head attention and FFN.", kind="text", char_len=52))
+        db.commit()
+        monkeypatch.setattr(
+            topology, "_ask_llm",
+            lambda *a, **kw: {
+                "title": "Transformer",
+                "nodes": [
+                    {"id": "1", "label": "Input Embeddings", "kind": "input", "group": "Input"},
+                    {"id": "2", "label": "Multi-Head Attention", "kind": "module", "group": "Encoder"},
+                    {"id": "3", "label": "Output Probs", "kind": "output", "group": "Output"},
+                ],
+                "edges": [{"from": "1", "to": "2", "label": "embed"}, {"from": "2", "to": "3", "label": "decode"}],
+            },
+        )
+        topo = write_topology_from_doc(TopologyFromDocIn(doc_id="d_w1", lang="en"), db)
+        assert topo["ok"] is True and topo["from_doc_id"] == "d_w1" and topo["checks"]["node_count"] == 3
+
+    # 2) chart.convert 自动注入验证通过的英文 \caption 进 TikZ / booktabs LaTeX
+    monkeypatch.setattr(chart, "caption_llm", lambda *a, **kw: None)
+    tk = chart.convert("Model,BLEU\nA,28.4\nB,31.2", fmt="tikz", title="BLEU Score", kind="bar", caption=True)
+    assert "待补图注" not in tk["code"]
+    assert "\\label{fig:bleu-score}" in tk["code"]
+    assert "28.4" in tk["code"]
+
+    # 3) bilingual 公式保护 + 顶会润色字段兼容
+    masked, holders = bilingual._protect_math("损失函数为 $L = \\alpha N^{-0.076}$ 且满足 $$E=mc^2$$。")
+    assert len(holders) == 2 and "__SCIMATH_0__" in masked
+    monkeypatch.setattr(bilingual, "_translate_batch", lambda texts, to="zh", model=None, extra_sys="": [
+        "The loss function is __SCIMATH_0__ satisfying __SCIMATH_1__."
+    ])
+    tr = bilingual.translate_selection("损失函数为 $L = \\alpha N^{-0.076}$ 且满足 $$E=mc^2$$。", to="en", style="polish")
+    assert tr["ok"] is True and tr["style"] == "polish"
+    assert "$L = \\alpha N^{-0.076}$" in tr["translation"] and "$$E=mc^2$$" in tr["text"]
+
+
+
 
 
 
