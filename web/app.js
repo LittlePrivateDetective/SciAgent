@@ -328,6 +328,12 @@ const app = createApp({
       wrHistory: [],
       wrHistOpen: false,
       wrHistFilter: "all",
+      // 工作台三栏折叠与顶栏/更多菜单浮层（方案 A）
+      leftCollapsed: false,
+      rightCollapsed: false,
+      sysPop: false,
+      leftMorePop: false,
+      chatMorePop: false,
       // 全界面阅读字号 / 视图缩放（%）
       writeZoom: 100,
       chatZoom: 100,
@@ -3567,12 +3573,42 @@ const app = createApp({
 
     toggleTree() { this.showTree = !this.showTree; },
 
+    /* ---------------- 工作台视图切换与侧栏折叠（方案 A） ---------------- */
+    _resizeCanvases() {
+      const doResize = () => {
+        if (this.centerView === "graph" && _chart) _chart.resize();
+        if (_topoChart) _topoChart.resize();
+        if (_chartChart) _chartChart.resize();
+      };
+      this.$nextTick(doResize);
+      setTimeout(doResize, 180);
+    },
+
+    switchMainView(v) {
+      if (this.centerView === v) return;
+      this.centerView = v;
+      this.onViewChange(v);
+    },
+
+    toggleLeftPane() {
+      this.leftCollapsed = !this.leftCollapsed;
+      this._resizeCanvases();
+    },
+
+    toggleRightPane() {
+      this.rightCollapsed = !this.rightCollapsed;
+      this._resizeCanvases();
+    },
+
     /* ---------------- 引用图谱 ---------------- */
     onViewChange(v) {
+      // 写作与图谱默认自动收起右侧问答，腾出 1000px+ 宽屏画布；阅读/对照自动恢复右栏联动
+      this.rightCollapsed = (v === "write" || v === "graph");
       if (v === "graph") this.loadGraph(false);
       if (v === "bilingual") this.loadBi(true);
       // 从对照/图谱切回阅读器时，文本层可能还停在旧页
       if (v === "reader" && this.activeDoc && this.tl.page !== this.page) this.loadTextLayer();
+      this._resizeCanvases();
     },
 
     /* ---------------- 写作多会话工作区 & 生成历史记录 ---------------- */

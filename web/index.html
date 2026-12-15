@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=86" />
+  <link rel="stylesheet" href="/static/style.css?v=87" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -45,78 +45,109 @@
     <span class="warm-dot"></span>正在唤醒模型与索引，首次访问需 10–30 秒…（之后就秒回）
   </div>
   <header class="topbar">
-    <div class="brand">
-      <span class="logo">Sci</span>
-      <span class="title">SciAgent</span>
-      <span class="sub">锚点可验证的科研智能体</span>
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="logo">Sci</span>
+        <span class="title">SciAgent</span>
+      </div>
+      <button type="button" class="pane-toggle" :class="{ on: !leftCollapsed }"
+              :title="leftCollapsed ? '展开左侧文献库' : '收起左侧文献库'" @click="toggleLeftPane">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+        <span>文献库</span>
+      </button>
     </div>
-    <div class="badges">
-      <!-- 顶栏只留一个「云端 / 本地 3B」切换器。
-           此前这里是两个控件并排：一个「云端 ⇄ 离线」小开关（切全局 routing），
-           一个「云端 / 本地 3B」按钮组（切本次提问的模型）。功能确实不同，但视觉上
-           就是三个都写着「云端 / 本地」的按钮，用户第一反应是"为什么有三个按钮"。
-           现在合并：点「本地 3B」同时把全局切到纯本地（检索用本地向量、重排与生成
-           都在本机），点「云端」切回。行为等于原来两套控件加起来，但只有一个入口。 -->
-      <!-- 模型切换：两个明确的按钮，不是"看起来像状态标签"的下拉。
-           只有本机探测到可用本地模型时才出现——公网实例没有 Ollama，
-           这里保持只读徽标，不给出点了必错的选项。
-           切换只作用于**这一次提问**，不改后台全局路由。 -->
-      <!-- 本地不可用时也把这个切换器留着，只把「本地 3B」置灰：
-           直接整块隐藏会让人以为功能被删了（已发生三次），置灰+悬停原因才说得清。
-           但这个"置灰常显"只对本机实例（EXPOSE_OFFLINE_SWITCH=1）成立。
-           公网实例必须整块不渲染——线上不存在可用的本地模型，留一个点开就报
-           "连不上 127.0.0.1:11434" 的按钮，等于给评委一个必然踩空的入口。 -->
-      <div v-if="offlineExpose && !(info.llm && info.llm.mock)" class="model-switch"
-           :title="localReady ? '切换本次提问使用的模型（不影响后台全局设置，下一问即生效）' : localHint">
-        <button type="button" class="ms-btn" :class="{ on: askRoute === 'cloud' }"
-                @click="setAskRoute('cloud')">云端</button>
-        <button type="button" class="ms-btn"
-                :class="{ on: askRoute === 'local', local: askRoute === 'local' }"
-                :disabled="!localReady"
-                :title="localReady ? '走本机 3B 推理（Ollama）' : localHint"
-                @click="setAskRoute('local')">本地 3B</button>
-        <span class="ms-name">{{ activeModelName }}</span>
-      </div>
-      <el-tag v-else size="small" :type="info.llm && info.llm.mock ? 'warning' : 'success'" effect="plain">
-        {{ info.llm ? (info.llm.mock ? '模型未配置（模拟）' : info.llm.model) : '加载中' }}
-      </el-tag>
-      <div class="stat-group" title="当前知识库状态（只读）">
-        <span class="stat-chip">向量库 <b>{{ info.vector_backend || '-' }}</b></span>
-        <span class="stat-chip">文献 <b>{{ info.counts ? info.counts.documents : 0 }}</b></span>
-        <span class="stat-chip" title="全部文献解析后可定位的原文片段总数">片段 <b>{{ info.counts ? info.counts.chunks : 0 }}</b></span>
-      </div>
-      <a class="admin-link" href="/admin" target="_blank" rel="noopener" title="参数中心：模型 / 检索 / 分块 / 服务配置">控制台</a>
+
+    <nav class="topbar-nav" aria-label="主工作区导航">
+      <button type="button" class="tnav-btn" :class="{ on: centerView === 'reader' }" @click="switchMainView('reader')">阅读</button>
+      <button type="button" class="tnav-btn" :class="{ on: centerView === 'bilingual' }" @click="switchMainView('bilingual')">对照</button>
+      <button type="button" class="tnav-btn" :class="{ on: centerView === 'graph' }" @click="switchMainView('graph')">图谱</button>
+      <button type="button" class="tnav-btn" :class="{ on: centerView === 'write' }" @click="switchMainView('write')">写作</button>
+    </nav>
+
+    <div class="topbar-right">
+      <el-popover v-model:visible="sysPop" placement="bottom-end" :width="280" trigger="click" popper-class="sys-pop">
+        <template #reference>
+          <button type="button" class="sys-capsule" title="查看模型、知识库状态与系统控制台">
+            <span class="sys-dot" :class="{ warn: info.llm && info.llm.mock, local: askRoute === 'local' }"></span>
+            <span class="sys-model">{{ activeModelName || (info.llm ? (info.llm.mock ? '模拟模式' : info.llm.model) : '加载中') }}</span>
+            <span class="sys-sep">·</span>
+            <span class="sys-docs">{{ info.counts ? info.counts.documents : docs.length }} 篇</span>
+            <span class="sys-caret">▾</span>
+          </button>
+        </template>
+        <div class="sys-pop-body">
+          <div class="sys-pop-head">系统与模型状态</div>
+          <div v-if="offlineExpose && !(info.llm && info.llm.mock)" class="sys-pop-row">
+            <span class="sys-pop-k">推理路由</span>
+            <div class="model-switch" :title="localReady ? '切换本次提问使用的模型' : localHint">
+              <button type="button" class="ms-btn" :class="{ on: askRoute === 'cloud' }" @click="setAskRoute('cloud')">云端</button>
+              <button type="button" class="ms-btn" :class="{ on: askRoute === 'local', local: askRoute === 'local' }"
+                      :disabled="!localReady" :title="localReady ? '走本机 3B 推理（Ollama）' : localHint"
+                      @click="setAskRoute('local')">本地 3B</button>
+            </div>
+          </div>
+          <div class="sys-pop-row">
+            <span class="sys-pop-k">当前模型</span>
+            <span class="sys-pop-v">{{ activeModelName || (info.llm ? info.llm.model : '-') }}</span>
+          </div>
+          <div class="sys-pop-row">
+            <span class="sys-pop-k">向量库</span>
+            <span class="sys-pop-v">{{ info.vector_backend || '-' }}</span>
+          </div>
+          <div class="sys-pop-row">
+            <span class="sys-pop-k">知识库规模</span>
+            <span class="sys-pop-v">{{ info.counts ? info.counts.documents : 0 }} 篇 · {{ info.counts ? info.counts.chunks : 0 }} 片段</span>
+          </div>
+          <div class="sys-pop-foot">
+            <a class="sys-admin-link" href="/admin" target="_blank" rel="noopener" @click="sysPop = false">
+              打开参数控制台 →
+            </a>
+          </div>
+        </div>
+      </el-popover>
+
+      <button type="button" class="pane-toggle" :class="{ on: !rightCollapsed }"
+              :title="rightCollapsed ? '展开右侧智能问答' : '收起右侧智能问答'" @click="toggleRightPane">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
+        <span>问答</span>
+      </button>
     </div>
   </header>
 
-  <div class="layout" :class="'mpane-' + mobilePane">
+  <div class="layout" :class="['mpane-' + mobilePane, { 'hide-left': leftCollapsed, 'hide-right': rightCollapsed }]">
     <!-- 左：文献库 -->
     <aside class="panel left">
       <div class="panel-head">
-        <span>文献库 <small>{{ docs.length }} 篇</small></span>
-        <!-- 220px 宽的左栏放不下「发现/回收站/刷新」三个文字按钮（实测需要 284px，
-             刷新被裁掉 66px），所以后两个收成图标 + tooltip，窄屏再省掉篇数 -->
+        <span>文献库 <small>{{ docs.length }}</small></span>
         <div class="viewer-tools">
-          <el-button size="small" text class="head-tbtn" @click="openDiscover('search')">发现</el-button>
-          <el-button size="small" text class="head-tbtn" title="回收站：已删除的文献，可恢复"
-                     @click="openTrash">回收</el-button>
-          <el-button size="small" text class="head-ibtn" title="刷新文献列表" @click="loadDocs">↻</el-button>
+          <el-button size="small" text class="head-tbtn head-discover" @click="openDiscover('search')">发现</el-button>
+          <el-popover v-model:visible="leftMorePop" placement="bottom-end" :width="172" trigger="click" popper-class="more-pop">
+            <template #reference>
+              <button type="button" class="more-btn" title="更多文献库操作">⋯</button>
+            </template>
+            <div class="more-menu">
+              <button type="button" class="more-item" :disabled="rescanning" @click="leftMorePop = false; rescan()">
+                <span>{{ rescanning ? '导入中…' : '导入官方测试集' }}</span>
+                <small v-if="info.official_pdfs">{{ info.official_pdfs }} 篇</small>
+              </button>
+              <button type="button" class="more-item" @click="leftMorePop = false; openTrash()">
+                <span>回收站</span>
+              </button>
+              <button type="button" class="more-item" @click="leftMorePop = false; loadDocs()">
+                <span>刷新文献列表</span>
+              </button>
+            </div>
+          </el-popover>
         </div>
       </div>
 
       <div class="upload-area">
-        <div class="upload-btns">
-          <el-upload class="upload-grow" :show-file-list="false" :http-request="doUpload" accept=".pdf" multiple
-                     :disabled="uploading">
-            <el-button type="primary" size="small" style="width:100%" :loading="uploading">
-              {{ uploading ? "解析入库中…" : "＋ 上传 PDF" }}
-            </el-button>
-          </el-upload>
-          <el-button size="small" plain class="rescan-btn" @click="rescan" :loading="rescanning"
-                     :title="`一键导入官方测试集（${info.official_pdfs || 0} 篇）`">
-            导入测试集
+        <el-upload class="upload-full" :show-file-list="false" :http-request="doUpload" accept=".pdf" multiple
+                   :disabled="uploading">
+          <el-button type="primary" size="small" style="width:100%" :loading="uploading">
+            {{ uploading ? "解析入库中…" : "＋ 上传 PDF" }}
           </el-button>
-        </div>
+        </el-upload>
         <el-input v-model="docQuery" size="small" clearable class="doc-search"
                   placeholder="筛选文献标题 / 文件名…"></el-input>
       </div>
@@ -162,75 +193,139 @@
       </div>
     </aside>
 
-    <!-- 中：阅读器 / 图谱 -->
+    <!-- 中：单行视图工具条 + 宽阔主内容区 -->
     <main class="panel center">
-      <div class="panel-head">
-        <!-- 视图切换放在最左边、独立成项：它是全界面最常用的导航，
-             位置一旦随"右侧按钮多少"漂移，用户每切一次视图都要重新找。
-             固定在最左侧之后，无论哪个视图它都停在同一处。 -->
-        <el-radio-group v-model="centerView" size="small" class="view-switch" @change="onViewChange">
-          <el-radio-button label="reader">阅读</el-radio-button>
-          <el-radio-button label="bilingual">对照</el-radio-button>
-          <el-radio-button label="graph">图谱</el-radio-button>
-          <el-radio-button label="write">写作</el-radio-button>
-        </el-radio-group>
-        <span class="ph-title" :title="activeDoc ? (activeDoc.title || activeDoc.filename) : viewTitle">
-          <template v-if="(centerView === 'reader' || centerView === 'bilingual') && activeDoc">
-            {{ activeDocLabel }}
-          </template>
-          <template v-else>{{ viewTitle }}</template>
-        </span>
-        <div class="viewer-tools">
-          <template v-if="centerView === 'reader'">
-            <el-button size="small" text :class="{ 'is-on': showTree }" @click="toggleTree">目录</el-button>
-            <el-switch v-model="hover.on" size="small" active-text="悬停译"
-                       class="hover-switch" @change="saveHoverPref"
-                       title="鼠标在正文上停留 0.4 秒，自动翻译所在整句"></el-switch>
-            <div class="zoom-ctrl" title="翻页">
-              <button type="button" class="zoom-btn" :disabled="page<=1" @click="goPage(page-1)" title="上一页">‹</button>
-              <span class="zoom-val static">{{ page }}/{{ pageCount }}</span>
-              <button type="button" class="zoom-btn" :disabled="page>=pageCount" @click="goPage(page+1)" title="下一页">›</button>
-            </div>
-            <div class="zoom-ctrl" title="页面缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" :disabled="zoom <= 50" @click="zoomBy(-1)">−</button>
-              <button type="button" class="zoom-val" @click="setZoom(100)">{{ zoom }}%</button>
-              <button type="button" class="zoom-btn" :disabled="zoom >= 300" @click="zoomBy(1)">+</button>
-            </div>
-            <el-button size="small" text :loading="en.running" @click="openEn" title="把中文论文译成学术英文（官方 1.6.4）">
-              {{ en.running ? `译英 ${en.done}/${en.total}` : '译英' }}
-            </el-button>
-          </template>
-          <template v-else-if="centerView === 'bilingual'">
-            <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 4px" @change="onBiSyncChange"></el-switch>
-            <el-button size="small" text :class="{ 'is-done': !bi.job.running && bi.cached.total > 0 && bi.cached.done >= bi.cached.total }"
-                       @click="translateAll" :loading="bi.job.running" :title="biTranslateTitle">
-              {{ biTranslateLabel }}
-            </el-button>
-            <el-button size="small" text :loading="zh.loading" @click="openZh"
-                       title="把已缓存的译文导出成 Markdown">导出中译</el-button>
-            <div class="zoom-ctrl" title="对照字号缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" :disabled="bi.zoom <= 70" @click="biZoomBy(-1)">−</button>
-              <button type="button" class="zoom-val" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
-              <button type="button" class="zoom-btn" :disabled="bi.zoom >= 200" @click="biZoomBy(1)">+</button>
-            </div>
-          </template>
-          <template v-else-if="centerView === 'write'">
-            <div class="zoom-ctrl" title="写作区阅读字号缩放（点击百分比复位 100%）">
+      <div class="panel-head center-head">
+        <!-- 写作视图：直接把四步模块与统一草稿/历史合进顶栏，消灭双重套娃 -->
+        <template v-if="centerView === 'write'">
+          <div class="wtabs-inline">
+            <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
+              <em class="wtab-num">01</em>论文框架
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">
+              <em class="wtab-num">02</em>架构图
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">
+              <em class="wtab-num">03</em>数据图表
+            </span>
+            <span class="wtab" :class="{ on: wr.tab === 'translate' }" @click="switchWriteTab('translate')">
+              <em class="wtab-num">04</em>论文译英
+            </span>
+          </div>
+          <div class="viewer-tools">
+            <el-popover v-model:visible="wrSessPop" placement="bottom-end" :width="310" trigger="click"
+                        popper-class="sess-pop">
+              <template #reference>
+                <button type="button" class="sess-trigger" :title="'当前草稿：' + activeWrSessionTitle">
+                  <svg class="sess-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
+                  <span class="sess-trigger-name">{{ activeWrSessionTitle }}</span>
+                  <span class="sess-badge" v-if="wrSessions.length > 1 || wrHistory.length">{{ wrSessions.length }}</span>
+                  <span class="sess-caret">▾</span>
+                </button>
+              </template>
+              <div class="sess-pop-head">
+                <span>写作草稿 ({{ wrSessions.length }})</span>
+                <button type="button" class="sess-pop-act" @click="newWriteSession()">＋ 新建草稿</button>
+              </div>
+              <div class="sess-pop-list">
+                <div v-for="s in wrSessions" :key="s.id" class="sess-pop-item"
+                     :class="{ on: s.id === wrActiveId }" @click="switchWriteSession(s.id)">
+                  <div class="sess-pop-main">
+                    <div class="sess-pop-title">{{ s.title }}</div>
+                    <div class="sess-pop-meta">
+                      <span class="sess-pop-tag">{{ wrTabLabel(s.tab) }}</span>
+                      <span v-if="s.updatedAt">{{ fmtSessionTime(s.updatedAt) }}</span>
+                    </div>
+                  </div>
+                  <button v-if="wrSessions.length > 1" type="button" class="sess-pop-del"
+                          title="删除此草稿" @click.stop="closeWriteSession(s.id)">×</button>
+                </div>
+              </div>
+              <div class="sess-pop-foot">
+                <button type="button" class="sess-pop-link" @click="wrSessPop = false; wrHistOpen = true">
+                  查看全部生成记录 ({{ wrHistory.length }}) →
+                </button>
+              </div>
+            </el-popover>
+            <button type="button" class="sess-new-btn" title="新开一个独立的写作草稿" @click="newWriteSession()">
+              ＋ 新建
+            </button>
+            <div class="zoom-ctrl compact" title="写作区阅读字号缩放（点击百分比复位 100%）">
               <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom - 10)" :disabled="writeZoom <= 80">−</button>
               <button type="button" class="zoom-val" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
               <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom + 10)" :disabled="writeZoom >= 140">+</button>
             </div>
-            <button type="button" class="hist-trigger" @click="wrHistOpen = true"
-                    title="查看并一键恢复历史生成的论文框架、架构图与数据图表">
-              历史记录
-              <span class="hist-count" v-if="wrHistory.length">{{ wrHistory.length }}</span>
-            </button>
-          </template>
-          <template v-else>
+          </div>
+        </template>
+
+        <!-- 图谱视图：单行工具条，不再叠两行 graph-bar -->
+        <template v-else-if="centerView === 'graph'">
+          <div class="graph-head-acts">
+            <el-button size="small" text @click="openGraphPick">
+              选择文献（{{ graphPick.applied.length || docs.length }}/{{ docs.length }}）
+            </el-button>
+            <el-button size="small" text @click="genSurvey" :loading="survey.loading">领域综述</el-button>
+            <el-button size="small" text @click="openFutureWork" :loading="fw.loading">未来工作</el-button>
+            <span v-if="graphLoading" class="graph-loading">计算中…</span>
+          </div>
+          <div class="viewer-tools">
             <el-button size="small" text @click="loadGraph(false)">刷新</el-button>
             <el-button size="small" text @click="loadGraph(true)">重算</el-button>
-          </template>
-        </div>
+            <div class="zoom-ctrl compact" title="图谱缩放（点击百分比复位 100%）">
+              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
+              <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
+              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
+            </div>
+          </div>
+        </template>
+
+        <!-- 阅读器 / 中英对照：左标题（+进度），右单行工具 -->
+        <template v-else>
+          <div class="ph-left">
+            <span class="ph-title" :title="activeDoc ? (activeDoc.title || activeDoc.filename) : viewTitle">
+              {{ activeDoc ? activeDocLabel : viewTitle }}
+            </span>
+            <span v-if="centerView === 'bilingual' && bi.cached.total" class="bi-progress-pill"
+                  title="左原文 · 右译文 · 拖动任一侧另一侧自动跟随 · 点段落可跳回原文">
+              已译 {{ bi.cached.done }}/{{ bi.cached.total }}（{{ Math.round(bi.cached.ratio*100) }}%）
+            </span>
+          </div>
+          <div class="viewer-tools">
+            <template v-if="centerView === 'reader'">
+              <el-button size="small" text :class="{ 'is-on': showTree }" @click="toggleTree">目录</el-button>
+              <el-switch v-model="hover.on" size="small" active-text="悬停译"
+                         class="hover-switch" @change="saveHoverPref"
+                         title="鼠标在正文上停留 0.4 秒，自动翻译所在整句"></el-switch>
+              <div class="zoom-ctrl" title="翻页">
+                <button type="button" class="zoom-btn" :disabled="page<=1" @click="goPage(page-1)" title="上一页">‹</button>
+                <span class="zoom-val static">{{ page }}/{{ pageCount }}</span>
+                <button type="button" class="zoom-btn" :disabled="page>=pageCount" @click="goPage(page+1)" title="下一页">›</button>
+              </div>
+              <div class="zoom-ctrl" title="页面缩放（点击百分比复位 100%）">
+                <button type="button" class="zoom-btn" :disabled="zoom <= 50" @click="zoomBy(-1)">−</button>
+                <button type="button" class="zoom-val" @click="setZoom(100)">{{ zoom }}%</button>
+                <button type="button" class="zoom-btn" :disabled="zoom >= 300" @click="zoomBy(1)">+</button>
+              </div>
+              <el-button size="small" text :loading="en.running" @click="openEn" title="把中文论文译成学术英文（官方 1.6.4）">
+                {{ en.running ? `译英 ${en.done}/${en.total}` : '译英' }}
+              </el-button>
+            </template>
+            <template v-else>
+              <el-switch v-model="bi.sync" size="small" active-text="联动" style="margin:0 4px" @change="onBiSyncChange"></el-switch>
+              <el-button size="small" text :class="{ 'is-done': !bi.job.running && bi.cached.total > 0 && bi.cached.done >= bi.cached.total }"
+                         @click="translateAll" :loading="bi.job.running" :title="biTranslateTitle">
+                {{ biTranslateLabel }}
+              </el-button>
+              <el-button size="small" text :loading="zh.loading" @click="openZh"
+                         title="把已缓存的译文导出成 Markdown">导出中译</el-button>
+              <div class="zoom-ctrl" title="对照字号缩放（点击百分比复位 100%）">
+                <button type="button" class="zoom-btn" :disabled="bi.zoom <= 70" @click="biZoomBy(-1)">−</button>
+                <button type="button" class="zoom-val" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
+                <button type="button" class="zoom-btn" :disabled="bi.zoom >= 200" @click="biZoomBy(1)">+</button>
+              </div>
+            </template>
+          </div>
+        </template>
       </div>
 
       <div class="viewer-wrap" v-show="centerView === 'reader'">
@@ -313,15 +408,6 @@
            两栏宽度与段落结构不变，联动锚点因此不会被缩放打乱。 -->
       <div class="bi-wrap" v-show="centerView === 'bilingual'"
            :style="{ '--bi-scale': (bi.zoom / 100).toFixed(2) }">
-        <div class="bi-head">
-          <span class="bi-hint">
-            左原文 · 右译文 · 拖动任一侧另一侧自动跟随 · 点段落可跳回原文
-          </span>
-          <span class="bi-progress" v-if="bi.cached.total">
-            已译 {{ bi.cached.done }}/{{ bi.cached.total }} 段（{{ Math.round(bi.cached.ratio*100) }}%）
-          </span>
-        </div>
-
         <div class="bi-body" v-if="activeDoc">
           <div class="bi-pane" ref="biEn" @scroll="onBiScroll('en')" @wheel="onBiWheel">
             <div class="bi-col-title">EN · 原文</div>
@@ -407,38 +493,22 @@
         <div v-else class="empty big">选择左侧文献开始对照阅读</div>
       </div>
 
-      <!-- 引用图谱视图 -->
+      <!-- 引用图谱视图：画布最大化，统计与图例悬浮在左下角 -->
       <div class="graph-wrap" v-show="centerView === 'graph'">
-        <div class="graph-bar">
-          <div class="graph-bar-row">
-            <span v-if="graph.stats" class="graph-stat">
-              <b>{{ graph.stats.nodes }}</b> 篇 · <b>{{ graph.stats.edges }}</b> 条互引 ·
-              命中库内 <b>{{ graph.stats.matched }}</b> / {{ graph.stats.total_reference_entries }} 引文
-            </span>
+        <div class="graph-body">
+          <div ref="graphEl" class="graph-canvas"></div>
+          <div class="graph-float-legend" v-if="graph.stats">
             <span class="legend">
               <span class="lg-item"><i class="dot cornerstone"></i>基石</span>
               <span class="lg-item"><i class="dot bridge"></i>桥接</span>
               <span class="lg-item"><i class="dot normal"></i>普通</span>
               <span class="lg-item"><i class="dot peripheral"></i>边缘</span>
             </span>
+            <span class="gfl-sep">·</span>
+            <span class="graph-stat">
+              <b>{{ graph.stats.nodes }}</b> 篇 · <b>{{ graph.stats.edges }}</b> 互引 · 命中 <b>{{ graph.stats.matched }}</b>/{{ graph.stats.total_reference_entries }}
+            </span>
           </div>
-          <div class="graph-bar-row acts">
-            <el-button size="small" text @click="openGraphPick">
-              选择文献（{{ graphPick.applied.length || docs.length }}/{{ docs.length }}）
-            </el-button>
-            <el-button size="small" text @click="genSurvey" :loading="survey.loading">生成领域综述</el-button>
-            <el-button size="small" text @click="openFutureWork" :loading="fw.loading">未来工作方向</el-button>
-            <span v-if="graphLoading" class="graph-loading">计算中…</span>
-            <div class="zoom-ctrl" style="margin-left:auto" title="图谱缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
-              <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
-              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="graph-body">
-          <div ref="graphEl" class="graph-canvas"></div>
           <div v-if="selectedNode" class="node-card">
             <div class="node-title">{{ selectedNode.label }}</div>
             <div class="node-row"><span>被库内引用</span><b>{{ selectedNode.in_degree }}</b></div>
@@ -468,63 +538,6 @@
 
       <!-- 写作 Copilot：多会话工作台 + 生成记录 + 1.6.1~1.6.4 四大模块 -->
       <div class="write-wrap" v-show="centerView === 'write'">
-        <!-- 极简写作顶条：左侧四步模块导航，右侧方案 A 顶栏下拉历史 + 轻盈新建 -->
-        <div class="wsess-bar">
-          <div class="wtabs-inline">
-            <span class="wtab" :class="{ on: wr.tab === 'outline' }" @click="switchWriteTab('outline')">
-              <em class="wtab-num">01</em>论文框架
-            </span>
-            <span class="wtab" :class="{ on: wr.tab === 'topology' }" @click="switchWriteTab('topology')">
-              <em class="wtab-num">02</em>架构图
-            </span>
-            <span class="wtab" :class="{ on: wr.tab === 'chart' }" @click="switchWriteTab('chart')">
-              <em class="wtab-num">03</em>数据图表
-            </span>
-            <span class="wtab" :class="{ on: wr.tab === 'translate' }" @click="switchWriteTab('translate')">
-              <em class="wtab-num">04</em>论文译英
-            </span>
-          </div>
-          <div class="sess-bar-actions">
-            <el-popover v-model:visible="wrSessPop" placement="bottom-end" :width="310" trigger="click"
-                        popper-class="sess-pop">
-              <template #reference>
-                <button type="button" class="sess-trigger" :title="'当前草稿：' + activeWrSessionTitle">
-                  <svg class="sess-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.8V8l2.2 1.4"/></svg>
-                  <span class="sess-trigger-name">{{ activeWrSessionTitle }}</span>
-                  <span class="sess-badge" v-if="wrSessions.length > 1">{{ wrSessions.length }}</span>
-                  <span class="sess-caret">▾</span>
-                </button>
-              </template>
-              <div class="sess-pop-head">
-                <span>写作草稿 ({{ wrSessions.length }})</span>
-                <button type="button" class="sess-pop-act" @click="newWriteSession()">＋ 新建草稿</button>
-              </div>
-              <div class="sess-pop-list">
-                <div v-for="s in wrSessions" :key="s.id" class="sess-pop-item"
-                     :class="{ on: s.id === wrActiveId }" @click="switchWriteSession(s.id)">
-                  <div class="sess-pop-main">
-                    <div class="sess-pop-title">{{ s.title }}</div>
-                    <div class="sess-pop-meta">
-                      <span class="sess-pop-tag">{{ wrTabLabel(s.tab) }}</span>
-                      <span v-if="s.updatedAt">{{ fmtSessionTime(s.updatedAt) }}</span>
-                    </div>
-                  </div>
-                  <button v-if="wrSessions.length > 1" type="button" class="sess-pop-del"
-                          title="删除此草稿" @click.stop="closeWriteSession(s.id)">×</button>
-                </div>
-              </div>
-              <div class="sess-pop-foot">
-                <button type="button" class="sess-pop-link" @click="wrSessPop = false; wrHistOpen = true">
-                  查看全部生成记录 ({{ wrHistory.length }}) →
-                </button>
-              </div>
-            </el-popover>
-            <button type="button" class="sess-new-btn" title="新开一个独立的写作草稿" @click="newWriteSession()">
-              ＋ 新建
-            </button>
-          </div>
-        </div>
-
         <template v-if="wr.tab === 'outline'">
         <div class="write-head">
           <div v-if="selection.length" class="chat-lock-bar write-lock-bar">
@@ -984,15 +997,26 @@
             <el-option label="当前文献" value="doc" :disabled="!activeDoc"></el-option>
             <el-option label="全部文献" value="all"></el-option>
           </el-select>
-          <el-switch v-model="streamMode" size="small" active-text="流式" class="stream-switch"
-                     :title="streamMode
-                       ? '流式：边检索边输出，能看到规划 / 检索 / 通读 / 推理的过程；关掉则一次性返回整段答案'
-                       : '当前为一次性返回，看不到中间过程；打开可看到检索与推理步骤'"></el-switch>
-          <div class="zoom-ctrl compact" title="问答区字号缩放（点击百分比复位 100%）">
-            <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom - 10)" :disabled="chatZoom <= 85">−</button>
-            <button type="button" class="zoom-val" @click="setChatZoom(100)">{{ chatZoom }}%</button>
-            <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom + 10)" :disabled="chatZoom >= 135">+</button>
-          </div>
+          <el-popover v-model:visible="chatMorePop" placement="bottom-end" :width="210" trigger="click" popper-class="more-pop">
+            <template #reference>
+              <button type="button" class="more-btn" title="问答显示与输出设置">⋯</button>
+            </template>
+            <div class="more-menu chat-more-menu">
+              <div class="more-row">
+                <span>流式输出</span>
+                <el-switch v-model="streamMode" size="small"
+                           title="开启后边检索边展示思考步骤；关闭则一次性返回"></el-switch>
+              </div>
+              <div class="more-row">
+                <span>字号缩放</span>
+                <div class="zoom-ctrl compact">
+                  <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom - 10)" :disabled="chatZoom <= 85">−</button>
+                  <button type="button" class="zoom-val" @click="setChatZoom(100)">{{ chatZoom }}%</button>
+                  <button type="button" class="zoom-btn" @click="setChatZoom(chatZoom + 10)" :disabled="chatZoom >= 135">+</button>
+                </div>
+              </div>
+            </div>
+          </el-popover>
         </div>
       </div>
 
@@ -1618,6 +1642,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=99"></script>
+<script defer src="/static/app.js?v=100"></script>
 </body>
 </html>
