@@ -2337,6 +2337,33 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
   max-width: 1040px;
 }
 
+/* 右侧问答面板内直接收起按钮 + 收起后的右侧边缘展开耳标 */
+.qa-collapse-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 6px;
+  border: 1px solid transparent; background: transparent;
+  color: #64748b; cursor: pointer; flex: none;
+  transition: background-color .15s ease, color .15s ease;
+}
+.qa-collapse-btn:hover { background: #eef2ff; color: var(--brand); }
+
+.right-expand-tab {
+  position: fixed; right: 0; top: 50%; transform: translateY(-50%);
+  z-index: 40;
+  display: inline-flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 10px 6px;
+  border: 1px solid #d8deea; border-right: 0;
+  border-radius: 10px 0 0 10px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: -3px 4px 16px rgba(15, 23, 42, .08);
+  color: #334155; font-size: 11.5px; font-weight: 500;
+  cursor: pointer; writing-mode: vertical-rl; letter-spacing: 1px;
+  transition: background-color .15s ease, color .15s ease, padding-right .15s ease;
+}
+.right-expand-tab:hover {
+  background: #eef2ff; color: var(--brand); padding-right: 9px;
+}
+
 /* 窄桌面与移动端兼容 */
 @media (max-width: 1280px) {
   .layout { grid-template-columns: 224px minmax(0, 1fr) 348px; }
@@ -2350,7 +2377,7 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
     display: flex; justify-content: space-between;
     height: 44px; padding: 0 10px; gap: 6px;
   }
-  .pane-toggle { display: none; }
+  .pane-toggle, .qa-collapse-btn, .right-expand-tab { display: none !important; }
   .topbar-nav { padding: 2px; }
   .tnav-btn { padding: 4px 9px; font-size: 12px; }
   .sys-capsule .sys-docs, .sys-capsule .sys-sep { display: none; }

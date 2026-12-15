@@ -331,6 +331,7 @@ const app = createApp({
       // 工作台三栏折叠与顶栏/更多菜单浮层（方案 A）
       leftCollapsed: false,
       rightCollapsed: false,
+      rightReadPref: false,   // 记住用户在阅读/对照模式下是否手动收起了右栏
       sysPop: false,
       leftMorePop: false,
       chatMorePop: false,
@@ -3597,13 +3598,21 @@ const app = createApp({
 
     toggleRightPane() {
       this.rightCollapsed = !this.rightCollapsed;
+      if (this.centerView === "reader" || this.centerView === "bilingual") {
+        this.rightReadPref = this.rightCollapsed;
+      }
       this._resizeCanvases();
     },
 
     /* ---------------- 引用图谱 ---------------- */
     onViewChange(v) {
-      // 写作与图谱默认自动收起右侧问答，腾出 1000px+ 宽屏画布；阅读/对照自动恢复右栏联动
-      this.rightCollapsed = (v === "write" || v === "graph");
+      // 写作与图谱默认自动收起右侧问答，腾出 1000px+ 宽屏画布；
+      // 阅读/对照尊重用户手动收起偏好，切换时不强制弹回
+      if (v === "write" || v === "graph") {
+        this.rightCollapsed = true;
+      } else {
+        this.rightCollapsed = this.rightReadPref;
+      }
       if (v === "graph") this.loadGraph(false);
       if (v === "bilingual") this.loadBi(true);
       // 从对照/图谱切回阅读器时，文本层可能还停在旧页

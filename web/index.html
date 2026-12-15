@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=87" />
+  <link rel="stylesheet" href="/static/style.css?v=88" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -109,7 +109,7 @@
       <button type="button" class="pane-toggle" :class="{ on: !rightCollapsed }"
               :title="rightCollapsed ? '展开右侧智能问答' : '收起右侧智能问答'" @click="toggleRightPane">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M10 2.5v11"/></svg>
-        <span>问答</span>
+        <span>{{ rightCollapsed ? '展开问答' : '收起问答' }}</span>
       </button>
     </div>
   </header>
@@ -1017,6 +1017,9 @@
               </div>
             </div>
           </el-popover>
+          <button type="button" class="qa-collapse-btn" title="收起右侧智能问答，专注阅读" @click="toggleRightPane">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4l4 4-4 4"/><path d="M11.5 3.5v9"/></svg>
+          </button>
         </div>
       </div>
 
@@ -1185,6 +1188,13 @@
         </div>
       </div>
     </section>
+
+    <!-- 右栏收起时贴右侧边缘的轻盈展开耳标（桌面端） -->
+    <button v-if="rightCollapsed" type="button" class="right-expand-tab"
+            title="展开右侧智能问答" @click="toggleRightPane">
+      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M10 4L6 8l4 4"/></svg>
+      <span>智能问答</span>
+    </button>
   </div>
 
   <!-- 领域综述 -->
@@ -1642,6 +1652,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=100"></script>
+<script defer src="/static/app.js?v=101"></script>
 </body>
 </html>
