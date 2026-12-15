@@ -763,11 +763,7 @@ const app = createApp({
     });
     // 图谱在容器尺寸变化后必须重算布局，否则窗口一缩节点就叠在左上角
     window.addEventListener("resize", () => {
-      if (this.centerView === "graph" && _chart) _chart.resize();
-      if (_topoChart) _topoChart.resize();
-      if (_chartChart) _chartChart.resize();
-      this.measureStage();
-      this.syncTextScale();
+      this._resizeCanvases();
     });
     // Ctrl/⌘ + / - / 0：只影响页图缩放。输入框里打字不拦截，
     // 否则在问题框里按 Ctrl+减号会被当成缩放，输入法符号打不出来。
@@ -3576,6 +3572,13 @@ const app = createApp({
     },
 
     /* ---------------- 工作台视图切换与侧栏折叠（方案 A） ---------------- */
+    _dismissFloatingPops() {
+      this.hideHover(true);
+      this.sel.visible = false;
+      this.citePop.visible = false;
+      this.anchorPop.visible = false;
+    },
+
     _resizeCanvases() {
       const doResize = () => {
         if (this.centerView === "reader") {
@@ -3583,8 +3586,12 @@ const app = createApp({
           this.syncTextScale();
         }
         if (this.centerView === "graph" && _chart) _chart.resize();
-        if (_topoChart) _topoChart.resize();
-        if (_chartChart) _chartChart.resize();
+        if (_topoChart && this.$refs.topoChart && this.$refs.topoChart.clientWidth > 0) {
+          _topoChart.resize({ width: this.$refs.topoChart.clientWidth });
+        }
+        if (_chartChart && this.$refs.chartChart && this.$refs.chartChart.clientWidth > 0) {
+          _chartChart.resize({ width: this.$refs.chartChart.clientWidth });
+        }
       };
       this.$nextTick(doResize);
       setTimeout(doResize, 180);
@@ -3592,16 +3599,19 @@ const app = createApp({
 
     switchMainView(v) {
       if (this.centerView === v) return;
+      this._dismissFloatingPops();
       this.centerView = v;
       this.onViewChange(v);
     },
 
     toggleLeftPane() {
+      this._dismissFloatingPops();
       this.leftCollapsed = !this.leftCollapsed;
       this._resizeCanvases();
     },
 
     toggleRightPane() {
+      this._dismissFloatingPops();
       this.rightCollapsed = !this.rightCollapsed;
       if (this.centerView === "reader" || this.centerView === "bilingual") {
         this.rightReadPref = this.rightCollapsed;
@@ -4100,7 +4110,9 @@ const app = createApp({
       const d = this.docs.find((x) => x.id === r.doc_id);
       if (!d) return;
       this.centerView = "reader";
+      this.rightCollapsed = this.rightReadPref;
       await this.openDoc(d);
+      this._resizeCanvases();
     },
 
     async openDocById(id) {
@@ -5027,6 +5039,8 @@ const app = createApp({
       const [x0, y0, x1, y1] = (seg.bbox || "0,0,0,0").split(",").map(Number);
       this.centerView = "reader";
       this.mobilePane = "reader";
+      this.rightCollapsed = this.rightReadPref;
+      this._resizeCanvases();
       await this.jump({ page: seg.page, bbox: [x0, y0, x1, y1], doc_id: this.activeDocId, text: seg.en });
     },
 
@@ -5346,6 +5360,7 @@ const app = createApp({
     async openFromGraph(node) {
       const d = this.docs.find((x) => x.id === node.id);
       this.centerView = "reader";
+      this.rightCollapsed = this.rightReadPref;
       if (d) {
         await this.openDoc(d);
       } else {
@@ -5358,6 +5373,7 @@ const app = createApp({
         this.pageCount = node.pages || 1;
         this.page = 1;
       }
+      this._resizeCanvases();
     },
 
     async removeDoc(d) {
