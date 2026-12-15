@@ -760,8 +760,6 @@ const app = createApp({
       if (this.citePop.visible && !e.target.closest(".cite-pop") && !e.target.closest(".tw.cite")) {
         this.citePop.visible = false;
       }
-      // 阅读区可用宽度：页框按像素算宽度时要靠它，窗口变化必须重新量
-      this.measureStage();
     });
     // 图谱在容器尺寸变化后必须重算布局，否则窗口一缩节点就叠在左上角
     window.addEventListener("resize", () => {
@@ -1415,10 +1413,10 @@ const app = createApp({
       const w = (meta && meta.width) || 612;
       const h = (meta && meta.height) || 792;
       const ratio = w / h;
-      const avail = Math.max(240, (this.stageW || 900) - 24);   // 减掉 .page-stage 左右 padding
-      // 不再设 900 上限：宽屏/宽面板下读者要的就是"铺满"，上限会让页图两侧留白。
-      // 真嫌大字，用工具条的缩放（50%–300%）压回去。
-      const base = avail;
+      const avail = Math.max(240, (this.stageW || 860) - 24);   // 减掉 .page-stage 左右 padding
+      // 100% 基准宽度上限 880px：收起侧栏进入宽屏后文档居中保持舒适阅读比例，不再突然撑满变巨大；
+      // 需要更大字号时，工具条缩放（50%–300%）仍按线性倍率自由放大。
+      const base = Math.min(avail, 880);
       const z = this.zoom / 100;
       return {
         aspectRatio: `${w} / ${h}`,
@@ -3572,11 +3570,18 @@ const app = createApp({
       });
     },
 
-    toggleTree() { this.showTree = !this.showTree; },
+    toggleTree() {
+      this.showTree = !this.showTree;
+      this._resizeCanvases();
+    },
 
     /* ---------------- 工作台视图切换与侧栏折叠（方案 A） ---------------- */
     _resizeCanvases() {
       const doResize = () => {
+        if (this.centerView === "reader") {
+          this.measureStage();
+          this.syncTextScale();
+        }
         if (this.centerView === "graph" && _chart) _chart.resize();
         if (_topoChart) _topoChart.resize();
         if (_chartChart) _chartChart.resize();
