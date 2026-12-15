@@ -455,6 +455,8 @@ body {
 }
 .think-btn.on { background: #eaf0fe; border-color: #c9d6f8; color: var(--brand); font-weight: 600; }
 .think-btn.on .think-dot { background: var(--brand); box-shadow: 0 0 0 3px rgba(47, 91, 215, .14); }
+.think-btn.auto { background: #f0f9ff; border-color: #bae6fd; color: #0369a1; font-weight: 600; }
+.think-btn.auto .think-dot { background: #0ea5e9; box-shadow: 0 0 0 3px rgba(14, 165, 233, .14); }
 
 /* 回答上方的模式与耗时。用等宽数字，多问几条并排看时不跳动 */
 .msg-meta {

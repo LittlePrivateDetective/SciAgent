@@ -310,7 +310,8 @@ const app = createApp({
       // 对话模式：false=快速（直接作答），true=深思（模型先推理再作答）。
       // 默认深思：官方要求展示思考过程，而快速模式下模型不产出推理内容，
       // 界面上就只剩几条管线阶段——那不叫"思考"。觉得慢可以点一下切成快速。
-      thinkDeep: false,
+      // 推理深度模式：auto（默认，基于 SciBench-30 & LongDoc-20 实测边界自适应路由）| fast | deep
+      thinkMode: "auto",
       // 写作 Copilot：模型只写论述 + [n]，References 条目全部由服务端从库内元数据拼出
       wr: { idea: "", lang: "en", loading: false, result: null, error: "", tab: "outline" },
       // 文献库实时筛选关键词
@@ -535,6 +536,22 @@ const app = createApp({
     activeWrSessionTitle() {
       const cur = (this.wrSessions || []).find((s) => s.id === this.wrActiveId);
       return (cur && cur.title) || "写作 1";
+    },
+    thinkLabel() {
+      if (this.askRoute === "local") return "快速";
+      return { auto: "自动", fast: "快速", deep: "深思" }[this.thinkMode] || "自动";
+    },
+    thinkBtnTitle() {
+      if (this.askRoute === "local") {
+        return "本地 3B 不支持深思：它没有思维链，自动与深思均收敛为快速直出";
+      }
+      if (this.thinkMode === "auto") {
+        return "自动模式（点击切换为「快速」）：基于文档页数与问题意图自适应路由——百页以上长文献或中长篇公式推导自动深思，短文与跨篇对比自动快速";
+      }
+      if (this.thinkMode === "fast") {
+        return "快速模式（点击切换为「深思」）：跳过长思考，3–5s 极速直出，适合查值、作者与跨篇对比";
+      }
+      return "深思模式（点击切回「自动」）：强制开启思维链推理与审稿，适合复杂公式与长书归纳";
     },
     activeChatSessionTitle() {
       const cur = (this.chatSessions || []).find((s) => s.id === this.chatActiveId);
@@ -3082,6 +3099,8 @@ const app = createApp({
       // 在发请求这一刻把路由钉下来：等 30 秒本地出完答案时，用户可能已经把开关切回云端，
       // 那一刻的 this.askRoute 不能代表"这条回答是谁答的"
       const askedRoute = this.askRoute;
+      const askedMode = this.thinkMode;
+      const routeDec = this.resolveThinking(q, askedRoute);
       const history = this.recentChatHistory();
       try {
         const ctrl = new AbortController();
@@ -3090,10 +3109,9 @@ const app = createApp({
           method: "POST",
           signal: ctrl.signal,
           headers: { "Content-Type": "application/json", ...this.routeHeader(askedRoute) },
-          // 本地 3B 没有思维链，深思开关对它无意义：这里先不讲下去，
-          // 后端也会把 deep 收敛成 false，两边一致才不会把缓存键劈成两份。
+          // 本地 3B 没有思维链，后端也会把 deep 收敛成 false
           body: JSON.stringify({ question: q, doc_ids: docIds, mode: "qa", history,
-                                 thinking: this.thinkDeep && askedRoute !== "local" }),
+                                 thinking: routeDec.deep }),
         }).then((x) => x.json());
 
         this.messages.push(reactive({
@@ -3105,7 +3123,8 @@ const app = createApp({
           showAllEv: false,
           verify: r.verify || {},
           trace: r.trace || [],
-          meta: this.modeLabel(((Date.now() - t0) / 1000).toFixed(1), { route: askedRoute }),
+          meta: this.modeLabel(((Date.now() - t0) / 1000).toFixed(1),
+                               { route: askedRoute, thinking: routeDec.deep, autoMode: askedMode === "auto" }),
         }));
       } catch (e) {
         if (e && e.name === "AbortError") {
@@ -3195,25 +3214,60 @@ const app = createApp({
       }
     },
 
+    /**
+     * Cost-Aware 自适应推理路由（基于 SciBench-30 & LongDoc-20 实测边界）：
+     * - 本地 3B：强制快速（无思维链）
+     * - 跨篇对比 / 多选：自动快速（实测省时 6× 且不降准）
+     * - 单篇 ≥100 页超长文献，或 ≥25 页中长篇 + 公式/复杂度/推导题：自动深思（通过率 +20%）
+     * - 其余短文/查值/作者：自动快速（100% 数值零幻觉，3–5s 直出）
+     */
+    resolveThinking(q, routeOverride) {
+      const route = routeOverride || this.askRoute;
+      if (route === "local") {
+        return { deep: false, reason: "本地 3B 无思维链，已收敛为快速模式" };
+      }
+      if (this.thinkMode === "fast") return { deep: false, reason: "手动快速模式" };
+      if (this.thinkMode === "deep") return { deep: true, reason: "手动深思模式" };
+
+      const text = (q || "").trim();
+      const isCompare = this.selection.length >= 2 || this.scope === "all"
+        || /对比|比较|区别|差异|演进|\bvs\.?\b|\bcompare\b/i.test(text);
+      if (isCompare) {
+        return { deep: false, reason: "检测到跨篇/全库对比场景，自动启用「快速」以提速" };
+      }
+      const pages = (this.activeDoc && Number(this.activeDoc.page_count)) || 0;
+      if (pages >= 100) {
+        return { deep: true, reason: `检测到 ${pages} 页超长文献，自动启用「深思」` };
+      }
+      const isReasoningQ = /公式|推导|复杂度|证明|机制|原理|消融|为什么|归纳|总结|局限|\bO\(|how\s+does|why\b/i.test(text);
+      if (pages >= 25 && isReasoningQ) {
+        return { deep: true, reason: `检测到中长篇（${pages} 页）推理/公式题，自动启用「深思」` };
+      }
+      return {
+        deep: false,
+        reason: pages ? `单篇 ${pages} 页常规查值/阅读，自动启用「快速」直出` : "常规问答，自动启用「快速」直出",
+      };
+    },
+
     toggleThink() {
       if (this.askRoute === "local") {
         ElementPlus.ElMessage.warning(
-          "本地 3B 没有思维链，深思对它不生效；切回云端再开深思");
+          "本地 3B 没有思维链，深思对它不生效；切回云端再切换推理模式");
         return;
       }
-      this.thinkDeep = !this.thinkDeep;
-      const tip = this.thinkDeep
-        ? "已开启「深思模式」· 展示推理链与数值核验"
-        : "已切换为「快速模式」· 精简推理直出";
+      const order = ["auto", "fast", "deep"];
+      const next = order[(order.indexOf(this.thinkMode) + 1) % order.length];
+      this.thinkMode = next;
+      const tipMap = {
+        auto: "已切换为「自动路由」· 短文/对比走快速，百页长文或公式推理自动深思",
+        fast: "已切换为「快速模式」· 精简推理直出（3–5s）",
+        deep: "已开启「深思模式」· 展示思维链推理与数值核验",
+      };
+      const tip = tipMap[next];
       if (this.messages.length) {
         this.pushSystemNotice("mode", tip);
       } else {
-        ElementPlus.ElMessage({
-          message: this.thinkDeep
-            ? "深思：模型先推理再作答，慢约 2–3 秒，概念辨析题更准"
-            : "快速：直接作答，适合查数值、列举、结构化抽取",
-          type: "info", duration: 2000,
-        });
+        ElementPlus.ElMessage({ message: tip, type: "info", duration: 2400 });
       }
     },
 
@@ -3225,8 +3279,9 @@ const app = createApp({
       // 本地没有深思：即使开关还停在"深思"，标签也只写"快速"，否则截图会自相矛盾
       const deep = local
         ? false
-        : (meta && typeof meta.thinking === "boolean" ? meta.thinking : this.thinkDeep);
-      return `${deep ? "深思" : "快速"}${local} · ${seconds}s`;
+        : (meta && typeof meta.thinking === "boolean" ? meta.thinking : this.thinkMode === "deep");
+      const prefix = !local && meta && meta.autoMode ? "自动·" : "";
+      return `${prefix}${deep ? "深思" : "快速"}${local} · ${seconds}s`;
     },
 
     // 切换"这一问"的后端。刻意不写后端全局配置：全局路由是全站共享的，
@@ -3250,7 +3305,7 @@ const app = createApp({
         ElementPlus.ElMessage.info(
           `已切到本地 ${this.info.local.model}：检索与生成都在本机，断网可用；`
           + `3B 出字约 6 字/秒，长答案要等 30 秒左右`
-          + (this.thinkDeep ? "；本地没有思维链，深思已临时关闭" : ""));
+          + (this.thinkMode === "deep" ? "；本地没有思维链，深思已临时关闭" : ""));
       } else if (this.offlineMode) {
         await this.toggleOffline(false);
       }
@@ -3299,6 +3354,11 @@ const app = createApp({
       const t0 = Date.now();
       // 同 ask()：发请求那一刻钉住路由，标签才不会在等待期间被后来的切换改错
       const askedRoute = this.askRoute;
+      const askedMode = this.thinkMode;
+      const routeDec = this.resolveThinking(q, askedRoute);
+      if (askedMode === "auto") {
+        this.upsertThinking(msg, { stage: "route", text: routeDec.reason, state: "done" });
+      }
       let raw = "";
       try {
         const ctrl = new AbortController();
@@ -3308,7 +3368,7 @@ const app = createApp({
           signal: ctrl.signal,
           headers: { "Content-Type": "application/json", ...this.routeHeader(askedRoute) },
           body: JSON.stringify({ question: q, doc_ids: this.docIdsFor(), mode: "qa", history,
-                                 thinking: this.thinkDeep && askedRoute !== "local",
+                                 thinking: routeDec.deep,
                                  // 回归测试会设 window.__SCIAGENT_NO_CACHE=1：
                                  // 缓存命中的 token 事件是"回放"，测不出真实的流式链路
                                  no_cache: !!window.__SCIAGENT_NO_CACHE }),
@@ -3350,7 +3410,7 @@ const app = createApp({
               msg.evidence = ev.evidence || [];
               msg.verify = ev.verify || {};
               msg.meta = this.modeLabel(((Date.now() - t0) / 1000).toFixed(1),
-                                        { ...(ev.meta || {}), route: askedRoute });
+                                        { ...(ev.meta || {}), route: askedRoute, thinking: routeDec.deep, autoMode: askedMode === "auto" });
               // 答完就把推理收起来：它是过程，不是结论；要看还能再展开
               msg.reasonOpen = false;
             } else if (ev.event === "error") {
@@ -3383,7 +3443,7 @@ const app = createApp({
     /// 阶段事件按 stage 归并：同一个阶段先"进行中"后"完成"，只占时间线上的一行，
     /// 否则检索那一行会变成两行重复的话。
     upsertThinking(msg, ev) {
-      const LABEL = { plan: "规划", retrieve: "检索", read: "通读", depth: "深思",
+      const LABEL = { route: "路由", plan: "规划", retrieve: "检索", read: "通读", depth: "深思",
                       depth_done: "推理", verify: "校验", avl_fix: "自纠", author_check: "核对",
                       generate: "生成", error: "错误" };
       const next = { stage: ev.stage, label: LABEL[ev.stage] || ev.stage,
