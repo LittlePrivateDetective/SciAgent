@@ -24,6 +24,11 @@ class SciState(TypedDict, total=False):
     verify: dict
     retries: int
     need_replan: bool
+    replan_reason: str
+    gap_queries: list[str]
+    user_locked_single: bool
+    expanded_query: str
+    intent: str
     reflections: list[str]
     trace: list[dict]
     lessons_used: list[str]

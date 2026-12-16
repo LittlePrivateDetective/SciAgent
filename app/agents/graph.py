@@ -113,6 +113,7 @@ def run(
         "goal": goal,
         "mode": mode,
         "doc_ids": doc_ids or [],
+        "user_locked_single": len(doc_ids or []) == 1,
         # 在这里就归一成布尔：节点里大量 `if state.get("thinking")` 的判断，
         # 而 None 表示"跟随后台设置"，落到节点里会被当成 False ——
         # 深思模式于是静默跳过了审稿（实测对比题的 reviewer 一直 skip）。

@@ -26,7 +26,7 @@ from app.core import runtime
 from app.core.llm import LLMError, gateway
 from app.core.logger import get_logger
 from app.agents.factcheck import author_answer, check_author_claim, clean_authors
-from app.db.models import Document, Lesson
+from app.db.models import Chunk, Document, Lesson
 from app.db.session import SessionLocal
 from app.rag import budget
 from app.rag.anchors import attach_anchors, citation_table, verify
@@ -284,7 +284,7 @@ _TITLE_ALIASES: tuple[tuple[str, str], ...] = (
     (r"\bgpt[\s\-]?1\b", "improving language understanding by generative pre training"),
     (r"\bgpt[\s\-]?3\b", "language models are few shot learners"),
     (r"\bgpt[\s\-]?4\b", "gpt 4 technical report"),
-    (r"\bllama[\s\-]?1\b|\bllama\b(?!\s*3)", "llama open and efficient foundation language models"),
+    (r"\bllama[\s\-]?1\b|\bllama\b(?![\s\-]?[23])", "llama open and efficient foundation language models"),
     (r"\bllama[\s\-]?3\b", "the llama 3 herd of models"),
     (r"\bdeepseek[\s\-]?v3\b", "deepseek v3 technical report"),
     (r"\bdeepseek[\s\-]?r1\b", "deepseek r1 incentivizing reasoning capability in llms"),
@@ -368,20 +368,192 @@ def _lock_doc_by_title(state: dict) -> None:
         _step(state, "retriever", "lock_by_title", doc_ids=kept_ids, count=len(kept_ids))
 
 
+_GAP_ANSWER_RE = re.compile(
+    r"(未提及|未出现|未给出|未明确|未包含|没有提到|未能找到|无法确认|证据清单无|证据中无|未提供|not\s+mentioned)",
+    re.I,
+)
+_NO_MISSING_RE = re.compile(r"^(?:无|没有|none|n/?a|null|\-+|\s*)$", re.I)
+
+
+def _is_meaningful_missing(missing: str | None) -> bool:
+    s = (missing or "").strip()
+    return len(s) >= 4 and not _NO_MISSING_RE.match(s)
+
+
+def _citation_expand_evidence(
+    goal: str,
+    expanded_query: str,
+    hits: list,
+    user_locked_single: bool,
+) -> tuple[list, dict]:
+    """演进/对比题单篇垄断时的引用图谱 1-hop 扩展。
+
+    当问题涉及多篇对比或技术演进、未锁定单篇，但首轮召回被某 1 篇论文垄断（>=70%）时，
+    沿本地引用图谱找其 1-hop 引文/被引邻居，结合标题与首页摘要与问题关键词匹配，
+    补召最相关邻居论文的核心片段并交错并入证据池。
+    """
+    if user_locked_single or not hits or not _RE_COMPARE_Q.search(goal or ""):
+        return hits, {}
+    doc_counts: dict[str, int] = {}
+    for h in hits:
+        did = getattr(h, "doc_id", None) or (h.get("doc_id") if isinstance(h, dict) else "")
+        if did:
+            doc_counts[did] = doc_counts.get(did, 0) + 1
+    if not doc_counts:
+        return hits, {}
+    dom_doc, dom_cnt = max(doc_counts.items(), key=lambda kv: kv[1])
+    if len(doc_counts) >= 2 and (dom_cnt / len(hits)) < 0.70:
+        return hits, {}
+
+    try:
+        from app.rag.citation_graph import build_graph
+        with SessionLocal() as db:
+            g = build_graph(db, force=False)
+            neighbor_ids: set[str] = set()
+            for e in g.get("edges") or []:
+                s_id, t_id = e.get("source"), e.get("target")
+                if s_id == dom_doc and t_id and t_id != dom_doc:
+                    neighbor_ids.add(t_id)
+                elif t_id == dom_doc and s_id and s_id != dom_doc:
+                    neighbor_ids.add(s_id)
+            if not neighbor_ids:
+                return hits, {}
+
+            # 用标题 + 首页摘要与问题词元（含大写缩写如 CLIP/LLaVA/CoT）打分选最相关邻居
+            q_toks = {t.lower() for t in re.findall(r"[A-Za-z0-9][A-Za-z0-9\-]{1,}|[\u4e00-\u9fa5]{2,}", goal)}
+            stop = {"对比", "比较", "区别", "差异", "演进", "关系", "核心", "方式", "目标", "能力", "论文", "结合", "说明"}
+            q_toks -= stop
+            if not q_toks:
+                return hits, {}
+
+            docs_rows = db.execute(
+                select(Document.id, Document.title, Document.filename).where(Document.id.in_(list(neighbor_ids)))
+            ).all()
+            p1_rows = db.execute(
+                select(Chunk.doc_id, Chunk.text).where(Chunk.doc_id.in_(list(neighbor_ids)), Chunk.page == 1)
+            ).all()
+            p1_map: dict[str, str] = {}
+            for did, txt in p1_rows:
+                p1_map[did] = (p1_map.get(did, "") + " " + (txt or ""))[:1600]
+
+            scored: list[tuple[int, str, str]] = []
+            for did, title, fname in docs_rows:
+                hay = f"{title or ''} {fname or ''} {p1_map.get(did, '')}".lower()
+                sc = sum(2 if tok in (title or "").lower() else (1 if tok in hay else 0) for tok in q_toks)
+                if sc > 0:
+                    scored.append((sc, did, title or fname or did))
+            if not scored:
+                return hits, {}
+            scored.sort(key=lambda x: x[0], reverse=True)
+            pick_ids = [did for _, did, _ in scored[:2]]
+    except Exception as exc:  # noqa: BLE001
+        log.debug("引用图谱 1-hop 扩展跳过：%s", exc)
+        return hits, {}
+
+    extra = search_with_rerank(
+        expanded_query, pick_ids, top_k=4, stitch_n=1,
+        multi=settings.retrieval_multi, raw_query=goal,
+    )
+    if not extra:
+        return hits, {}
+
+    # 交错合并，确保主论文与邻居论文都在前排，不被单篇淹没
+    seen: set[str] = set()
+    merged: list = []
+    max_len = max(len(hits), len(extra))
+    for i in range(max_len):
+        if i < len(hits):
+            cid = hits[i].chunk_id
+            if cid not in seen:
+                seen.add(cid)
+                merged.append(hits[i])
+        if i < len(extra):
+            cid = extra[i].chunk_id
+            if cid not in seen:
+                seen.add(cid)
+                merged.append(extra[i])
+    return merged[: max(len(hits) + 4, 12)], {
+        "from_doc": dom_doc,
+        "added_docs": pick_ids,
+        "added_hits": len(extra),
+    }
+
+
+def _merge_gap_evidence(
+    prev_evidence: list[dict],
+    new_hits: list,
+    prev_answer: str,
+    cap: int,
+) -> list[dict]:
+    """将 Hop-2 缺口补检结果与 Hop-1 已有证据去重融合，保留首轮已被引用的关键片段。"""
+    cited_idx = {int(n) for n in re.findall(r"\[(\d+)\]", prev_answer or "")}
+    prev_cited = [e for i, e in enumerate(prev_evidence, 1) if i in cited_idx]
+    prev_rest = [e for i, e in enumerate(prev_evidence, 1) if i not in cited_idx]
+    new_dicts = [h.to_dict() for h in new_hits]
+
+    merged: list[dict] = []
+    seen: set[str] = set()
+    # 先保留首轮已引用证据，再紧接交错插入 Hop-2 补检证据，最后补足首轮其余高分片段
+    for bucket in (prev_cited[:5], new_dicts[:7], prev_rest):
+        for item in bucket:
+            cid = item.get("chunk_id")
+            if cid and cid in seen:
+                continue
+            if cid:
+                seen.add(cid)
+            merged.append(item)
+            if len(merged) >= cap:
+                return merged
+    return merged
+
+
 def node_retrieve(state: dict) -> dict:
     t0 = time.time()
+    mode = state.get("mode", "qa")
+    goal = state.get("goal") or ""
+    k = budget.top_k(goal, mode)
+    kn = budget.stitch_n(goal, mode)
+
+    # Hop-2 缺口补检模式：不丢弃首轮证据，而是按缺口子查询精准补检并融合去重
+    gap_queries = state.get("gap_queries") or []
+    if state.get("retries", 0) > 0 and gap_queries:
+        prev_evidence = state.get("evidence") or []
+        locked_ids = state.get("doc_ids") or []
+        new_hits: list = []
+        seen_new: set[str] = set()
+        for gq in gap_queries[:2]:
+            sub_hits = search_with_rerank(
+                gq, locked_ids or None, top_k=5, stitch_n=1,
+                multi=settings.retrieval_multi, raw_query=gq,
+            )
+            for h in sub_hits:
+                if h.chunk_id not in seen_new:
+                    seen_new.add(h.chunk_id)
+                    new_hits.append(h)
+        cap = max(12, k + kn + 4)
+        merged = _merge_gap_evidence(prev_evidence, new_hits, state.get("answer", ""), cap)
+        state["evidence"] = merged
+        state["gap_queries"] = []
+        state["retrieval_query"] = " | ".join(gap_queries[:2])
+        _step(
+            state, "retriever", "gap_fill_search",
+            queries=gap_queries[:2], prev_hits=len(prev_evidence),
+            new_hits=len(new_hits), merged_hits=len(merged),
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+        return state
+
     _lock_doc_by_title(state)
-    query = state["goal"]
+    query = goal
     for s in state.get("plan", [])[state.get("cursor", 0) :]:
         if s.get("type") == "retrieve" and s.get("query"):
             query = s["query"]
             break
 
-    mode = state.get("mode", "qa")
     # 规划阶段已经并行算过改写（且 query 就是 goal 时可直接复用）；
     # 走到重规划时 query 变了，才重新改写。
     pre = state.get("expanded_query")
-    expanded = pre if (pre and query == state.get("goal")) else _expand_query(query)
+    expanded = pre if (pre and query == goal) else _expand_query(query)
     # 证据条数按问题类型给：数值题 5 条、概念题 7 条、对比题 10 条。
     # 这是"问答慢"最直接的杠杆——证据条数直接决定 prompt 长度，
     # 而 16 秒的等待里相当一部分是在等 prefill。
@@ -390,7 +562,7 @@ def node_retrieve(state: dict) -> dict:
     locked_ids = state.get("doc_ids") or []
     # 多篇对比子查询拆分（吸收 ReAct 分步检索优势，零额外 LLM 调用）：
     # 对每篇目标文献分别独立检索再交错合并，确保对比双方都有足额高相关证据，不被其中一篇独占 Top-K。
-    if 2 <= len(locked_ids) <= 4 and (_RE_COMPARE_Q.search(state.get("goal") or "") or mode == "compare"):
+    if 2 <= len(locked_ids) <= 4 and (_RE_COMPARE_Q.search(goal) or mode == "compare"):
         per_k = max(4, (k + len(locked_ids) - 1) // len(locked_ids))
         per_lists = [
             search_with_rerank(
@@ -399,7 +571,7 @@ def node_retrieve(state: dict) -> dict:
             )
             for did in locked_ids
         ]
-        merged: list = []
+        merged_h: list = []
         seen_cids: set[str] = set()
         max_len = max((len(lst) for lst in per_lists), default=0)
         for idx_i in range(max_len):
@@ -408,8 +580,8 @@ def node_retrieve(state: dict) -> dict:
                     h = lst[idx_i]
                     if h.chunk_id not in seen_cids:
                         seen_cids.add(h.chunk_id)
-                        merged.append(h)
-        hits = merged[: k + kn]
+                        merged_h.append(h)
+        hits = merged_h[: k + kn]
     else:
         hits = search_with_rerank(
             expanded, locked_ids or None, top_k=k, stitch_n=kn,
@@ -417,6 +589,12 @@ def node_retrieve(state: dict) -> dict:
             # 开关默认关，保持线上行为不变，验证有收益后再开。
             multi=settings.retrieval_multi, raw_query=query,
         )
+        # 演进/对比题若首轮被单篇垄断，自动沿引用图谱做 1-hop 邻居扩展
+        hits, expand_info = _citation_expand_evidence(
+            goal, expanded, hits, bool(state.get("user_locked_single")),
+        )
+        if expand_info:
+            _step(state, "retriever", "citation_expand", **expand_info)
     evidence = [h.to_dict() for h in hits]
     state["evidence"] = evidence
     state["retrieval_query"] = expanded
@@ -807,17 +985,41 @@ def node_verify(state: dict) -> dict:
     state["verify"] = result
 
     bad_author = (result.get("author_check") or {}).get("ok") is False
-    # 引用/数字溯源通过率过低，或作者答错 → 换检索式重来一次（动态重规划）
-    if (bad_author or (result["total"] and result["rate"] < 0.75)) and state.get("retries", 0) < 1:
+    answer_txt = state.get("answer", "")
+    # 缺口自查（Gap-Driven Iterative Retrieval）：
+    # 1) 已有有效引用但回答/missing 仍承认部分要点未提及（如缺优化器、缺第二篇论文指标）；
+    # 2) 多篇对比/演进题在非单篇锁定时仅召回 1 篇论文。
+    # 纯库外拒答题通常 valid==0 且非单边对比，不会触发无谓重试。
+    gap_reason = ""
+    if not deterministic and not state.get("error") and evidence and state.get("retries", 0) < 1:
+        has_partial_gap = (
+            int(result.get("valid") or 0) >= 1
+            and (_is_meaningful_missing(state.get("missing")) or bool(_GAP_ANSWER_RE.search(answer_txt)))
+        )
+        one_sided_compare = (
+            bool(_RE_COMPARE_Q.search(state.get("goal") or ""))
+            and not state.get("user_locked_single")
+            and len({e.get("doc_id") for e in evidence if e.get("doc_id")}) == 1
+        )
+        if one_sided_compare:
+            gap_reason = "one_sided_compare"
+        elif has_partial_gap:
+            gap_reason = "evidence_gap"
+
+    # 引用/数字溯源通过率过低、作者答错、或检测到可补检证据缺口 → 动态重规划补检 1 轮
+    if (bad_author or (result["total"] and result["rate"] < 0.75) or gap_reason) and state.get("retries", 0) < 1:
         state["retries"] = state.get("retries", 0) + 1
         state["need_replan"] = True
+        state["replan_reason"] = gap_reason or ("bad_author" if bad_author else "low_verify_rate")
     else:
         state["need_replan"] = False
+        state["replan_reason"] = ""
 
     _step(
         state, "reviewer", "anchor_verify",
         total=result["total"], valid=result["valid"], rate=result["rate"],
         author_ok=(result.get("author_check") or {}).get("ok"),
+        replan_reason=state.get("replan_reason", ""),
         latency_ms=int((time.time() - t0) * 1000),
     )
     return state
@@ -882,17 +1084,86 @@ def node_review(state: dict) -> dict:
 
 # ---------------- 重规划 ----------------
 def node_replan(state: dict) -> dict:
-    """引用越界时不再原样重试，而是换检索式：把问题拆成"实体+属性"重查。"""
-    alt = state["goal"]
+    """动态重规划：针对缺口/单边对比生成定向 Hop-2 补检查询，而非原样重试。"""
+    t0 = time.time()
+    reason = state.get("replan_reason") or ""
+    goal = state.get("goal") or ""
+    missing = (state.get("missing") or "").strip()
+    answer = (state.get("answer") or "").strip()
+    existing_docs = list({
+        (e.get("doc_title") or e.get("doc_name") or "")
+        for e in (state.get("evidence") or [])
+        if (e.get("doc_title") or e.get("doc_name"))
+    })[:6]
+
+    gap_queries: list[str] = []
+    unlock_docs = False
+    if reason in ("evidence_gap", "one_sided_compare") and gateway.route() != "mock":
+        try:
+            data = gateway.chat_json(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "你是科研多跳检索的缺口补检规划器。首轮回答已覆盖部分内容，但仍有要点未提及或漏了对比另一方。"
+                            "请只针对「缺失的论文、实体、指标或章节」生成 1-2 条高精准英文+中文检索词串（包含模型名、缩写、关键英文术语或数值关键词）。"
+                            "只输出 JSON。"
+                        ),
+                    },
+                    {
+                        "role": "user",
+                        "content": (
+                            f"【原问题】{goal}\n"
+                            f"【已检索到的论文】{', '.join(existing_docs) or '无'}\n"
+                            f"【首轮回答摘要】{answer[:550]}\n"
+                            f"【缺失说明】{missing or '回答中存在未提及项'}\n\n"
+                            '输出 JSON：{"queries": ["精准补检词串1", "可选补检词串2"], "unlock_docs": true或false（若漏了另一篇论文则true）}'
+                        ),
+                    },
+                ],
+                temperature=0.0,
+                max_tokens=180,
+                model=settings.trans_model,
+                thinking=False,
+            )
+            raw_qs = data.get("queries") or []
+            if isinstance(raw_qs, list):
+                gap_queries = [str(q).strip() for q in raw_qs if str(q).strip()][:2]
+            unlock_docs = bool(data.get("unlock_docs")) or (reason == "one_sided_compare")
+        except LLMError:
+            pass
+
+    if reason in ("evidence_gap", "one_sided_compare"):
+        if not gap_queries:
+            gap_queries = [f"{goal} {missing}".strip()[:220]]
+        if unlock_docs and not state.get("user_locked_single"):
+            state["doc_ids"] = []
+        state["gap_queries"] = gap_queries
+        state["plan"] = [
+            {"type": "retrieve", "query": gap_queries[0]},
+            {"type": "compare" if state.get("mode") == "compare" else "answer"},
+            {"type": "verify"},
+        ]
+        state["cursor"] = 0
+        _step(
+            state, "planner", "replan", reason=reason,
+            queries=gap_queries, unlock_docs=unlock_docs,
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+        return state
+
+    alt = goal
     if state.get("retrieval_query"):
         alt = f"{state['retrieval_query']} 具体数值 原文"
+    state["gap_queries"] = []
     state["plan"] = [
         {"type": "retrieve", "query": alt},
         {"type": "compare" if state.get("mode") == "compare" else "answer"},
         {"type": "verify"},
     ]
     state["cursor"] = 0
-    _step(state, "planner", "replan", query=alt)
+    _step(state, "planner", "replan", reason=reason or "verify_retry", query=alt,
+          latency_ms=int((time.time() - t0) * 1000))
     return state
 
 
