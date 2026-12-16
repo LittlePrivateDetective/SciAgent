@@ -1309,6 +1309,8 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
         body.doc_ids = None
     # 点名了标题就收窄范围：与非流式 node_retrieve 里的锁定保持一致，
     # 否则缓存键按「全库」算，同一问题换个范围会命中另一条错答案。
+    # 用户显式只选了 1 篇时，不做图谱邻居扩展（尊重用户范围）
+    user_locked_single = len(body.doc_ids or []) == 1
     if not body.doc_ids:
         st: dict = {"goal": q, "doc_ids": []}
         try:
@@ -1957,6 +1959,8 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
     # 检索并让模型自己数序号——实测把第 6 位答成第 4 位 Jakob Uszkoreit，
     # 机构还从 Google Research 编成 Amazon。非流式路径在 node_retrieve 里锁了，
     # 流式这边一直没有，于是同一个问题两条路径给出两个答案。
+    # 用户显式只选了 1 篇时，不做图谱邻居扩展（尊重用户范围）
+    user_locked_single = len(body.doc_ids or []) == 1
     if not body.doc_ids:
         st: dict = {"goal": q, "doc_ids": []}
         try:
@@ -2076,7 +2080,9 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             # 分段计时：诊断"检索 1 秒"到底花在索引、向量化、向量库还是重排上。
             # 一起塞进 retrieve 事件，前端不认这些字段也没关系，评测脚本会读。
             prof: dict = {}
-            hits = search_with_rerank(search_q, doc_ids, top_k=k, stitch_n=kn, profile=prof)
+            # 与非流式共用 v2 检索：多篇并行均衡召回 → 引用图谱 1-hop 扩展 → 首页锚点保底
+            hits, k, kn, v2_infos = agent_nodes.retrieve_evidence(
+                q, q, search_q, list(doc_ids or []), body.mode, user_locked_single)
             evidence = [h.to_dict() for h in hits]
             ms = int((time.time() - t) * 1000)
             doc_names = {e.get("doc_name") for e in evidence}
@@ -2086,6 +2092,13 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                              f"取 {k} 条 + 邻块 {kn} 条） · 覆盖 {len(doc_names)} 篇 / {len(pages)} 页 · {ms} ms"),
                        hits=len(evidence), docs=len(doc_names), pages=len(pages),
                        latency_ms=ms, budget=k + kn, profile=prof)
+            for _name, _info in v2_infos:
+                if _name == "citation_expand":
+                    yield emit("thinking", stage="expand", state="done",
+                               text=f"引用图谱 1-hop 扩展：首轮被单篇垄断，沿引用关系补召 {len(_info.get('added_docs') or [])} 篇邻居论文（+{_info.get('added_hits', 0)} 条证据）")
+                elif _name == "page1_anchor":
+                    yield emit("thinking", stage="anchor", state="done",
+                               text=f"首页锚点保底：补入 {_info.get('docs', 0)} 篇论文首页摘要/署名（+{_info.get('added', 0)} 条）")
             if not evidence:
                 yield emit("error", text="文献库中没有检索到相关内容")
                 yield emit("done", answer="没有检索到相关证据。", evidence=[], verify={})

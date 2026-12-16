@@ -140,3 +140,15 @@ def test_definitive_refusal_and_high_conf_skip_hop2():
     }
     out = nodes.node_verify(st_refusal)
     assert out["need_replan"] is False
+
+
+def test_verify_ignores_rendered_anchor_coordinates():
+    """流式 rendered 文本带 [pN@x0,y0,x1,y1] 锚点：坐标绝不能被当成幻觉数字。"""
+    from app.rag.anchors import verify
+
+    ev = [{
+        "chunk_id": "c1", "doc_id": "d1", "doc_name": "bert.pdf", "page": 3,
+        "bbox": [307, 594, 525, 701], "text": "BERT-Large has 340M parameters.",
+    }]
+    r = verify("BERT-Large 总参数量为 340M [1] [p3@307,594,525,701]。（见第 3 页）", ev)
+    assert r["bad_numbers"] == []

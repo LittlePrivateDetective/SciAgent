@@ -3451,6 +3451,7 @@ const app = createApp({
     upsertThinking(msg, ev) {
       const LABEL = { route: "路由", plan: "规划", retrieve: "检索", read: "通读", depth: "深思",
                       depth_done: "推理", verify: "校验", avl_fix: "自纠", author_check: "核对",
+                      expand: "图谱", anchor: "首页",
                       generate: "生成", error: "错误" };
       const next = { stage: ev.stage, label: LABEL[ev.stage] || ev.stage,
                      text: ev.text || "", state: ev.state || "done" };

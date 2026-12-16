@@ -278,7 +278,10 @@ def verify(answer: str, evidence: list[dict], question: str = "") -> dict:
     )
     valid_pages = {int(ev["page"]) for ev in evidence if ev.get("page") is not None}
 
-    ans_clean_quotes = _strip_verified_pages(_QUOTE_RE.sub(" ", answer), valid_pages)
+    # 先剥掉 [pN@x0,y0,x1,y1] 锚点再处理「第N页 / pN」：
+    # 否则页码正则会吃掉锚点里的 "p1"，剩下的坐标数字被误判为幻觉数字（流式 rendered 文本会触发）。
+    ans_clean_quotes = _strip_verified_pages(
+        ANCHOR_RE.sub(" ", _QUOTE_RE.sub(" ", answer)), valid_pages)
     # 先核验带数量级单位的数字（如 1300亿 ↔ 130B、2.664M ↔ 2664K）；命中者计入有效并剥离，
     # 避免 _NUM_RE 因后接字母 M/B/K 发生回溯截断（如 2.664M 被截成 2.66）。
     def _strip_verified_scaled(m: re.Match) -> str:

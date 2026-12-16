@@ -512,6 +512,55 @@ def _merge_gap_evidence(
     return merged
 
 
+def retrieve_evidence(
+    goal: str,
+    query: str,
+    expanded: str,
+    locked_ids: list[str],
+    mode: str,
+    user_locked_single: bool,
+) -> tuple[list, int, int, list[tuple[str, dict]]]:
+    """v2 检索主流程（非流式 node_retrieve 与流式接口共用）。
+
+    多篇对比并行均衡召回 → 引用图谱 1-hop 扩展。
+    返回 (hits, top_k, stitch_n, 步骤事件列表)。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    infos: list[tuple[str, dict]] = []
+    k = budget.top_k(query, mode)
+    kn = budget.stitch_n(query, mode)
+    is_cmp = bool(_RE_COMPARE_Q.search(goal)) or mode == "compare"
+    if 2 <= len(locked_ids) <= 4 and is_cmp:
+        per_k = max(4, (k + len(locked_ids) - 1) // len(locked_ids))
+        with ThreadPoolExecutor(max_workers=len(locked_ids)) as ex:
+            per_lists = list(ex.map(
+                lambda did: search_with_rerank(
+                    expanded, [did], top_k=per_k, stitch_n=max(1, kn // len(locked_ids)),
+                    multi=settings.retrieval_multi, raw_query=query,
+                ),
+                locked_ids,
+            ))
+        merged_h: list = []
+        seen_cids: set[str] = set()
+        for idx_i in range(max((len(x) for x in per_lists), default=0)):
+            for lst in per_lists:
+                if idx_i < len(lst) and lst[idx_i].chunk_id not in seen_cids:
+                    seen_cids.add(lst[idx_i].chunk_id)
+                    merged_h.append(lst[idx_i])
+        hits = merged_h[: k + kn]
+    else:
+        hits = search_with_rerank(
+            expanded, locked_ids or None, top_k=k, stitch_n=kn,
+            multi=settings.retrieval_multi, raw_query=query,
+        )
+        hits, expand_info = _citation_expand_evidence(goal, expanded, hits, user_locked_single)
+        if expand_info:
+            infos.append(("citation_expand", expand_info))
+
+    return hits, k, kn, infos
+
+
 def node_retrieve(state: dict) -> dict:
     t0 = time.time()
     mode = state.get("mode", "qa")
@@ -526,11 +575,17 @@ def node_retrieve(state: dict) -> dict:
         locked_ids = state.get("doc_ids") or []
         new_hits: list = []
         seen_new: set[str] = set()
-        for gq in gap_queries[:2]:
-            sub_hits = search_with_rerank(
-                gq, locked_ids or None, top_k=5, stitch_n=1,
-                multi=settings.retrieval_multi, raw_query=gq,
-            )
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            gap_lists = list(ex.map(
+                lambda gq: search_with_rerank(
+                    gq, locked_ids or None, top_k=5, stitch_n=1,
+                    multi=settings.retrieval_multi, raw_query=gq,
+                ),
+                gap_queries[:2],
+            ))
+        for sub_hits in gap_lists:
             for h in sub_hits:
                 if h.chunk_id not in seen_new:
                     seen_new.add(h.chunk_id)
@@ -562,44 +617,12 @@ def node_retrieve(state: dict) -> dict:
     # 证据条数按问题类型给：数值题 5 条、概念题 7 条、对比题 10 条。
     # 这是"问答慢"最直接的杠杆——证据条数直接决定 prompt 长度，
     # 而 16 秒的等待里相当一部分是在等 prefill。
-    k = budget.top_k(query, mode)
-    kn = budget.stitch_n(query, mode)
-    locked_ids = state.get("doc_ids") or []
-    # 多篇对比子查询拆分（吸收 ReAct 分步检索优势，零额外 LLM 调用）：
-    # 对每篇目标文献分别独立检索再交错合并，确保对比双方都有足额高相关证据，不被其中一篇独占 Top-K。
-    if 2 <= len(locked_ids) <= 4 and (_RE_COMPARE_Q.search(goal) or mode == "compare"):
-        per_k = max(4, (k + len(locked_ids) - 1) // len(locked_ids))
-        per_lists = [
-            search_with_rerank(
-                expanded, [did], top_k=per_k, stitch_n=max(1, kn // len(locked_ids)),
-                multi=settings.retrieval_multi, raw_query=query,
-            )
-            for did in locked_ids
-        ]
-        merged_h: list = []
-        seen_cids: set[str] = set()
-        max_len = max((len(lst) for lst in per_lists), default=0)
-        for idx_i in range(max_len):
-            for lst in per_lists:
-                if idx_i < len(lst):
-                    h = lst[idx_i]
-                    if h.chunk_id not in seen_cids:
-                        seen_cids.add(h.chunk_id)
-                        merged_h.append(h)
-        hits = merged_h[: k + kn]
-    else:
-        hits = search_with_rerank(
-            expanded, locked_ids or None, top_k=k, stitch_n=kn,
-            # 三路异构召回：改写后的 expanded 走语义路，原问题 query 走词法路与结构路。
-            # 开关默认关，保持线上行为不变，验证有收益后再开。
-            multi=settings.retrieval_multi, raw_query=query,
-        )
-        # 演进/对比题若首轮被单篇垄断，自动沿引用图谱做 1-hop 邻居扩展
-        hits, expand_info = _citation_expand_evidence(
-            goal, expanded, hits, bool(state.get("user_locked_single")),
-        )
-        if expand_info:
-            _step(state, "retriever", "citation_expand", **expand_info)
+    hits, k, kn, infos = retrieve_evidence(
+        goal, query, expanded, state.get("doc_ids") or [], mode,
+        bool(state.get("user_locked_single")),
+    )
+    for name, info in infos:
+        _step(state, "retriever", name, **info)
     evidence = [h.to_dict() for h in hits]
     state["evidence"] = evidence
     state["retrieval_query"] = expanded
