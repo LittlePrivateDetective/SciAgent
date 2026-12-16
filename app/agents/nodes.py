@@ -372,6 +372,11 @@ _GAP_ANSWER_RE = re.compile(
     r"(未提及|未出现|未给出|未明确|未包含|没有提到|未能找到|无法确认|证据清单无|证据中无|未提供|not\s+mentioned)",
     re.I,
 )
+_DEFINITIVE_REFUSAL_RE = re.compile(
+    r"(?:^(?:否[，,。:\s]|没有公开|不披露|未公开|证据中?未提及|现有(?:检索)?证据中?未提及|检索到的证据中?未提及)"
+    r"|明确不披露|明确表示不公开|明确不提供|不披露.*(?:架构|规模|参数|细节))",
+    re.I,
+)
 _NO_MISSING_RE = re.compile(r"^(?:无|没有|none|n/?a|null|\-+|\s*)$", re.I)
 
 
@@ -992,12 +997,18 @@ def node_verify(state: dict) -> dict:
     # 纯库外拒答题通常 valid==0 且非单边对比，不会触发无谓重试。
     gap_reason = ""
     if not deterministic and not state.get("error") and evidence and state.get("retries", 0) < 1:
+        is_definitive_refusal = bool(_DEFINITIVE_REFUSAL_RE.search(answer_txt.strip()))
+        has_missing = _is_meaningful_missing(state.get("missing"))
+        high_conf_clean = (state.get("confidence") == "high") and not has_missing
         has_partial_gap = (
-            int(result.get("valid") or 0) >= 1
-            and (_is_meaningful_missing(state.get("missing")) or bool(_GAP_ANSWER_RE.search(answer_txt)))
+            not is_definitive_refusal
+            and not high_conf_clean
+            and int(result.get("valid") or 0) >= 1
+            and (has_missing or bool(_GAP_ANSWER_RE.search(answer_txt)))
         )
         one_sided_compare = (
-            bool(_RE_COMPARE_Q.search(state.get("goal") or ""))
+            not is_definitive_refusal
+            and bool(_RE_COMPARE_Q.search(state.get("goal") or ""))
             and not state.get("user_locked_single")
             and len({e.get("doc_id") for e in evidence if e.get("doc_id")}) == 1
         )

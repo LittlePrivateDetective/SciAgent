@@ -69,6 +69,55 @@ def _to_float(token: str) -> float | None:
         return None
 
 
+_SCALE_UNITS: dict[str, float] = {
+    "k": 1e3, "thousand": 1e3, "千": 1e3,
+    "万": 1e4,
+    "m": 1e6, "million": 1e6, "百万": 1e6,
+    "亿": 1e8,
+    "b": 1e9, "billion": 1e9, "十亿": 1e9,
+    "t": 1e12, "trillion": 1e12, "万亿": 1e12,
+}
+_RE_SCALED_NUM = re.compile(
+    r"(?<![A-Za-z0-9.])(\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?)\s*"
+    r"(万亿|百万|十亿|trillion|billion|million|thousand|[kmbt](?![a-z])|[千万亿])",
+    re.IGNORECASE,
+)
+_RE_PAGE_REF = re.compile(r"(?:第\s*(\d+)\s*页|\b(?:page|p\.?)\s*(\d+)\b)", re.IGNORECASE)
+
+
+def _scaled_numbers(text: str) -> list[tuple[str, float, float]]:
+    """抽取带数量级单位的数字，返回 (数字裸串, 裸值, 归一化绝对值)。
+
+    例：'130B' / '130 billion' / '1300亿' 均归一化为 1.3e11，
+    用于中英数量级等价核验（130B ↔ 1300亿、400M ↔ 4亿、2664K ↔ 2.664M、15T ↔ 15万亿），
+    且仅在答案侧同样带有合法单位时生效，绝不放宽裸数字编造。
+    """
+    body = REF_RE.sub(" ", ANCHOR_RE.sub(" ", text))
+    body = _RE_ARXIV_LIKE.sub(" ", body)
+    body = _RE_FILENAME.sub(" ", body)
+    out: list[tuple[str, float, float]] = []
+    for m in _RE_SCALED_NUM.finditer(body):
+        raw_num = m.group(1)
+        unit = m.group(2).lower()
+        val = _to_float(raw_num)
+        mult = _SCALE_UNITS.get(unit)
+        if val is not None and mult is not None:
+            out.append((raw_num, val, val * mult))
+    return out
+
+
+def _strip_verified_pages(text: str, valid_pages: set[int]) -> str:
+    """只剥离确实存在于证据页码里的「第N页 / p.N」，避免把合法页码引用误报成幻觉数字。"""
+    if not valid_pages:
+        return text
+
+    def _repl(m: re.Match) -> str:
+        p = int(m.group(1) or m.group(2))
+        return " " if p in valid_pages else m.group(0)
+
+    return _RE_PAGE_REF.sub(_repl, text)
+
+
 def _numbers(text: str) -> list[tuple[str, float]]:
     """抽取文中的量化数字，返回 (原始写法, 数值)。
 
@@ -224,9 +273,29 @@ def verify(answer: str, evidence: list[dict], question: str = "") -> dict:
     )
     pool = [v for _, v in _numbers(pool_text)] + _number_words(pool_text)
     q_pool = [v for _, v in _numbers(question)] if question else []
+    scaled_pool = [abs_v for _, _, abs_v in _scaled_numbers(pool_text)] + (
+        [abs_v for _, _, abs_v in _scaled_numbers(question)] if question else []
+    )
+    valid_pages = {int(ev["page"]) for ev in evidence if ev.get("page") is not None}
 
-    ans_clean_quotes = _QUOTE_RE.sub(" ", answer)
-    for raw, val in _numbers(ans_clean_quotes):
+    ans_clean_quotes = _strip_verified_pages(_QUOTE_RE.sub(" ", answer), valid_pages)
+    # 先核验带数量级单位的数字（如 1300亿 ↔ 130B、2.664M ↔ 2664K）；命中者计入有效并剥离，
+    # 避免 _NUM_RE 因后接字母 M/B/K 发生回溯截断（如 2.664M 被截成 2.66）。
+    def _strip_verified_scaled(m: re.Match) -> str:
+        nonlocal checks, valid
+        val = _to_float(m.group(1))
+        mult = _SCALE_UNITS.get(m.group(2).lower())
+        if val is not None and mult is not None:
+            checks += 1
+            if _supported(val * mult, scaled_pool) or _supported(val, pool) or _supported(val, q_pool):
+                valid += 1
+            else:
+                bad_numbers.append(m.group(0))
+            return " "
+        return m.group(0)
+
+    ans_for_bare = _RE_SCALED_NUM.sub(_strip_verified_scaled, ans_clean_quotes)
+    for raw, val in _numbers(ans_for_bare):
         checks += 1
         if _supported(val, pool) or _supported(val, q_pool):
             valid += 1

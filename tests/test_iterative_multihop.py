@@ -94,3 +94,49 @@ def test_node_verify_triggers_gap_replan_and_guards_refusal():
     st4 = dict(st1, retries=1)
     out4 = nodes.node_verify(st4)
     assert out4["need_replan"] is False
+
+
+def test_bilingual_scale_unit_normalization_and_page_ref():
+    from app.rag.anchors import verify
+
+    ev = [{
+        "chunk_id": "c1", "doc_id": "d1", "doc_name": "glm.pdf", "page": 11,
+        "bbox": [0, 0, 100, 100],
+        "text": "GLM-130B has 130 billion parameters, CLIP uses 400M pairs, and training used 2664K GPU hours on 15T tokens.",
+    }]
+    # Equivalent bilingual units + verified page ref (p11) -> 0 bad_numbers
+    r_ok = verify(
+        "证据[1]（第11页）表明模型参数量为 1300亿，数据量为 4亿 对，训练消耗 2.664M GPU 小时、15万亿 tokens [1]。",
+        ev,
+    )
+    assert r_ok["bad_numbers"] == []
+
+    # Fabricated scaled number (1400亿) or bare unscaled number (1300) -> caught!
+    r_bad_scale = verify("模型参数量为 1400亿 [1]。", ev)
+    assert any("1400" in b for b in r_bad_scale["bad_numbers"])
+
+    r_bad_bare = verify("模型有 1300 个模块 [1]。", ev)
+    assert "1300" in r_bad_bare["bad_numbers"]
+
+    # Wrong page number (第 99 页 not in evidence) -> caught!
+    r_bad_page = verify("证据[1]（第 99 页）提到 130B [1]。", ev)
+    assert "99" in r_bad_page["bad_numbers"]
+
+
+def test_definitive_refusal_and_high_conf_skip_hop2():
+    ev = [{
+        "chunk_id": "c1", "doc_id": "d1", "doc_name": "gpt4.pdf", "page": 2,
+        "bbox": [0, 0, 100, 100],
+        "text": "Given both the competitive landscape and the safety implications, this report contains no further details about the architecture (including model size).",
+    }]
+    st_refusal = {
+        "goal": "GPT-4 的具体参数量是多少？",
+        "answer": "没有公开：GPT-4 Technical Report 明确不披露架构与模型规模等细节，因此证据未给出具体参数量 [1]。",
+        "missing": "具体参数量未公开",
+        "confidence": "high",
+        "evidence": ev,
+        "retries": 0,
+        "trace": [],
+    }
+    out = nodes.node_verify(st_refusal)
+    assert out["need_replan"] is False
