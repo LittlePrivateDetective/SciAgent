@@ -152,3 +152,53 @@ def test_verify_ignores_rendered_anchor_coordinates():
     }]
     r = verify("BERT-Large 总参数量为 340M [1] [p3@307,594,525,701]。（见第 3 页）", ev)
     assert r["bad_numbers"] == []
+
+
+def test_prefill_missing_entities_only_on_partial_gap(monkeypatch):
+    calls: list[str] = []
+
+    def fake_search(q, doc_ids=None, **kw):
+        calls.append(q)
+        return [
+            SimpleNamespace(
+                chunk_id="c_clip", doc_id="d_clip",
+                to_dict=lambda: {"chunk_id": "c_clip", "doc_id": "d_clip", "text": "CLIP uses 400M contrastive pairs."},
+            )
+        ]
+
+    monkeypatch.setattr(nodes, "search_with_rerank", fake_search)
+    hit_llava = SimpleNamespace(
+        chunk_id="c_llava", doc_id="d_llava",
+        to_dict=lambda: {"chunk_id": "c_llava", "doc_id": "d_llava", "text": "LLaVA uses visual instruction tuning."},
+    )
+
+    # 1. Partial gap (LLaVA present, CLIP absent) -> triggers 1 targeted prefill
+    merged, info = nodes.prefill_missing_entities(
+        "对比 CLIP 与 LLaVA 的对齐目标", [hit_llava], [], user_locked_single=False,
+    )
+    assert info["added"] == 1
+    assert any("clip" in m.lower() for m in info["missing"])
+    assert {h.chunk_id for h in merged} == {"c_llava", "c_clip"}
+    assert len(calls) == 1
+
+    # 2. Complete coverage (both present) -> 0 extra calls
+    calls.clear()
+    _, info_none = nodes.prefill_missing_entities(
+        "对比 CLIP 与 LLaVA 的对齐目标", merged, [], user_locked_single=False,
+    )
+    assert info_none == {}
+    assert calls == []
+
+    # 3. All entities absent (pure refusal) -> 0 extra calls
+    _, info_all_absent = nodes.prefill_missing_entities(
+        "对比 FooBarNet 与 BazQuxNet 的差异", [hit_llava], [], user_locked_single=False,
+    )
+    assert info_all_absent == {}
+    assert calls == []
+
+    # 4. User locked single doc -> 0 extra calls
+    _, info_locked = nodes.prefill_missing_entities(
+        "对比 CLIP 与 LLaVA 的对齐目标", [hit_llava], ["d_llava"], user_locked_single=True,
+    )
+    assert info_locked == {}
+    assert calls == []

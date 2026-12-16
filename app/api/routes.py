@@ -2080,9 +2080,14 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             # 分段计时：诊断"检索 1 秒"到底花在索引、向量化、向量库还是重排上。
             # 一起塞进 retrieve 事件，前端不认这些字段也没关系，评测脚本会读。
             prof: dict = {}
-            # 与非流式共用 v2 检索：多篇并行均衡召回 → 引用图谱 1-hop 扩展 → 首页锚点保底
+            # 与非流式共用 v2 检索：多篇并行均衡召回 → 引用图谱 1-hop 扩展
             hits, k, kn, v2_infos = agent_nodes.retrieve_evidence(
                 q, q, search_q, list(doc_ids or []), body.mode, user_locked_single)
+            # 流式生成前缺口预检：若部分主体实体完全缺席首轮证据，吐字前先补召一轮
+            hits, gap_prefill = agent_nodes.prefill_missing_entities(
+                q, hits, list(doc_ids or []), user_locked_single)
+            if gap_prefill:
+                v2_infos.append(("gap_fill", gap_prefill))
             evidence = [h.to_dict() for h in hits]
             ms = int((time.time() - t) * 1000)
             doc_names = {e.get("doc_name") for e in evidence}
@@ -2096,9 +2101,10 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                 if _name == "citation_expand":
                     yield emit("thinking", stage="expand", state="done",
                                text=f"引用图谱 1-hop 扩展：首轮被单篇垄断，沿引用关系补召 {len(_info.get('added_docs') or [])} 篇邻居论文（+{_info.get('added_hits', 0)} 条证据）")
-                elif _name == "page1_anchor":
-                    yield emit("thinking", stage="anchor", state="done",
-                               text=f"首页锚点保底：补入 {_info.get('docs', 0)} 篇论文首页摘要/署名（+{_info.get('added', 0)} 条）")
+                elif _name == "gap_fill":
+                    miss_str = "、".join(_info.get("missing") or [])
+                    yield emit("thinking", stage="gap_fill", state="done",
+                               text=f"缺口预检：首轮证据缺少「{miss_str}」，已并行补召 +{_info.get('added', 0)} 条证据")
             if not evidence:
                 yield emit("error", text="文献库中没有检索到相关内容")
                 yield emit("done", answer="没有检索到相关证据。", evidence=[], verify={})

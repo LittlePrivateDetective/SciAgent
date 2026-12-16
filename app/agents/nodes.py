@@ -561,6 +561,70 @@ def retrieve_evidence(
     return hits, k, kn, infos
 
 
+def prefill_missing_entities(
+    goal: str,
+    hits: list,
+    locked_ids: list[str],
+    user_locked_single: bool,
+) -> tuple[list, dict]:
+    """流式生成前缺口预检（0 额外 LLM 调用）。
+
+    仅在「部分主体实体已命中、但另一部分实体完全缺席首轮证据」时触发
+    （0 < len(gone) < len(all_entities)）：
+    - 正常问句（gone 为空）：0ms 额外开销；
+    - 全库不存在的纯拒答题（全部实体均缺席）：不浪费补检，直接交由拒答闸门；
+    - 对比/多跳漏掉另一方实体时：并行定向补召缺失实体片段并交错并入证据池。
+    """
+    if user_locked_single or not hits:
+        return hits, {}
+    from concurrent.futures import ThreadPoolExecutor
+    from app.agents.factcheck import absent_entities, question_entities
+
+    all_ents = question_entities(goal)
+    if len(all_ents) < 2:
+        return hits, {}
+    ev_dicts = [h.to_dict() if hasattr(h, "to_dict") else h for h in hits]
+    gone = absent_entities(goal, ev_dicts)
+    if not gone or len(gone) >= len(all_ents):
+        return hits, {}
+
+    targets = gone[:2]
+    scope_ids = None if (not user_locked_single) else (locked_ids or None)
+    with ThreadPoolExecutor(max_workers=len(targets)) as ex:
+        sub_lists = list(ex.map(
+            lambda ent: search_with_rerank(
+                f"{ent} {goal}", scope_ids, top_k=4, stitch_n=1,
+                multi=settings.retrieval_multi, raw_query=ent,
+            ),
+            targets,
+        ))
+    extra: list = []
+    seen_ex: set[str] = set()
+    for lst in sub_lists:
+        for h in lst:
+            if h.chunk_id not in seen_ex:
+                seen_ex.add(h.chunk_id)
+                extra.append(h)
+    if not extra:
+        return hits, {}
+
+    # 交错合并并去重，确保补召实体的片段进入前排
+    seen: set[str] = set()
+    merged: list = []
+    added = 0
+    for i in range(max(len(hits), len(extra))):
+        if i < len(hits) and hits[i].chunk_id not in seen:
+            seen.add(hits[i].chunk_id)
+            merged.append(hits[i])
+        if i < len(extra) and extra[i].chunk_id not in seen:
+            seen.add(extra[i].chunk_id)
+            merged.append(extra[i])
+            added += 1
+    if not added:
+        return hits, {}
+    return merged[: max(len(hits) + 4, 14)], {"missing": targets, "added": added}
+
+
 def node_retrieve(state: dict) -> dict:
     t0 = time.time()
     mode = state.get("mode", "qa")
