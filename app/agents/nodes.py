@@ -550,13 +550,58 @@ def retrieve_evidence(
                     merged_h.append(lst[idx_i])
         hits = merged_h[: k + kn]
     else:
-        hits = search_with_rerank(
-            expanded, locked_ids or None, top_k=k, stitch_n=kn,
-            multi=settings.retrieval_multi, raw_query=query,
-        )
-        hits, expand_info = _citation_expand_evidence(goal, expanded, hits, user_locked_single)
-        if expand_info:
-            infos.append(("citation_expand", expand_info))
+        if len(locked_ids) == 1:
+            from app.rag.toc_router import toc_guided_hits
+
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                f_main = ex.submit(
+                    search_with_rerank, expanded, locked_ids, k, kn,
+                    None, settings.retrieval_multi, query,
+                )
+                f_toc = ex.submit(toc_guided_hits, locked_ids[0], goal, expanded, top_k=4)
+                hits = f_main.result()
+                toc_hits, toc_info = f_toc.result()
+        else:
+            hits = search_with_rerank(
+                expanded, locked_ids or None, top_k=k, stitch_n=kn,
+                multi=settings.retrieval_multi, raw_query=query,
+            )
+            toc_hits, toc_info = [], {}
+            hits, expand_info = _citation_expand_evidence(goal, expanded, hits, user_locked_single)
+            if expand_info:
+                infos.append(("citation_expand", expand_info))
+            # 全局搜索若 80%+ 命中同一篇超长书（>=80 页），同样触发目录树定向补召
+            if hits and not is_cmp:
+                dc: dict[str, int] = {}
+                for h in hits:
+                    dc[h.doc_id] = dc.get(h.doc_id, 0) + 1
+                dom_id, dom_n = max(dc.items(), key=lambda kv: kv[1])
+                if dom_n / len(hits) >= 0.80:
+                    from app.rag.toc_router import toc_guided_hits
+                    toc_hits, toc_info = toc_guided_hits(dom_id, goal, expanded, top_k=4)
+
+        if toc_hits:
+            # 保留全局前 2 条高分命中 + 紧接交错并入目录树锁定的章节片段，去重保序
+            seen_t: set[str] = set()
+            fused: list = []
+            added_toc = 0
+            for h in hits[:2]:
+                if h.chunk_id not in seen_t:
+                    seen_t.add(h.chunk_id)
+                    fused.append(h)
+            for h in toc_hits:
+                if h.chunk_id not in seen_t:
+                    seen_t.add(h.chunk_id)
+                    fused.append(h)
+                    added_toc += 1
+            for h in hits[2:]:
+                if h.chunk_id not in seen_t:
+                    seen_t.add(h.chunk_id)
+                    fused.append(h)
+            if added_toc > 0:
+                hits = fused[: max(len(hits) + 3, 12)]
+                toc_info = {**toc_info, "added": added_toc}
+                infos.append(("toc_route", toc_info))
 
     return hits, k, kn, infos
 

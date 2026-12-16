@@ -2105,6 +2105,10 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
                     miss_str = "、".join(_info.get("missing") or [])
                     yield emit("thinking", stage="gap_fill", state="done",
                                text=f"缺口预检：首轮证据缺少「{miss_str}」，已并行补召 +{_info.get('added', 0)} 条证据")
+                elif _name == "toc_route":
+                    secs = " / ".join((_info.get("sections") or [])[:2])
+                    yield emit("thinking", stage="toc", state="done",
+                               text=f"目录树导航（{_info.get('doc_pages', 0)} 页）：锁定「{secs}」({_info.get('pages', '')})，定向补召 +{_info.get('added', 0)} 条章节片段")
             if not evidence:
                 yield emit("error", text="文献库中没有检索到相关内容")
                 yield emit("done", answer="没有检索到相关证据。", evidence=[], verify={})
