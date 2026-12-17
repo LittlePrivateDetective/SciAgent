@@ -3013,3 +3013,114 @@ body {
 .glass-slide-enter-from, .glass-slide-leave-to {
   opacity: 0; transform: translateY(-10px);
 }
+
+
+/* ============================================================================
+ * v3.0.1 · Apple Liquid Glass 物理级增强：SVG 光学折射 + 鼠标追踪镜面高光 + 菲涅尔边缘
+ * ============================================================================ */
+@supports (backdrop-filter: url(#apple-liquid-refract)) {
+  .topbar,
+  .topbar-nav,
+  .sys-capsule,
+  .user-capsule,
+  .pane-toggle,
+  .auth-card {
+    backdrop-filter: url(#apple-liquid-refract) blur(26px) saturate(150%) brightness(1.03);
+    -webkit-backdrop-filter: url(#apple-liquid-refract) blur(26px) saturate(150%) brightness(1.03);
+  }
+}
+
+/* 鼠标追踪镜面高光层（由 app.js 动态更新 --mx / --my） */
+.topbar,
+.panel,
+.doc-item,
+.topbar-nav,
+.sys-capsule,
+.user-capsule,
+.pane-toggle,
+.msg.assistant .bubble,
+.auth-card {
+  position: relative;
+  overflow: hidden;
+}
+/* 顶栏与弹窗需要溢出显示阴影或下拉，保持 visible，仅对内部卡片/按钮开 overflow:hidden */
+.topbar { overflow: visible; }
+
+.doc-item::after,
+.sys-capsule::after,
+.user-capsule::after,
+.pane-toggle::after,
+.msg.assistant .bubble::after,
+.auth-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  background: radial-gradient(
+    circle 150px at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(255, 255, 255, 0.24) 38%,
+    rgba(255, 255, 255, 0.0) 72%
+  );
+  transition: opacity .28s var(--spring);
+}
+.doc-item:hover::after,
+.sys-capsule:hover::after,
+.user-capsule:hover::after,
+.pane-toggle:hover::after,
+.msg.assistant .bubble:hover::after,
+.auth-card:hover::after {
+  opacity: 1;
+}
+
+/* 左侧文献条目：更细腻的液态透镜浮起 + 菲涅尔双高光边缘 + 按压回弹 */
+.doc-item {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.28) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.84);
+  box-shadow:
+    0 2px 8px rgba(15, 23, 42, 0.04),
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -1.5px 3px rgba(15, 23, 42, 0.05);
+  transition:
+    transform .28s var(--spring),
+    background .28s var(--spring),
+    box-shadow .28s var(--spring),
+    border-color .28s var(--spring);
+}
+.doc-item:hover {
+  transform: translateY(-1.5px) scale(1.012);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.82) 0%, rgba(255, 255, 255, 0.48) 100%);
+  border-color: rgba(255, 255, 255, 0.98);
+  box-shadow:
+    0 12px 26px -6px rgba(15, 23, 42, 0.12),
+    0 0 0 0.5px rgba(15, 23, 42, 0.07),
+    inset 0 2px 2px rgba(255, 255, 255, 1),
+    inset 0 -2px 5px rgba(15, 23, 42, 0.06);
+}
+.doc-item:active {
+  transform: translateY(0) scale(0.988);
+}
+.doc-item.active {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(248, 250, 252, 0.74) 100%);
+  border-color: rgba(255, 255, 255, 1);
+  box-shadow:
+    0 10px 24px -6px rgba(15, 23, 42, 0.13),
+    0 0 0 1px rgba(15, 23, 42, 0.10),
+    inset 0 2px 1px #fff,
+    inset 0 -1.5px 3px rgba(15, 23, 42, 0.05);
+}
+
+/* 顶栏胶囊与导航：按压微弹液态手感 */
+.pane-toggle:active,
+.sys-capsule:active,
+.user-capsule:active,
+.tnav-btn:active {
+  transform: scale(0.965);
+}
+.tnav-btn:hover:not(.on) {
+  background: rgba(255, 255, 255, 0.42);
+  color: #0f172a;
+}
