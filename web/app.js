@@ -75,6 +75,8 @@ const EXT = { mermaid: "mmd", dot: "gv", tikz: "tex", matplotlib: "py", latex: "
 let _topoChart = null;
 let _chartChart = null;   // 数据图表预览（自己画，不用 mermaid）
 let _outlineMindmap = null; // 论文框架思维导图 ECharts 实例
+let _chatWs = null;
+let _chatWsTimer = null;
 
 const CHART_PALETTES = {
   nature: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"],
@@ -395,6 +397,35 @@ const app = createApp({
         topology: { list: [], activeId: "" },
         chart: { list: [], activeId: "" },
       },
+      // 阶段 3：类抖音私信 & 研究分组群聊 + 通用富卡片转发
+      chat: {
+        open: false,
+        filter: "all",
+        rooms: [],
+        activeRoomId: "",
+        messages: [],
+        loadingMsgs: false,
+        draft: "",
+        sending: false,
+        totalUnread: 0,
+        addModal: false,
+        addMode: "friend",
+        friendRid: "",
+        groupName: "",
+        groupMembers: "",
+        joinCode: "",
+        submitting: false,
+      },
+      forward: {
+        open: false,
+        msgType: "",
+        badge: "",
+        title: "",
+        subtitle: "",
+        payload: null,
+        note: "",
+        sending: false,
+      },
       sel: { visible: false, loading: false, src: "", zh: "", title: "划词翻译", style: {}, truncated: false, dragging: false, x: 0, y: 0 },
       citePop: { visible: false, index: 0, page: 1, bbox: null, text: "", style: {}, x: 0, y: 0, cites: [], occ: 0 },
       // 悬停翻译（官方 1.3.3.1）：默认关，打开后鼠标停 0.4 秒译整句。
@@ -711,6 +742,14 @@ const app = createApp({
       const raw = (d.title || "").trim();
       if (raw) return raw;
       return String(d.filename || "").replace(/^[0-9a-f]{6,12}_/i, "");
+    },
+    filteredChatRooms() {
+      const f = this.chat.filter || "all";
+      if (f === "all") return this.chat.rooms || [];
+      return (this.chat.rooms || []).filter((r) => r.kind === f);
+    },
+    activeChatRoom() {
+      return (this.chat.rooms || []).find((r) => r.id === this.chat.activeRoomId) || null;
     },
   },
   mounted() {
@@ -5924,6 +5963,8 @@ const app = createApp({
         if (r && r.authenticated && r.user) {
           this.auth.user = r.user;
           if (this.ann) this.ann.author = r.user.nickname || r.user.username;
+          this.loadChatRooms();
+          this.connectChatWs();
         }
       } catch (_) {
         // ignore network hiccup on startup
@@ -5978,6 +6019,8 @@ const app = createApp({
         this.auth.user = r.user;
         this.auth.password = "";
         if (this.ann) this.ann.author = r.user.nickname || r.user.username;
+        this.loadChatRooms();
+        this.connectChatWs();
         if (isReg) {
           ElementPlus.ElMessage.success(`注册成功！已分配专属科研 ID：${r.user.research_id}`);
         } else {
@@ -5996,6 +6039,12 @@ const app = createApp({
         localStorage.removeItem("sciagent_auth_token");
         sessionStorage.removeItem("sciagent_auth_token");
       } catch (_) {}
+      this.disconnectChatWs();
+      this.chat.rooms = [];
+      this.chat.messages = [];
+      this.chat.activeRoomId = "";
+      this.chat.totalUnread = 0;
+      this.chat.open = false;
       this.auth.user = null;
       this.auth.profilePop = false;
       this.auth.editingNick = false;
@@ -6088,6 +6137,421 @@ const app = createApp({
         ElementPlus.ElMessage.error("保存配置失败");
       } finally {
         this.localCfg.testing = false;
+      }
+    },
+
+    /* ---------------- 阶段 3：类抖音私信 & 研究分组群聊 + WebSocket + 富卡片转发 ---------------- */
+    _authToken() {
+      try {
+        return localStorage.getItem("sciagent_auth_token")
+          || sessionStorage.getItem("sciagent_auth_token") || "";
+      } catch (_) {
+        return "";
+      }
+    },
+
+    connectChatWs() {
+      this.disconnectChatWs();
+      const tok = this._authToken();
+      if (!tok || !this.auth.user) return;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      try {
+        const ws = new WebSocket(`${proto}//${location.host}/ws/chat?token=${encodeURIComponent(tok)}`);
+        _chatWs = ws;
+        ws.onmessage = (ev) => {
+          if (ev.data === "pong") return;
+          let msg = null;
+          try { msg = JSON.parse(ev.data); } catch (_) { return; }
+          if (!msg) return;
+          if (msg.event === "new_message" && msg.message) {
+            if (this.chat.open && this.chat.activeRoomId === msg.room_id) {
+              const dup = this.chat.messages.some((x) => x.id === msg.message.id);
+              if (!dup) {
+                this.chat.messages.push(msg.message);
+                this.$nextTick(() => this._scrollChatBottom());
+              }
+              fetch(`/api/chat/rooms/${msg.room_id}/read`, { method: "POST" }).catch(() => {});
+            }
+            this.loadChatRooms();
+          } else if (msg.event === "room_updated") {
+            this.loadChatRooms();
+          }
+        };
+        ws.onclose = () => {
+          if (_chatWs === ws) _chatWs = null;
+          if (this.auth.user && !this.localOfflineUi) {
+            _chatWsTimer = setTimeout(() => this.connectChatWs(), 4000);
+          }
+        };
+      } catch (_) {}
+    },
+
+    disconnectChatWs() {
+      if (_chatWsTimer) { clearTimeout(_chatWsTimer); _chatWsTimer = null; }
+      if (_chatWs) {
+        try { _chatWs.close(); } catch (_) {}
+        _chatWs = null;
+      }
+    },
+
+    async openChatDrawer() {
+      if (this.localOfflineUi) {
+        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停云端协同消息，切回云端模式即可恢复");
+        return;
+      }
+      this.chat.open = true;
+      await this.loadChatRooms();
+      if (!this.chat.activeRoomId && this.chat.rooms.length) {
+        this.selectChatRoom(this.chat.rooms[0]);
+      }
+    },
+
+    async loadChatRooms() {
+      if (!this.auth.user) return;
+      try {
+        const r = await fetch("/api/chat/rooms").then((x) => x.json());
+        if (r && r.ok) {
+          this.chat.rooms = r.rooms || [];
+          this.chat.totalUnread = Number(r.total_unread) || 0;
+        }
+      } catch (_) {}
+    },
+
+    async selectChatRoom(rm) {
+      if (!rm) return;
+      this.chat.activeRoomId = rm.id;
+      this.chat.loadingMsgs = true;
+      try {
+        const r = await fetch(`/api/chat/rooms/${rm.id}/messages`).then((x) => x.json());
+        if (r && r.ok) {
+          this.chat.messages = r.messages || [];
+          rm.unread = 0;
+          this.chat.totalUnread = (this.chat.rooms || []).reduce((s, x) => s + (x.unread || 0), 0);
+          this.$nextTick(() => this._scrollChatBottom());
+        }
+      } finally {
+        this.chat.loadingMsgs = false;
+      }
+    },
+
+    _scrollChatBottom() {
+      const el = this.$refs.chatStreamEl;
+      if (el) el.scrollTop = el.scrollHeight;
+    },
+
+    async sendChatText() {
+      const txt = (this.chat.draft || "").trim();
+      if (!txt || !this.chat.activeRoomId || this.chat.sending) return;
+      this.chat.sending = true;
+      try {
+        const resp = await fetch(`/api/chat/rooms/${this.chat.activeRoomId}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ msg_type: "text", content: txt, payload: {} }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok && r.message) {
+          this.chat.draft = "";
+          if (!this.chat.messages.some((x) => x.id === r.message.id)) {
+            this.chat.messages.push(r.message);
+          }
+          this.$nextTick(() => this._scrollChatBottom());
+          this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "发送失败");
+        }
+      } finally {
+        this.chat.sending = false;
+      }
+    },
+
+    async submitAddFriend() {
+      const rid = (this.chat.friendRid || "").trim();
+      if (!rid) { ElementPlus.ElMessage.warning("请输入对方的科研 ID"); return; }
+      this.chat.submitting = true;
+      try {
+        const resp = await fetch("/api/chat/friends/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ research_id: rid }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          ElementPlus.ElMessage.error(r.detail || "添加好友失败");
+          return;
+        }
+        this.chat.friendRid = "";
+        this.chat.addModal = false;
+        await this.loadChatRooms();
+        if (r.room) this.selectChatRoom(r.room);
+        ElementPlus.ElMessage.success(`已添加好友：${r.friend.nickname}（${r.friend.research_id}）`);
+      } finally {
+        this.chat.submitting = false;
+      }
+    },
+
+    async submitCreateGroup() {
+      const name = (this.chat.groupName || "").trim();
+      if (!name) { ElementPlus.ElMessage.warning("请填写研究分组名称"); return; }
+      const members = (this.chat.groupMembers || "")
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      this.chat.submitting = true;
+      try {
+        const resp = await fetch("/api/chat/groups", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, member_research_ids: members }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          ElementPlus.ElMessage.error(r.detail || "创建研究分组失败");
+          return;
+        }
+        this.chat.groupName = "";
+        this.chat.groupMembers = "";
+        this.chat.addModal = false;
+        await this.loadChatRooms();
+        if (r.room) this.selectChatRoom(r.room);
+        ElementPlus.ElMessage.success(`已创建研究分组「${r.room.name}」，邀请码：${r.room.invite_code}`);
+      } finally {
+        this.chat.submitting = false;
+      }
+    },
+
+    async submitJoinGroup() {
+      const code = (this.chat.joinCode || "").trim();
+      if (!code) { ElementPlus.ElMessage.warning("请输入 6 位群邀请码"); return; }
+      this.chat.submitting = true;
+      try {
+        const resp = await fetch("/api/chat/groups/join", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invite_code: code }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          ElementPlus.ElMessage.error(r.detail || "加入分组失败");
+          return;
+        }
+        this.chat.joinCode = "";
+        this.chat.addModal = false;
+        await this.loadChatRooms();
+        if (r.room) this.selectChatRoom(r.room);
+        ElementPlus.ElMessage.success(`已加入研究分组「${r.room.name}」`);
+      } finally {
+        this.chat.submitting = false;
+      }
+    },
+
+    async promptInviteMember() {
+      if (!this.activeChatRoom) return;
+      try {
+        const { value } = await ElementPlus.ElMessageBox.prompt(
+          "输入要拉入分组的研究员科研 ID（如 SA-7K2M9Q4X）：",
+          `邀请成员加入「${this.activeChatRoom.name}」`,
+          { confirmButtonText: "邀请加入", cancelButtonText: "取消" }
+        );
+        const rid = (value || "").trim();
+        if (!rid) return;
+        const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}/invite`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ research_id: rid }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          ElementPlus.ElMessage.error(r.detail || "邀请失败");
+          return;
+        }
+        await this.loadChatRooms();
+        ElementPlus.ElMessage.success("已将该研究员拉入分组");
+      } catch (_) {}
+    },
+
+    async openForward(kind, ctx) {
+      if (this.localOfflineUi) {
+        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停转发，切回云端模式即可使用");
+        return;
+      }
+      await this.loadChatRooms();
+      this.forward.note = "";
+      const activeVerLabel = (tool) => {
+        const box = this.wVer[tool];
+        const v = box && (box.list || []).find((x) => x.id === box.activeId);
+        return v ? `v${v.version_num}` : "";
+      };
+
+      if (kind === "qa" && ctx && ctx.m) {
+        const m = ctx.m;
+        const idx = ctx.i;
+        let qText = "";
+        for (let k = idx - 1; k >= 0; k--) {
+          if (this.messages[k] && this.messages[k].role === "user") {
+            qText = this.messages[k].text || this.messages[k].rawText || "";
+            break;
+          }
+        }
+        // 收集本次检索涉及的全部文献（单篇当前文献或全库多篇检索结果）
+        const docIds = [];
+        const pushId = (id) => { if (id && !docIds.includes(id)) docIds.push(id); };
+        (m.evidence || []).forEach((ev) => pushId(ev.doc_id));
+        if (!docIds.length) {
+          this.docIdsFor().forEach(pushId);
+        }
+        if (!docIds.length && this.activeDoc) pushId(this.activeDoc.id);
+        const docsPreview = docIds.map((id) => {
+          const d = (this.docs || []).find((x) => x.id === id);
+          return { id, title: d ? (d.title || d.filename) : id, filename: d ? d.filename : "" };
+        });
+        const ans = (m.rawText || m._raw || "").trim();
+        const verdict = m.checks && m.checks.bad_numbers && !m.checks.bad_numbers.length
+          ? "100% 数值核验通过" : "";
+        this.forward.msgType = "qa_card";
+        this.forward.badge = "AI 科研问答";
+        this.forward.title = qText || "AI 科研问答结论";
+        this.forward.subtitle = `附 ${docsPreview.length} 篇检索文献（对方可直接下载 PDF）`;
+        this.forward.payload = { question: qText, answer: ans, verdict, docs: docsPreview, doc_ids: docIds };
+      } else if (kind === "outline" && this.wr.result) {
+        const r = this.wr.result;
+        const secNames = (r.sections || []).map((s) => s.name).join(" · ");
+        this.forward.msgType = "outline_card";
+        this.forward.badge = "论文框架";
+        this.forward.title = r.title || "论文框架草稿";
+        this.forward.subtitle = `${activeVerLabel("outline")} · ${secNames}`;
+        this.forward.payload = {
+          title: r.title, version_label: activeVerLabel("outline"),
+          summary: secNames + "\n" + ((r.sections && r.sections[0] && r.sections[0].text) || "").slice(0, 260),
+          copy_text: (r.exports && r.exports.markdown) || "",
+          result: r, idea: this.wr.idea, lang: this.wr.lang,
+        };
+      } else if (kind === "topology" && this.wv.topology) {
+        const t = this.wv.topology;
+        const ck = t.checks || {};
+        this.forward.msgType = "topology_card";
+        this.forward.badge = "系统架构图";
+        this.forward.title = t.title || "系统架构拓扑图";
+        this.forward.subtitle = `${activeVerLabel("topology")} · ${ck.node_count || 0} 节点 / ${ck.edge_count || 0} 连线`;
+        this.forward.payload = {
+          title: t.title, version_label: activeVerLabel("topology"),
+          summary: `${ck.group_count || 0} 层架构 · ${ck.node_count || 0} 节点 · 含 Mermaid / TikZ / DOT / Matplotlib 四套同源源码`,
+          copy_text: (t.codes && t.codes.mermaid) || "",
+          result: t, idea: this.wv.idea, lang: this.wv.tLang,
+        };
+      } else if (kind === "chart" && this.wv.chart) {
+        const c = this.wv.chart;
+        this.forward.msgType = "chart_card";
+        this.forward.badge = "数据图表";
+        this.forward.title = c.title || this.wv.cTitle || "实验数据图表";
+        this.forward.subtitle = `${activeVerLabel("chart")} · ${c.kind} · ${c.rows || 0} 行数据`;
+        this.forward.payload = {
+          title: c.title || this.wv.cTitle, version_label: activeVerLabel("chart"),
+          summary: (c.caption && c.caption.zh) || `${c.rows || 0} 行 × ${(c.columns || []).length} 列实验图表`,
+          copy_text: c.code || "",
+          result: c, csv: this.wv.csv, cKind: this.wv.cKind, cFmt: this.wv.cFmt, cTitle: this.wv.cTitle,
+        };
+      } else if (kind === "translate" && this.wt.out) {
+        this.forward.msgType = "translate_card";
+        this.forward.badge = "学术译英";
+        this.forward.title = "中译英学术润色稿";
+        this.forward.subtitle = `${(this.wt.out || "").length} 字符`;
+        this.forward.payload = {
+          title: "中译英学术润色稿",
+          summary: (this.wt.out || "").slice(0, 320),
+          copy_text: this.wt.out || "",
+          src: this.wt.src || "", out: this.wt.out || "",
+        };
+      } else if (kind === "annotation" && ctx) {
+        this.forward.msgType = "annotation_card";
+        this.forward.badge = "句级批注";
+        this.forward.title = `第 ${ctx.page || 1} 页阅读批注`;
+        this.forward.subtitle = (ctx.note || "").slice(0, 60);
+        this.forward.payload = {
+          doc_id: ctx.doc_id || (this.activeDoc && this.activeDoc.id) || "",
+          page: ctx.page || 1,
+          quote: ctx.quote || "",
+          note: ctx.note || "",
+          color: ctx.color || "yellow",
+        };
+      } else {
+        ElementPlus.ElMessage.warning("暂无可转发内容");
+        return;
+      }
+      this.forward.open = true;
+    },
+
+    async confirmForward(room) {
+      if (!room || this.forward.sending) return;
+      this.forward.sending = true;
+      try {
+        const resp = await fetch(`/api/chat/rooms/${room.id}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            msg_type: this.forward.msgType,
+            content: (this.forward.note || "").trim(),
+            payload: this.forward.payload || {},
+          }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          this.forward.open = false;
+          ElementPlus.ElMessage.success(`已转发到「${room.name}」`);
+          this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "转发失败");
+        }
+      } finally {
+        this.forward.sending = false;
+      }
+    },
+
+    async openDocByIdFromChat(docId, page) {
+      const d = (this.docs || []).find((x) => x.id === docId);
+      if (!d) {
+        ElementPlus.ElMessage.warning("该文献尚未在左侧列表中，可直接点「下载 PDF」保存到本地");
+        return;
+      }
+      this.chat.open = false;
+      this.centerView = "reader";
+      await this.openDoc(d);
+      if (page && Number(page) > 0) {
+        this.$nextTick(() => this.goPage(Number(page)));
+      }
+    },
+
+    async importCardToWrite(cm) {
+      const p = (cm && cm.payload) || {};
+      this.chat.open = false;
+      this.switchMainView("write");
+      if (cm.msg_type === "outline_card" && p.result) {
+        this.wr.tab = "outline";
+        this.wr.result = p.result;
+        if (p.idea) this.wr.idea = p.idea;
+        ElementPlus.ElMessage.success("已导入论文框架到写作台");
+      } else if (cm.msg_type === "topology_card" && p.result) {
+        this.wr.tab = "topology";
+        this.wv.topology = p.result;
+        if (p.idea) this.wv.idea = p.idea;
+        await this.$nextTick();
+        this.renderTopoActive();
+        ElementPlus.ElMessage.success("已导入系统架构图到写作台");
+      } else if (cm.msg_type === "chart_card" && p.result) {
+        this.wr.tab = "chart";
+        this.wv.chart = p.result;
+        if (p.csv) this.wv.csv = p.csv;
+        if (p.cKind) this.wv.cKind = p.cKind;
+        if (p.cFmt) this.wv.cFmt = p.cFmt;
+        if (p.cTitle) this.wv.cTitle = p.cTitle;
+        await this.$nextTick();
+        this.renderChartChart();
+        ElementPlus.ElMessage.success("已导入数据图表到写作台");
+      } else if (cm.msg_type === "translate_card") {
+        this.wr.tab = "translate";
+        if (p.src) this.wt.src = p.src;
+        if (p.out) this.wt.out = p.out;
+        ElementPlus.ElMessage.success("已导入译文到写作台");
       }
     },
 

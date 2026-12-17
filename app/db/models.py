@@ -406,3 +406,54 @@ class WriteVersion(Base):
             except Exception:
                 out["payload"] = {}
         return out
+
+
+class Friendship(Base):
+    """研究员双向好友关系（通过唯一科研 ID 添加）。"""
+
+    __tablename__ = "friendships"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    friend_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class ChatRoom(Base):
+    """类抖音私信会话 / 研究分组群聊。"""
+
+    __tablename__ = "chat_rooms"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("rm"))
+    kind: Mapped[str] = mapped_column(String(16), default="dm", index=True)  # dm / group
+    name: Mapped[str] = mapped_column(String(120), default="")
+    invite_code: Mapped[str] = mapped_column(String(16), default="", index=True)
+    owner_id: Mapped[str] = mapped_column(String(24), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
+class ChatMember(Base):
+    """会话成员与已读游标（用于计算实时未读角标）。"""
+
+    __tablename__ = "chat_members"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    room_id: Mapped[str] = mapped_column(ForeignKey("chat_rooms.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(16), default="member")  # owner / member
+    last_read_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+    joined_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class ChatMessage(Base):
+    """聊天消息与科研富卡片（支持纯文本、AI问答+文献清单、框架/架构/图表/译文/批注转发）。"""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("cm"))
+    room_id: Mapped[str] = mapped_column(ForeignKey("chat_rooms.id", ondelete="CASCADE"), index=True)
+    sender_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    msg_type: Mapped[str] = mapped_column(String(24), default="text")
+    content: Mapped[str] = mapped_column(Text, default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)

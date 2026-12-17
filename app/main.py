@@ -14,6 +14,7 @@ from starlette.middleware.gzip import GZipMiddleware
 
 from app.api.admin import router as admin_router
 from app.api.auth import auth_router
+from app.api.chat import chat_router
 from app.api.collab import collab_router
 from app.api.routes import router
 from app.api.write_versions import write_v3_router
@@ -99,6 +100,7 @@ app.add_middleware(RouteOverrideMiddleware)
 app.include_router(router)
 app.include_router(admin_router)
 app.include_router(auth_router)
+app.include_router(chat_router)
 app.include_router(collab_router)
 app.include_router(write_v3_router)
 

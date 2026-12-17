@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=101" />
+  <link rel="stylesheet" href="/static/style.css?v=102" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -191,6 +191,18 @@
           </div>
         </div>
       </el-popover>
+
+      <!-- 类抖音私信 & 研究分组消息入口（带实时未读红点；离线模式优雅置灰） -->
+      <button v-if="auth.user" type="button" class="pane-toggle msg-entry-btn"
+              :class="{ on: chat.open, 'offline-dim': localOfflineUi }"
+              :title="localOfflineUi ? '离线本地模式已暂停云端协同消息，切回云端即可恢复' : '打开私信与研究分组群聊'"
+              @click="openChatDrawer">
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6.5l-3 2.2v-2.2h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"/></svg>
+        <span>消息</span>
+        <span v-if="chat.totalUnread > 0 && !localOfflineUi" class="msg-unread-dot">
+          {{ chat.totalUnread > 99 ? '99+' : chat.totalUnread }}
+        </span>
+      </button>
 
       <!-- 当前登录用户胶囊 + 专属科研 ID 名片 -->
       <el-popover v-if="auth.user" v-model:visible="auth.profilePop" placement="bottom-end" :width="278" trigger="click" popper-class="sys-pop liquid-pop">
@@ -761,6 +773,7 @@
                   <el-button size="small" plain @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
                   <el-button size="small" plain @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
                   <el-button size="small" plain @click="sendOutlineToTranslate">送去译英 →</el-button>
+                  <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('outline')">转发</el-button>
                   <el-button size="small" type="primary" class="write-flow-btn" @click="sendOutlineToTopology">
                     生成架构图 →
                   </el-button>
@@ -970,6 +983,7 @@
                     <div class="viz-acts">
                       <el-button v-if="wViz.topoView === 'mermaid'" size="small" plain @click="downloadTopoSvg">下载 SVG</el-button>
                       <el-button size="small" plain @click="downloadTopoPng">下载 PNG</el-button>
+                      <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('topology')">转发</el-button>
                     </div>
                   </div>
                   <div v-show="wViz.topoView === 'mermaid'" class="mermaid-stage" v-html="wv.svg || '<div class=mermaid-loading>正在渲染高清矢量架构图…</div>'"></div>
@@ -1125,8 +1139,12 @@
                         <el-switch v-if="wv.chart.kind === 'bar'" v-model="wViz.chartStack" size="small" active-text="堆叠" @change="renderChartChart()"></el-switch>
                         <el-switch v-if="wv.chart.kind === 'line'" v-model="wViz.chartSmooth" size="small" active-text="平滑" @change="renderChartChart()"></el-switch>
                         <el-button size="small" plain @click="downloadChartPng">下载 PNG</el-button>
+                        <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('chart')">转发</el-button>
                       </template>
-                      <span class="viz-note" v-else>{{ fmtHint(wv.chart.format) }}</span>
+                      <template v-else>
+                        <span class="viz-note">{{ fmtHint(wv.chart.format) }}</span>
+                        <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('chart')">转发</el-button>
+                      </template>
                     </div>
                   </div>
                   <div class="viz-prev" v-if="wv.chart.kind === 'table'"
@@ -1241,6 +1259,7 @@
                 <div class="viz-acts">
                   <el-button size="small" plain @click="copyText(wt.out, '英文译文')">复制英文</el-button>
                   <el-button size="small" plain @click="downloadText(wt.out, 'translated_en', 'markdown')">下载 .md</el-button>
+                  <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('translate')">转发</el-button>
                 </div>
               </div>
               <div class="write-sec-text wt-en-prose" v-html="mdToHtml(wt.out)"></div>
@@ -1368,6 +1387,9 @@
             <div v-if="m.meta || (m.role === 'assistant' && m.rawText)" class="msg-meta">
               <span>{{ m.meta }}</span>
               <span v-if="m.role === 'assistant' && (m.rawText || m._raw) && !loading" class="msg-acts">
+                <button type="button" class="msg-copy" :disabled="localOfflineUi"
+                        :title="localOfflineUi ? '离线模式已暂停转发' : '转发问答与检索文献清单到好友或研究分组'"
+                        @click.stop="openForward('qa', { m, i })">转发</button>
                 <button type="button" class="msg-copy" title="生成免登录只读验证分享链接"
                         @click.stop="shareMessage(m, i)">分享</button>
                 <button type="button" class="msg-copy" title="复制回答"
@@ -1984,6 +2006,7 @@
           <div class="ann-card-acts">
             <button type="button" class="ann-act" @click="ann.replyTo = (ann.replyTo === a.id ? '' : a.id)">回复</button>
             <button type="button" class="ann-act" @click="askFromAnnotation(a)">结合批注问 AI →</button>
+            <button type="button" class="ann-act" :disabled="localOfflineUi" @click="openForward('annotation', a)">转发到群聊</button>
           </div>
           <div v-if="a.replies && a.replies.length" class="ann-replies">
             <div v-for="rep in a.replies" :key="rep.id" class="ann-rep">
@@ -2003,6 +2026,209 @@
     </div>
   </el-drawer>
 
+  <!-- 类抖音私信 & 研究分组群聊抽屉（实时 WebSocket + 科研富卡片 + 检索文献一键下载） -->
+  <el-drawer v-model="chat.open" title="科研消息 · 私信与研究分组" size="min(880px, 96vw)" append-to-body>
+    <div class="chat-shell">
+      <!-- 左侧会话列表 -->
+      <aside class="chat-side">
+        <div class="chat-side-acts">
+          <button type="button" class="chat-act-pill" @click="chat.addMode = 'friend'; chat.addModal = true">＋ 加好友</button>
+          <button type="button" class="chat-act-pill" @click="chat.addMode = 'group'; chat.addModal = true">＋ 研究分组</button>
+        </div>
+        <div class="chat-filter-row">
+          <button type="button" class="cf-tab" :class="{ on: chat.filter === 'all' }" @click="chat.filter = 'all'">全部</button>
+          <button type="button" class="cf-tab" :class="{ on: chat.filter === 'dm' }" @click="chat.filter = 'dm'">私信</button>
+          <button type="button" class="cf-tab" :class="{ on: chat.filter === 'group' }" @click="chat.filter = 'group'">研究分组</button>
+        </div>
+        <div class="chat-room-list">
+          <div v-if="!filteredChatRooms.length" class="chat-empty-side">
+            暂无会话<br/>点上方「＋ 加好友」输入对方科研 ID，或建一个研究分组开始协作。
+          </div>
+          <div v-for="rm in filteredChatRooms" :key="rm.id" class="chat-room-item"
+               :class="{ on: chat.activeRoomId === rm.id }" @click="selectChatRoom(rm)">
+            <span class="cr-av" :class="{ group: rm.kind === 'group' }" :style="{ background: rm.kind === 'group' ? '#2563eb' : (rm.avatar_color || '#2563eb') }">
+              {{ rm.kind === 'group' ? '组' : (rm.name || '友').slice(0, 1).toUpperCase() }}
+            </span>
+            <div class="cr-meta">
+              <div class="cr-top">
+                <span class="cr-name">{{ rm.name }}</span>
+                <span class="cr-time">{{ rm.last_time }}</span>
+              </div>
+              <div class="cr-bot">
+                <span class="cr-prev">{{ rm.last_preview }}</span>
+                <span v-if="rm.unread > 0" class="cr-badge">{{ rm.unread > 99 ? '99+' : rm.unread }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧聊天流 -->
+      <section class="chat-main">
+        <div v-if="!activeChatRoom" class="chat-empty-main">
+          <div class="ce-icon">💬</div>
+          <div class="ce-t">选择左侧好友或研究分组开始协同</div>
+          <div class="ce-s">支持转发 AI 问答（附全部检索文献 PDF 一键下载）、论文框架、架构图、数据图表、译文与句级批注。</div>
+        </div>
+        <template v-else>
+          <header class="chat-main-head">
+            <div class="cmh-left">
+              <strong class="cmh-name">{{ activeChatRoom.name }}</strong>
+              <span v-if="activeChatRoom.kind === 'group'" class="cmh-sub">
+                {{ activeChatRoom.member_count }} 位研究员
+              </span>
+              <span v-else-if="activeChatRoom.peer" class="cmh-sub">
+                {{ activeChatRoom.peer.research_id }} · {{ activeChatRoom.peer.online ? '在线' : '离线' }}
+              </span>
+            </div>
+            <div class="cmh-right" v-if="activeChatRoom.kind === 'group'">
+              <button type="button" class="cmh-code" title="点击复制 6 位群邀请码"
+                      @click="copyText(activeChatRoom.invite_code, '群邀请码')">
+                邀请码 {{ activeChatRoom.invite_code }}
+              </button>
+              <button type="button" class="cmh-invite" @click="promptInviteMember">＋ 拉人</button>
+            </div>
+          </header>
+
+          <div ref="chatStreamEl" class="chat-stream">
+            <div v-if="chat.loadingMsgs" class="chat-empty-side">加载消息中…</div>
+            <div v-else-if="!chat.messages.length" class="chat-empty-side">
+              还没有消息，发送文字或在工作台点「转发」把研究成果丢进来！
+            </div>
+            <div v-for="cm in chat.messages" :key="cm.id" class="cm-row"
+                 :class="{ mine: auth.user && cm.sender_id === auth.user.id }">
+              <span class="cm-av" :style="{ background: (cm.sender && cm.sender.avatar_color) || '#2563eb' }"
+                    :title="cm.sender ? (cm.sender.nickname + ' · ' + cm.sender.research_id) : ''">
+                {{ ((cm.sender && cm.sender.nickname) || 'U').slice(0, 1).toUpperCase() }}
+              </span>
+              <div class="cm-col">
+                <div class="cm-who">
+                  <span>{{ (cm.sender && cm.sender.nickname) || '研究员' }}</span>
+                  <small>{{ cm.time_short }}</small>
+                </div>
+
+                <!-- 1. 纯文本消息 -->
+                <div v-if="cm.msg_type === 'text'" class="cm-text-bub">{{ cm.content }}</div>
+
+                <!-- 2. AI 问答富卡片（含正文 + 检索文献完整清单 + 一键下载 PDF） -->
+                <div v-else-if="cm.msg_type === 'qa_card'" class="rcard rcard-qa">
+                  <div class="rcard-head">
+                    <span class="rcard-tag qa">AI 科研问答</span>
+                    <span v-if="cm.payload && cm.payload.verdict" class="rcard-verdict">{{ cm.payload.verdict }}</span>
+                  </div>
+                  <div class="rcard-q" v-if="cm.payload && cm.payload.question">Q：{{ cm.payload.question }}</div>
+                  <div class="rcard-note" v-if="cm.content">附言：{{ cm.content }}</div>
+                  <div class="rcard-ans">{{ (cm.payload && cm.payload.answer) || '' }}</div>
+                  <div class="rcard-docs" v-if="cm.payload && cm.payload.docs && cm.payload.docs.length">
+                    <div class="rcard-docs-t">检索文献清单（{{ cm.payload.docs.length }} 篇 · 支持一键下载）</div>
+                    <div v-for="d in cm.payload.docs" :key="d.id" class="rcard-doc-row">
+                      <span class="rcard-doc-name" :title="d.title || d.filename">{{ d.title || d.filename }}</span>
+                      <div class="rcard-doc-acts">
+                        <a class="rcard-dl-btn" :href="d.download_url || ('/api/documents/' + d.id + '/download')" download>下载 PDF</a>
+                        <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(d.id)">阅读</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- 3. 写作成果富卡片（框架 / 架构图 / 数据图表 / 译文） -->
+                <div v-else-if="cm.msg_type === 'outline_card' || cm.msg_type === 'topology_card' || cm.msg_type === 'chart_card' || cm.msg_type === 'translate_card'"
+                     class="rcard rcard-write">
+                  <div class="rcard-head">
+                    <span class="rcard-tag write">
+                      {{ cm.msg_type === 'outline_card' ? '论文框架' : (cm.msg_type === 'topology_card' ? '系统架构图' : (cm.msg_type === 'chart_card' ? '数据图表' : '学术译英')) }}
+                    </span>
+                    <span v-if="cm.payload && cm.payload.version_label" class="rcard-ver">{{ cm.payload.version_label }}</span>
+                  </div>
+                  <div class="rcard-q">{{ (cm.payload && cm.payload.title) || '科研写作成果' }}</div>
+                  <div class="rcard-note" v-if="cm.content">附言：{{ cm.content }}</div>
+                  <div class="rcard-ans">{{ (cm.payload && cm.payload.summary) || '' }}</div>
+                  <div class="rcard-foot">
+                    <button type="button" class="rcard-open-btn" @click="importCardToWrite(cm)">导入我的写作台 →</button>
+                    <button type="button" class="rcard-open-btn" @click="copyText((cm.payload && cm.payload.copy_text) || (cm.payload && cm.payload.summary) || '', '卡片内容')">复制内容</button>
+                  </div>
+                </div>
+
+                <!-- 4. 句级批注卡片 -->
+                <div v-else-if="cm.msg_type === 'annotation_card'" class="rcard rcard-ann">
+                  <div class="rcard-head">
+                    <span class="rcard-tag ann">句级批注</span>
+                    <span class="rcard-ver">第 {{ (cm.payload && cm.payload.page) || 1 }} 页</span>
+                  </div>
+                  <div class="rcard-quote" v-if="cm.payload && cm.payload.quote">“{{ cm.payload.quote }}”</div>
+                  <div class="rcard-ans">{{ (cm.payload && cm.payload.note) || cm.content }}</div>
+                  <div class="rcard-foot" v-if="cm.payload && cm.payload.doc_id">
+                    <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(cm.payload.doc_id, cm.payload.page)">跳转该页阅读 →</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <footer class="chat-composer-bar">
+            <el-input v-model="chat.draft" size="small" placeholder="输入讨论消息，Enter 发送…"
+                      @keydown.enter.prevent="sendChatText"></el-input>
+            <el-button size="small" type="primary" :loading="chat.sending" @click="sendChatText">发送</el-button>
+          </footer>
+        </template>
+      </section>
+    </div>
+  </el-drawer>
+
+  <!-- 加好友 / 创建研究分组 / 邀请码进群弹窗 -->
+  <el-dialog v-model="chat.addModal" :title="chat.addMode === 'friend' ? '按科研 ID 添加好友' : '创建或加入研究分组'" width="420px" append-to-body>
+    <div v-if="chat.addMode === 'friend'" class="chat-modal-body">
+      <p class="cm-tip">输入对方顶栏名片里的 8 位科研 ID（如 <code>SA-7K2M9Q4X</code>）即可直接建立私信会话。</p>
+      <el-input v-model.trim="chat.friendRid" placeholder="输入对方科研 ID 或账号名" @keydown.enter.prevent="submitAddFriend"></el-input>
+      <div class="cm-modal-acts">
+        <el-button size="small" @click="chat.addModal = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="chat.submitting" @click="submitAddFriend">添加并发起私信</el-button>
+      </div>
+    </div>
+    <div v-else class="chat-modal-body">
+      <div class="cm-sec">
+        <div class="cm-sec-t">新建研究分组（课题组素材沉淀群）</div>
+        <el-input v-model.trim="chat.groupName" placeholder="分组名称，如：多模态 RAG 小组"></el-input>
+        <el-input v-model.trim="chat.groupMembers" placeholder="可选：初始成员科研 ID（多个用逗号隔开）"></el-input>
+        <el-button size="small" type="primary" :loading="chat.submitting" @click="submitCreateGroup">创建研究分组</el-button>
+      </div>
+      <div class="cm-sec cm-sec-div">
+        <div class="cm-sec-t">或通过 6 位邀请码加入已有分组</div>
+        <div class="cm-join-row">
+          <el-input v-model.trim="chat.joinCode" placeholder="输入 6 位群邀请码" @keydown.enter.prevent="submitJoinGroup"></el-input>
+          <el-button size="small" plain :loading="chat.submitting" @click="submitJoinGroup">加入分组</el-button>
+        </div>
+      </div>
+    </div>
+  </el-dialog>
+
+  <!-- 通用「转发到私信 / 研究分组」弹窗 -->
+  <el-dialog v-model="forward.open" title="转发科研成果到私信 / 研究分组" width="460px" append-to-body>
+    <div class="fwd-body">
+      <div class="fwd-preview">
+        <span class="rcard-tag qa">{{ forward.badge }}</span>
+        <div class="fwd-title">{{ forward.title }}</div>
+        <div class="fwd-sub" v-if="forward.subtitle">{{ forward.subtitle }}</div>
+      </div>
+      <el-input v-model="forward.note" size="small" placeholder="给好友/群友留一句附言（选填）…"></el-input>
+      <div class="fwd-rooms-t">选择发送目标（点击即刻实时送达）：</div>
+      <div v-if="!chat.rooms.length" class="chat-empty-side">
+        还没有好友或研究分组，先点顶栏「消息」添加好友或建群吧！
+      </div>
+      <div v-else class="fwd-room-list">
+        <button v-for="rm in chat.rooms" :key="rm.id" type="button" class="fwd-room-btn"
+                :disabled="forward.sending" @click="confirmForward(rm)">
+          <span class="cr-av sm" :style="{ background: rm.kind === 'group' ? '#2563eb' : (rm.avatar_color || '#2563eb') }">
+            {{ rm.kind === 'group' ? '组' : (rm.name || '友').slice(0, 1).toUpperCase() }}
+          </span>
+          <span class="fwd-rname">{{ rm.name }}</span>
+          <small class="fwd-rkind">{{ rm.kind === 'group' ? ('研究分组 · ' + rm.member_count + '人') : '私信' }}</small>
+          <span class="fwd-go">发送 →</span>
+        </button>
+      </div>
+    </div>
+  </el-dialog>
+
   <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
        为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
        阅读器的横向滚动，实际操作起来比切换更难用。 -->
@@ -2019,6 +2245,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=112"></script>
+<script defer src="/static/app.js?v=113"></script>
 </body>
 </html>
