@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=89" />
+  <link rel="stylesheet" href="/static/style.css?v=90" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -293,6 +293,10 @@
           <div class="viewer-tools">
             <template v-if="centerView === 'reader'">
               <el-button size="small" text :class="{ 'is-on': showTree }" @click="toggleTree">目录</el-button>
+              <el-button size="small" text :class="{ 'is-on': ann.open }" @click="openAnnotations"
+                         title="课题组共享句级批注与讨论">
+                批注<span v-if="ann.items.length" class="ann-cnt">{{ ann.items.length }}</span>
+              </el-button>
               <el-switch v-model="hover.on" size="small" active-text="悬停译"
                          class="hover-switch" @change="saveHoverPref"
                          title="鼠标在正文上停留 0.4 秒，自动翻译所在整句"></el-switch>
@@ -1064,9 +1068,12 @@
           <div class="bubble">
             <div v-if="m.meta || (m.role === 'assistant' && m.rawText)" class="msg-meta">
               <span>{{ m.meta }}</span>
-              <button v-if="m.role === 'assistant' && (m.rawText || m._raw) && !loading"
-                      type="button" class="msg-copy" title="复制回答"
-                      @click.stop="copyText(m.rawText || m._raw, '回答')">复制</button>
+              <span v-if="m.role === 'assistant' && (m.rawText || m._raw) && !loading" class="msg-acts">
+                <button type="button" class="msg-copy" title="生成免登录只读验证分享链接"
+                        @click.stop="shareMessage(m, i)">分享</button>
+                <button type="button" class="msg-copy" title="复制回答"
+                        @click.stop="copyText(m.rawText || m._raw, '回答')">复制</button>
+              </span>
             </div>
             <div v-if="m.thinking && m.thinking.length" class="think-timeline">
               <div v-for="(t,j) in m.thinking" :key="j" class="think-step"
@@ -1515,6 +1522,7 @@
         <el-button size="small" type="primary" :loading="sel.loading"
                    @click="translateSelection">翻译这段</el-button>
         <el-button size="small" plain @click="askAboutSelection">问 AI</el-button>
+        <el-button size="small" plain @click="annotateSelection">加批注</el-button>
       </div>
       <template v-else>
         <div class="sel-src">{{ sel.src.length > 110 ? sel.src.slice(0, 110) + '…' : sel.src }}</div>
@@ -1522,7 +1530,8 @@
         <div class="sel-foot">
           <span v-if="sel.truncated">文本较长，仅译前 4000 字符</span>
           <span v-else class="sel-tip">拖动标题栏可移开</span>
-          <el-button size="small" text class="sel-ask-btn" @click="askAboutSelection">结合全文问 AI →</el-button>
+          <el-button size="small" text class="sel-ask-btn" @click="annotateSelection">加批注</el-button>
+          <el-button size="small" text class="sel-ask-btn" @click="askAboutSelection">问 AI →</el-button>
         </div>
       </template>
     </div>
@@ -1652,6 +1661,65 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=106"></script>
+  <!-- 课题组共享句级锚点批注抽屉 -->
+  <el-drawer v-model="ann.open" title="课题组共享批注 · Reading Group" size="420px" :with-header="true">
+    <div class="ann-drawer">
+      <div class="ann-form">
+        <div class="ann-form-row">
+          <el-input v-model="ann.author" size="small" class="ann-author-in" placeholder="署名（如：张师兄 / 导师）"
+                    @change="saveAnnAuthor"></el-input>
+          <div class="ann-colors">
+            <button v-for="c in ['yellow','blue','green','rose']" :key="c" type="button"
+                    class="ann-cdot" :class="[c, { on: ann.color === c }]" @click="ann.color = c"></button>
+          </div>
+          <span class="ann-pg-tag">p{{ ann.page || page }}</span>
+        </div>
+        <div v-if="ann.quote" class="ann-quote-prev" :class="ann.color">
+          <span>“{{ ann.quote.slice(0, 180) }}{{ ann.quote.length > 180 ? '…' : '' }}”</span>
+          <button type="button" class="ann-qclear" @click="ann.quote = ''">×</button>
+        </div>
+        <el-input v-model="ann.note" type="textarea" :rows="2" resize="none"
+                  placeholder="写下你的批注、质疑或组会讨论要点…"></el-input>
+        <div class="ann-form-foot">
+          <span class="ann-tip">在原文划词点「加批注」可自动附带句级摘录</span>
+          <el-button size="small" type="primary" :loading="ann.saving" :disabled="!activeDoc || !ann.note.trim()"
+                     @click="submitAnnotation()">发布批注</el-button>
+        </div>
+      </div>
+
+      <div class="ann-list">
+        <div v-if="!ann.items.length" class="empty">这篇文献还没有共享批注，划词或直接写一条开启讨论</div>
+        <div v-for="a in ann.items" :key="a.id" class="ann-card" :class="'c-' + a.color">
+          <div class="ann-card-head">
+            <span class="ann-who">{{ a.author }}</span>
+            <span class="ann-time">{{ a.created_at }}</span>
+            <button type="button" class="ann-pg-btn" @click="jumpToAnnotation(a)" title="跳到原文对应页与摘录">p{{ a.page }} ▸</button>
+            <button type="button" class="ann-del" title="删除批注" @click="deleteAnnotation(a.id)">×</button>
+          </div>
+          <div v-if="a.quote" class="ann-card-quote" @click="jumpToAnnotation(a)">“{{ a.quote }}”</div>
+          <div class="ann-card-note">{{ a.note }}</div>
+          <div class="ann-card-acts">
+            <button type="button" class="ann-act" @click="ann.replyTo = (ann.replyTo === a.id ? '' : a.id)">回复</button>
+            <button type="button" class="ann-act" @click="askFromAnnotation(a)">结合批注问 AI →</button>
+          </div>
+          <div v-if="a.replies && a.replies.length" class="ann-replies">
+            <div v-for="rep in a.replies" :key="rep.id" class="ann-rep">
+              <div class="ann-rep-h"><b>{{ rep.author }}</b> · {{ rep.created_at }}
+                <button type="button" class="ann-del" @click="deleteAnnotation(rep.id)">×</button>
+              </div>
+              <div class="ann-rep-t">{{ rep.note }}</div>
+            </div>
+          </div>
+          <div v-if="ann.replyTo === a.id" class="ann-reply-box">
+            <el-input v-model="ann.replyText" size="small" placeholder="回复这条批注…"
+                      @keydown.enter.prevent="submitAnnotation(a.id)"></el-input>
+            <el-button size="small" type="primary" :loading="ann.saving" @click="submitAnnotation(a.id)">发送</el-button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </el-drawer>
+
+<script defer src="/static/app.js?v=107"></script>
 </body>
 </html>

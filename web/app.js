@@ -335,6 +335,12 @@ const app = createApp({
       sysPop: false,
       leftMorePop: false,
       chatMorePop: false,
+      // 课题组共享句级锚点批注
+      ann: {
+        open: false, loading: false, saving: false, items: [],
+        author: (function () { try { return localStorage.getItem("sciagent.author") || "研究员"; } catch (e) { return "研究员"; } })(),
+        page: 1, quote: "", note: "", color: "yellow", replyTo: "", replyText: "",
+      },
       // 全界面阅读字号 / 视图缩放（%）
       writeZoom: 100,
       chatZoom: 100,
@@ -1363,6 +1369,7 @@ const app = createApp({
       this.failedPages = {};
       this.bi.segs = [];
       this.bi.loaded = 0;
+      this.loadAnnotations(d.id);
       this.bi.docId = d.id;
       this.sel.visible = false;
       this.citePop.visible = false;
@@ -3618,6 +3625,148 @@ const app = createApp({
         this.rightReadPref = this.rightCollapsed;
       }
       this._resizeCanvases();
+    },
+
+    /* ---------------- 课题组共享批注 & 可验证问答分享 ---------------- */
+    saveAnnAuthor() {
+      try { localStorage.setItem("sciagent.author", (this.ann.author || "").trim() || "研究员"); } catch (e) {}
+    },
+
+    async loadAnnotations(docId) {
+      const id = docId || this.activeDocId;
+      if (!id) { this.ann.items = []; return; }
+      this.ann.loading = true;
+      try {
+        const r = await fetch(`/api/documents/${encodeURIComponent(id)}/annotations`).then((x) => x.json());
+        if (id === this.activeDocId) this.ann.items = r.items || [];
+      } catch (e) {
+        this.ann.items = [];
+      } finally {
+        this.ann.loading = false;
+      }
+    },
+
+    openAnnotations() {
+      this.ann.page = this.page || 1;
+      this.ann.open = true;
+      this.loadAnnotations();
+    },
+
+    annotateSelection() {
+      const txt = (this.sel.src || "").trim();
+      this.sel.visible = false;
+      this.ann.page = this.page || 1;
+      this.ann.quote = txt.slice(0, 600);
+      this.ann.open = true;
+      this.loadAnnotations();
+    },
+
+    async submitAnnotation(parentId = "") {
+      if (!this.activeDocId) return;
+      const note = (parentId ? this.ann.replyText : this.ann.note).trim();
+      if (!note) return;
+      this.saveAnnAuthor();
+      this.ann.saving = true;
+      try {
+        const r = await fetch(`/api/documents/${encodeURIComponent(this.activeDocId)}/annotations`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            page: parentId ? (this.page || 1) : (this.ann.page || this.page || 1),
+            quote: parentId ? "" : this.ann.quote,
+            note,
+            author: (this.ann.author || "").trim() || "研究员",
+            color: this.ann.color || "yellow",
+            parent_id: parentId || "",
+          }),
+        }).then((x) => x.json());
+        if (r.detail) throw new Error(r.detail);
+        if (parentId) {
+          this.ann.replyText = "";
+          this.ann.replyTo = "";
+        } else {
+          this.ann.note = "";
+          this.ann.quote = "";
+        }
+        await this.loadAnnotations(this.activeDocId);
+        ElementPlus.ElMessage.success(parentId ? "已发布回复" : "已发布共享批注");
+      } catch (e) {
+        ElementPlus.ElMessage.error("发布批注失败：" + e);
+      } finally {
+        this.ann.saving = false;
+      }
+    },
+
+    async deleteAnnotation(annId) {
+      try {
+        await fetch(`/api/annotations/${encodeURIComponent(annId)}`, { method: "DELETE" });
+        await this.loadAnnotations(this.activeDocId);
+      } catch (e) {
+        ElementPlus.ElMessage.error("删除失败：" + e);
+      }
+    },
+
+    async jumpToAnnotation(a) {
+      this.ann.open = false;
+      this.centerView = "reader";
+      this.rightCollapsed = this.rightReadPref;
+      await this.jump({
+        page: a.page || 1,
+        bbox: [0, 0, 0, 0],
+        doc_id: this.activeDocId,
+        text: a.quote || "",
+        focus: a.quote ? [a.quote] : null,
+      });
+    },
+
+    askFromAnnotation(a) {
+      this.ann.open = false;
+      this.rightCollapsed = false;
+      this.rightReadPref = false;
+      const q = a.quote
+        ? `针对第 ${a.page} 页原文「${a.quote.slice(0, 140)}」，有批注讨论：“${a.note}”。请结合论文上下文核实并深入分析。`
+        : `针对第 ${a.page} 页批注：“${a.note}”，请结合论文原文核实并解答。`;
+      this.ask(q);
+    },
+
+    async shareMessage(m, idx) {
+      let q = "";
+      for (let k = idx - 1; k >= 0; k--) {
+        if (this.messages[k] && this.messages[k].role === "user") {
+          q = this.messages[k].rawText || this.messages[k].text || "";
+          break;
+        }
+      }
+      q = q || "SciAgent 科研问答分享";
+      const ans = m.rawText || m._raw || "";
+      if (!ans) return;
+      try {
+        const r = await fetch("/api/share", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            question: q,
+            answer: ans,
+            author: (this.ann.author || "").trim() || "研究员",
+            meta: m.meta || "",
+            doc_title: this.activeDoc ? (this.activeDoc.title || this.activeDoc.filename || "") : "",
+            verify: m.verify || {},
+            evidence: m.evidence || [],
+          }),
+        }).then((x) => x.json());
+        if (!r.url) throw new Error(r.detail || "生成失败");
+        const fullUrl = location.origin + r.url;
+        this.copyText(fullUrl, "只读分享链接");
+        ElementPlus.ElNotification({
+          title: "已生成可验证问答分享链接",
+          message: `链接已复制到剪贴板：${fullUrl}`,
+          type: "success",
+          duration: 5000,
+          onClick: () => window.open(fullUrl, "_blank", "noopener"),
+        });
+      } catch (e) {
+        ElementPlus.ElMessage.error("生成分享链接失败：" + e);
+      }
     },
 
     /* ---------------- 引用图谱 ---------------- */

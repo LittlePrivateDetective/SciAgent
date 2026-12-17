@@ -13,6 +13,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.middleware.gzip import GZipMiddleware
 
 from app.api.admin import router as admin_router
+from app.api.collab import collab_router
 from app.api.routes import router
 from app.core.config import BASE_DIR, settings
 from app.core.guard import GuardMiddleware
@@ -95,6 +96,7 @@ app.add_middleware(RouteOverrideMiddleware)
 
 app.include_router(router)
 app.include_router(admin_router)
+app.include_router(collab_router)
 
 WEB_DIR = BASE_DIR / "web"
 

@@ -304,3 +304,31 @@ class AppSetting(Base):
     value: Mapped[str] = mapped_column(Text, default="")      # JSON 编码，保留类型
     actor: Mapped[str] = mapped_column(String(64), default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
+class DocAnnotation(Base):
+    """课题组共享句级锚点批注：挂在具体论文与页码上，支持多人署名与嵌套回复。"""
+
+    __tablename__ = "doc_annotations"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("an"))
+    doc_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    page: Mapped[int] = mapped_column(Integer, default=1)
+    quote: Mapped[str] = mapped_column(Text, default="")
+    note: Mapped[str] = mapped_column(Text, default="")
+    author: Mapped[str] = mapped_column(String(64), default="研究员")
+    color: Mapped[str] = mapped_column(String(16), default="yellow")
+    parent_id: Mapped[str] = mapped_column(String(24), default="", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
+class SharedSnapshot(Base):
+    """可验证问答只读分享快照：免登录短链，供同门与评审直接查看结论、核验徽标与原文证据。"""
+
+    __tablename__ = "shared_snapshots"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("sh"))
+    title: Mapped[str] = mapped_column(String(255), default="")
+    author: Mapped[str] = mapped_column(String(64), default="研究员")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
