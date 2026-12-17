@@ -3405,3 +3405,133 @@ body {
 .el-switch__core .el-switch__action {
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22), inset 0 1px 0 #fff;
 }
+
+
+/* ============================================================================
+ * v3.0.4 · 真正全站按钮 / 标签页 / 快捷胶囊统一液态玻璃（零遗漏）
+ * ============================================================================ */
+
+/* A. 写作 01-04 标签栏（.wtabs-inline / .wtab）与 Element Tabs（发现弹窗等） */
+.wtabs-inline {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.50), rgba(235, 244, 255, 0.34)) !important;
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  border-radius: 999px !important;
+  padding: 3px !important;
+  box-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.05),
+    0 4px 14px rgba(15, 23, 42, 0.05),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.85) !important;
+}
+.wtab {
+  border-radius: 999px !important;
+  border: 1px solid transparent !important;
+  background: transparent !important;
+  color: #475569 !important;
+  transition: transform .22s var(--spring), background .22s var(--spring), box-shadow .22s var(--spring), color .22s var(--spring) !important;
+}
+.wtab:hover:not(.on) {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.74), rgba(240, 247, 255, 0.48)) !important;
+  border-color: rgba(255, 255, 255, 0.90) !important;
+  color: #0f172a !important;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06), inset 0 1.5px 0 #fff !important;
+}
+.wtab.on {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(238, 246, 255, 0.84)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.98) !important;
+  color: #1d4ed8 !important;
+  box-shadow:
+    0 6px 16px rgba(37, 99, 235, 0.16),
+    0 0 0 0.5px rgba(37, 99, 235, 0.12),
+    inset 0 1.5px 0 #fff !important;
+}
+.wtab:active { transform: scale(0.97); }
+
+/* Element Plus Tabs（论文发现等弹窗内标签页） */
+.el-tabs__header .el-tabs__item {
+  border-radius: 999px;
+  padding: 0 14px !important;
+  margin-right: 6px;
+  transition: all .22s var(--spring);
+}
+.el-tabs__header .el-tabs__item:hover {
+  background: rgba(255, 255, 255, 0.65);
+}
+.el-tabs__header .el-tabs__item.is-active {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.96), rgba(238, 246, 255, 0.82));
+  color: #1d4ed8 !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.14), inset 0 1px 0 #fff;
+}
+
+/* B. 全站兜底：所有 Element Plus 按钮 + 快捷提示胶囊 + 筛选/复制/操作按钮统一液态玻璃 */
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.is-link),
+.we-chip,
+.ceg-chip,
+.ceg-all-back,
+.whist-fbtn,
+.whist-clear,
+.sess-trigger,
+.sess-pop-act,
+.msg-copy,
+.msg-del,
+.sel-ask-btn,
+.sel-del,
+.right-expand-tab,
+.offline-ribbon-btn,
+.ollama-btn.ghost,
+.mnav-btn {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(240, 247, 255, 0.48) 100%) !important;
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.90) !important;
+  border-radius: 999px !important;
+  color: #1e293b !important;
+  box-shadow:
+    0 3px 10px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.04) !important;
+  transition: transform .22s var(--spring), background .22s var(--spring), box-shadow .22s var(--spring), color .22s var(--spring) !important;
+}
+.el-button:not(.el-button--primary):not(.el-button--danger):not(.is-link):hover:not(:disabled),
+.we-chip:hover,
+.ceg-chip:hover,
+.ceg-all-back:hover,
+.whist-fbtn:hover,
+.whist-clear:hover,
+.sess-trigger:hover,
+.sess-pop-act:hover,
+.msg-copy:hover,
+.sel-ask-btn:hover,
+.right-expand-tab:hover,
+.offline-ribbon-btn:hover,
+.ollama-btn.ghost:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(235, 245, 255, 0.76) 100%) !important;
+  border-color: rgba(255, 255, 255, 1) !important;
+  color: #1d4ed8 !important;
+  box-shadow:
+    0 8px 18px -4px rgba(15, 23, 42, 0.11),
+    0 0 0 0.5px rgba(37, 99, 235, 0.16),
+    inset 0 1.5px 0 #fff !important;
+}
+.whist-fbtn.on,
+.mnav-btn.on {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(238, 246, 255, 0.84)) !important;
+  color: #1d4ed8 !important;
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.16), inset 0 1.5px 0 #fff !important;
+}
+/* 危险删除按钮保持柔和红玻璃 */
+.el-button--danger:not(.is-link),
+.msg-del:hover,
+.sel-del:hover {
+  background: linear-gradient(155deg, rgba(254, 226, 226, 0.88), rgba(254, 202, 202, 0.68)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.85) !important;
+  color: #dc2626 !important;
+  border-radius: 999px !important;
+  box-shadow: 0 4px 12px rgba(220, 38, 38, 0.14), inset 0 1px 0 #fff !important;
+}
+/* 写作快捷提示卡片圆角保持温和（多行文本用 14px 更自然） */
+.we-chip, .ceg-chip { border-radius: 14px !important; }
