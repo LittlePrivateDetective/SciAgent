@@ -370,3 +370,39 @@ class UserSession(Base):
     remember_me: Mapped[int] = mapped_column(Integer, default=1)
     expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
+
+
+class WriteVersion(Base):
+    """写作助手版本历史快照：覆盖论文框架 / 架构图 / 数据图表，支持无损回退。"""
+
+    __tablename__ = "write_versions"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("wv"))
+    user_id: Mapped[str] = mapped_column(String(24), default="default", index=True)
+    tool_type: Mapped[str] = mapped_column(String(24), index=True)       # outline / topology / chart
+    session_key: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    version_num: Mapped[int] = mapped_column(Integer, default=1)
+    instruction: Mapped[str] = mapped_column(String(300), default="初稿生成")
+    title: Mapped[str] = mapped_column(String(255), default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+    def to_dict(self, include_payload: bool = True) -> dict:
+        import json
+
+        out = {
+            "id": self.id,
+            "user_id": self.user_id,
+            "tool_type": self.tool_type,
+            "session_key": self.session_key,
+            "version_num": self.version_num,
+            "instruction": self.instruction or "初稿生成",
+            "title": self.title or "",
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else "",
+        }
+        if include_payload:
+            try:
+                out["payload"] = json.loads(self.payload_json or "{}")
+            except Exception:
+                out["payload"] = {}
+        return out

@@ -74,6 +74,20 @@ const EXT = { mermaid: "mmd", dot: "gv", tikz: "tex", matplotlib: "py", latex: "
 // 它持有 canvas 与大量内部对象，进响应式代理后每次 setOption 都会被深拷贝一遍。
 let _topoChart = null;
 let _chartChart = null;   // 数据图表预览（自己画，不用 mermaid）
+let _outlineMindmap = null; // 论文框架思维导图 ECharts 实例
+
+const CHART_PALETTES = {
+  nature: ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"],
+  ieee: ["#1d4ed8", "#0284c7", "#0f766e", "#4f46e5", "#64748b", "#38bdf8"],
+  science: ["#3B4992", "#EE0000", "#008B45", "#631879", "#008280", "#BB0021"],
+  morandi: ["#5c7cfa", "#e5989b", "#6b9080", "#b5838d", "#e9c46a", "#84a59d"],
+};
+const TOPO_THEMES = {
+  ieee: { primaryColor: "#eef5ff", primaryTextColor: "#1e3a8a", primaryBorderColor: "#3b82f6", lineColor: "#2563eb", secondaryColor: "#f8fafc", tertiaryColor: "#eff6ff" },
+  nature: { primaryColor: "#ecfdf5", primaryTextColor: "#064e3b", primaryBorderColor: "#10b981", lineColor: "#059669", secondaryColor: "#f0fdf4", tertiaryColor: "#d1fae5" },
+  slate: { primaryColor: "#f8fafc", primaryTextColor: "#0f172a", primaryBorderColor: "#64748b", lineColor: "#475569", secondaryColor: "#f1f5f9", tertiaryColor: "#e2e8f0" },
+  violet: { primaryColor: "#f5f3ff", primaryTextColor: "#4c1d95", primaryBorderColor: "#8b5cf6", lineColor: "#7c3aed", secondaryColor: "#faf5ff", tertiaryColor: "#ede9fe" },
+};
 
 /* ---------- 重型库按需加载 ----------
    mermaid 3.18 MB + echarts 0.98 MB，只在"流程图/图表/写作"面板用到。
@@ -361,8 +375,25 @@ const app = createApp({
         csv: "",
         cKind: "bar", cFmt: "mermaid", cTitle: "实验结果",
         cLoading: false, cError: "", chart: null, chartSvg: "", chartStale: false,
+        cRefine: "", cRLoading: false,
         docTables: [], docTablesDocId: "", docTablesLoading: false, pickedTable: "",
         sampleCsv: "Model,BLEU,Params\nTransformer,28.4,65\nBERT,34.5,110\nGPT-3,41.0,175",
+      },
+      // 阶段 2：写作高可视化配置 & 持久化版本历史（v1 -> v2 -> v3 无损回退）
+      wViz: {
+        outlineView: "tree",
+        collapsedSecs: {},
+        topoView: "mermaid",
+        topoTheme: "ieee",
+        chartPalette: "nature",
+        chartLabels: true,
+        chartStack: false,
+        chartSmooth: true,
+      },
+      wVer: {
+        outline: { list: [], activeId: "" },
+        topology: { list: [], activeId: "" },
+        chart: { list: [], activeId: "" },
       },
       sel: { visible: false, loading: false, src: "", zh: "", title: "划词翻译", style: {}, truncated: false, dragging: false, x: 0, y: 0 },
       citePop: { visible: false, index: 0, page: 1, bbox: null, text: "", style: {}, x: 0, y: 0, cites: [], occ: 0 },
@@ -4098,8 +4129,12 @@ const app = createApp({
     switchWriteTab(tab) {
       this.wr.tab = tab;
       this.saveWriteSessions();
+      if (tab === "outline" || tab === "topology" || tab === "chart") {
+        this.loadWriteVersions(tab);
+      }
       this.$nextTick(() => {
-        if (tab === "topology" && this.wv.topology) this.renderTopoChart();
+        if (tab === "outline" && this.wr.result && this.wViz.outlineView === "mindmap") this.renderOutlineMindmap();
+        if (tab === "topology" && this.wv.topology) this.renderTopoActive();
         if (tab === "chart" && this.wv.chart && this.wv.chart.kind !== "table") this.renderChartChart();
       });
     },
@@ -4207,6 +4242,12 @@ const app = createApp({
             { idea, lang: this.wr.lang || "en", result: r }
           );
           this.saveWriteSessions();
+          this.saveWriteVersion("outline", "初稿生成", r.title || idea, {
+            idea, lang: this.wr.lang || "en", result: r,
+          });
+          if (this.wViz.outlineView === "mindmap") {
+            this.$nextTick(() => this.renderOutlineMindmap());
+          }
         }
       } catch (e) {
         this.wr.error = "请求失败，请检查服务是否在运行";
@@ -4253,7 +4294,13 @@ const app = createApp({
             { idea: r.idea || this.wr.idea, lang: r.lang || this.wr.lang, result: r }
           );
           this.saveWriteSessions();
-          ElementPlus.ElMessage.success("局部精修完成，引用已同步校验");
+          this.saveWriteVersion("outline", inst, r.title || cur.title, {
+            idea: r.idea || this.wr.idea, lang: r.lang || this.wr.lang, result: r,
+          });
+          if (this.wViz.outlineView === "mindmap") {
+            this.$nextTick(() => this.renderOutlineMindmap());
+          }
+          ElementPlus.ElMessage.success("局部精修完成，已自动留存新版本");
         }
       } catch (e) {
         ElementPlus.ElMessage.error("精修请求失败：" + e);
@@ -4346,8 +4393,11 @@ const app = createApp({
             { idea, lang: this.wv.tLang || "zh", result: r }
           );
           this.saveWriteSessions();
+          this.saveWriteVersion("topology", "初稿生成", r.title || idea, {
+            idea, lang: this.wv.tLang || "zh", result: r,
+          });
           await this.$nextTick();
-          this.renderTopoChart();
+          this.renderTopoActive();
         }
       } catch (e) {
         this.wv.tError = "请求失败，请检查服务是否在运行";
@@ -4383,8 +4433,11 @@ const app = createApp({
             { idea: this.wv.idea, lang: this.wv.tLang || "zh", result: r }
           );
           this.saveWriteSessions();
+          this.saveWriteVersion("topology", "从论文提取初稿", r.title || this.activeDoc.title, {
+            idea: this.wv.idea, lang: this.wv.tLang || "zh", result: r,
+          });
           await this.$nextTick();
-          this.renderTopoChart();
+          this.renderTopoActive();
         }
       } catch (e) {
         this.wv.tError = "请求失败，请检查服务是否在运行";
@@ -4435,9 +4488,12 @@ const app = createApp({
             { idea: body.idea, lang: this.wv.tLang || "zh", result: r }
           );
           this.saveWriteSessions();
+          this.saveWriteVersion("topology", instruction, r.title || cur.title, {
+            idea: body.idea, lang: this.wv.tLang || "zh", result: r,
+          });
           await this.$nextTick();
-          this.renderTopoChart();
-          ElementPlus.ElMessage.success("已按指令微调架构图");
+          this.renderTopoActive();
+          ElementPlus.ElMessage.success("已按指令微调架构图并留存新版本");
         }
       } catch (e) {
         this.wv.tError = "请求失败，请检查服务是否在运行";
@@ -4719,6 +4775,9 @@ const app = createApp({
             { csv, cKind: this.wv.cKind, cFmt: this.wv.cFmt, cTitle: this.wv.cTitle, result: r }
           );
           this.saveWriteSessions();
+          this.saveWriteVersion("chart", "初稿生成", r.title || (this.wv.cTitle || "实验结果"), {
+            csv, cKind: this.wv.cKind, cFmt: this.wv.cFmt, cTitle: this.wv.cTitle, result: r,
+          });
           await this.$nextTick();
           this.renderChartChart();
         }
@@ -4767,8 +4826,7 @@ const app = createApp({
         return Number.isFinite(n) ? n : 0;
       };
 
-      // 雷达：角度轴 = CSV 第一列（方法），每条多边形 = 一个指标——与导出的
-      // TikZ polaraxis 完全同一套语义，预览和代码不能各画各的。
+      const palette = CHART_PALETTES[this.wViz.chartPalette] || CHART_PALETTES.nature;
       if (c.kind === "radar") {
         const cols = Object.keys(rows);
         if (!cols.length || !labels.length) return;
@@ -4777,30 +4835,31 @@ const app = createApp({
         const maxOf = cols.map((k) => Math.max(...(rows[k] || []).map(num), 1));
         const spread = Math.max(...maxOf) / Math.max(Math.min(...maxOf), 1);
         _chartChart.setOption({
+          color: palette,
           animationDuration: 320,
           title: {
             text: c.title || "", left: "center", top: 4,
             subtext: spread > 8 ? "各指标量纲差异较大，形状仅供示意" : "",
-            textStyle: { fontSize: 13, fontWeight: 600, color: "#3a4150" },
+            textStyle: { fontSize: 13.5, fontWeight: 600, color: "#1e293b" },
             subtextStyle: { fontSize: 11, color: "#b26a2f" },
           },
           tooltip: {},
-          legend: { bottom: 0, textStyle: { fontSize: 11, color: "#6b7280" } },
+          legend: { bottom: 0, textStyle: { fontSize: 11.5, color: "#475569" } },
           radar: {
             center: ["50%", "54%"], radius: "60%",
             indicator: labels.map((l) => ({ name: l, max: Math.ceil(top) })),
-            axisName: { fontSize: 11, color: "#50596a" },
-            splitLine: { lineStyle: { color: "#e6ebf3" } },
-            splitArea: { areaStyle: { color: ["#fbfcfe", "#f4f7fb"] } },
+            axisName: { fontSize: 11.5, color: "#334155", fontWeight: 500 },
+            splitLine: { lineStyle: { color: "#e2e8f0" } },
+            splitArea: { areaStyle: { color: ["#ffffff", "#f8fafc"] } },
           },
           series: [{
             type: "radar",
-            symbolSize: 4,
+            symbolSize: 5,
             data: cols.map((k) => ({
               name: k,
               value: labels.map((_, i) => num((rows[k] || [])[i])),
-              areaStyle: { opacity: 0.06 },
-              lineStyle: { width: 1.4 },
+              areaStyle: { opacity: 0.14 },
+              lineStyle: { width: 2 },
             })),
           }],
         }, true);
@@ -4808,7 +4867,6 @@ const app = createApp({
       }
 
       const kind = c.kind === "line" ? "line" : "bar";
-      // 过滤纯文字备注列（如 Note: fast/slow），避免在柱状/折线预览里画成全 0 柱子
       const valKeys = Object.keys(rows).filter((k) =>
         (rows[k] || []).some((v) => /[-+]?\d+(?:\.\d+)?/.test(String(v == null ? "" : v)))
       );
@@ -4816,26 +4874,30 @@ const app = createApp({
       const series = plotKeys.map((name) => ({
         name,
         type: kind,
-        smooth: kind === "line",
+        smooth: kind === "line" ? !!this.wViz.chartSmooth : false,
+        stack: kind === "bar" && this.wViz.chartStack ? "total" : undefined,
         symbolSize: 7,
-        barMaxWidth: 46,
+        barMaxWidth: 44,
+        itemStyle: kind === "bar" ? { borderRadius: this.wViz.chartStack ? 0 : [6, 6, 0, 0] } : undefined,
+        areaStyle: kind === "line" ? { opacity: 0.08 } : undefined,
+        lineStyle: kind === "line" ? { width: 2.4 } : undefined,
         data: (rows[name] || []).map(num),
-        label: { show: labels.length <= 6, position: "top", fontSize: 10, color: "#50596a" },
+        label: { show: !!this.wViz.chartLabels, position: this.wViz.chartStack ? "inside" : "top", fontSize: 10.5, color: "#334155" },
       }));
       const hasNeg = series.some((s) => s.data.some((v) => v < 0));
       _chartChart.setOption({
+        color: palette,
         animationDuration: 320,
-        grid: { left: 52, right: 20, top: 46, bottom: 36 },
+        grid: { left: 52, right: 20, top: 50, bottom: 38 },
         title: { text: c.title || "", left: "center", top: 4,
-                 textStyle: { fontSize: 13, fontWeight: 600, color: "#3a4150" } },
+                 textStyle: { fontSize: 13.5, fontWeight: 600, color: "#1e293b" } },
         tooltip: { trigger: "axis" },
-        legend: { top: 26, textStyle: { fontSize: 11, color: "#6b7280" } },
+        legend: { top: 26, textStyle: { fontSize: 11.5, color: "#475569" } },
         xAxis: { type: "category", data: labels,
-                 axisLabel: { fontSize: 11, color: "#6b7280" },
-                 axisLine: { lineStyle: { color: "#d8dee8" } } },
-        // 全非负时纵轴从 0 起（防放大差异），存在负数时自适应下界（防裁切负柱）
-        yAxis: { type: "value", min: hasNeg ? null : 0, axisLabel: { fontSize: 11, color: "#6b7280" },
-                 splitLine: { lineStyle: { color: "#eef1f5" } } },
+                 axisLabel: { fontSize: 11.5, color: "#475569" },
+                 axisLine: { lineStyle: { color: "#cbd5e1" } } },
+        yAxis: { type: "value", min: hasNeg ? null : 0, axisLabel: { fontSize: 11.5, color: "#475569" },
+                 splitLine: { lineStyle: { color: "#e2e8f0", type: "dashed" } } },
         series,
       }, true);
     },
@@ -5554,6 +5616,301 @@ const app = createApp({
         this.page = 1;
       }
       this._resizeCanvases();
+    },
+
+    /* ---------------- 阶段 2：写作助手高可视化 + 版本历史无损回退 + 对话迭代 ---------------- */
+    writeSessionKey() {
+      return this.activeWriteSessionId || "default";
+    },
+
+    async loadWriteVersions(tool) {
+      try {
+        const sk = encodeURIComponent(this.writeSessionKey());
+        const r = await fetch(`/api/write/versions?tool_type=${tool}&session_key=${sk}`).then((x) => x.json());
+        if (r && r.ok && Array.isArray(r.versions)) {
+          this.wVer[tool].list = r.versions;
+          if (r.versions.length && !this.wVer[tool].activeId) {
+            this.wVer[tool].activeId = r.versions[r.versions.length - 1].id;
+          }
+        }
+      } catch (_) {}
+    },
+
+    async saveWriteVersion(tool, instruction, title, payload) {
+      try {
+        const resp = await fetch("/api/write/versions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tool_type: tool,
+            session_key: this.writeSessionKey(),
+            instruction: instruction || "初稿生成",
+            title: title || "",
+            payload: payload || {},
+          }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok && r.version) {
+          this.wVer[tool].list.push(r.version);
+          this.wVer[tool].activeId = r.version.id;
+        }
+      } catch (_) {}
+    },
+
+    isViewingOldVersion(tool) {
+      const box = this.wVer[tool];
+      if (!box || box.list.length < 2 || !box.activeId) return false;
+      return box.activeId !== box.list[box.list.length - 1].id;
+    },
+
+    async previewWriteVersion(tool, v) {
+      if (!v || !v.payload) return;
+      this.wVer[tool].activeId = v.id;
+      const p = v.payload;
+      if (tool === "outline" && p.result) {
+        this.wr.result = p.result;
+        if (p.idea) this.wr.idea = p.idea;
+        if (this.wViz.outlineView === "mindmap") {
+          await this.$nextTick();
+          this.renderOutlineMindmap();
+        }
+      } else if (tool === "topology" && p.result) {
+        this.wv.topology = p.result;
+        await this.$nextTick();
+        this.renderTopoActive();
+      } else if (tool === "chart" && p.result) {
+        this.wv.chart = p.result;
+        if (p.csv) this.wv.csv = p.csv;
+        if (p.cKind) this.wv.cKind = p.cKind;
+        if (p.cFmt) this.wv.cFmt = p.cFmt;
+        if (p.cTitle) this.wv.cTitle = p.cTitle;
+        await this.$nextTick();
+        this.renderChartChart();
+      }
+    },
+
+    async rollbackWriteVersion(tool) {
+      const box = this.wVer[tool];
+      const v = (box && box.list || []).find((x) => x.id === box.activeId);
+      if (!v) return;
+      await this.saveWriteVersion(tool, `回退恢复自 v${v.version_num}`, v.title, v.payload);
+      this.saveWriteSessions();
+      ElementPlus.ElMessage.success(`已无损回退至 v${v.version_num}（历史版本全部保留）`);
+    },
+
+    outlineBullets(text) {
+      const raw = String(text || "").trim();
+      if (!raw) return [];
+      const parts = raw
+        .split(/(?:\n+|(?<=[。！？.!?])\s+)/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 2);
+      return parts.length ? parts.slice(0, 6) : [raw];
+    },
+
+    toggleOutlineNode(key) {
+      this.wViz.collapsedSecs = {
+        ...this.wViz.collapsedSecs,
+        [key]: !this.wViz.collapsedSecs[key],
+      };
+    },
+
+    focusOutlineRefine(secKey) {
+      this.wr.refineSec = secKey || "all";
+      this.$nextTick(() => {
+        const inp = this.$refs.outlineRefineInp;
+        if (inp && inp.focus) inp.focus();
+      });
+    },
+
+    quickRefineOutline(inst, sec) {
+      this.wr.refineSec = sec || "all";
+      this.wr.refineInst = inst;
+      this.refineOutline();
+    },
+
+    onOutlineViewChange() {
+      if (this.wViz.outlineView === "mindmap") {
+        this.$nextTick(() => this.renderOutlineMindmap());
+      }
+    },
+
+    renderOutlineMindmap(retry = 0) {
+      const res = this.wr.result;
+      const el = this.$refs.outlineMindmap;
+      if (!res || !el) return;
+      if (!window.echarts) {
+        ensureEcharts().then((ok) => { if (ok) this.renderOutlineMindmap(retry); });
+        return;
+      }
+      const availW = el.clientWidth;
+      if (availW < 40) {
+        if (retry < 6) setTimeout(() => this.renderOutlineMindmap(retry + 1), 80);
+        return;
+      }
+      if (_outlineMindmap && _outlineMindmap.getDom() !== el) {
+        _outlineMindmap.dispose();
+        _outlineMindmap = null;
+      }
+      if (!_outlineMindmap) _outlineMindmap = window.echarts.init(el, null, { renderer: "canvas", width: availW });
+      else _outlineMindmap.resize({ width: availW });
+
+      const treeData = {
+        name: (res.title || "论文框架").slice(0, 32),
+        itemStyle: { color: "#1d4ed8", borderColor: "#1d4ed8" },
+        label: { backgroundColor: "#eff6ff", borderColor: "#93c5fd", borderWidth: 1, borderRadius: 8, padding: [6, 10], color: "#1e3a8a", fontWeight: 600 },
+        children: (res.sections || []).map((s, idx) => ({
+          name: `${String(idx + 1).padStart(2, "0")} ${s.name}`,
+          itemStyle: { color: "#0a84ff", borderColor: "#0a84ff" },
+          label: { backgroundColor: "#ffffff", borderColor: "#cbd5e1", borderWidth: 1, borderRadius: 8, padding: [5, 9], color: "#0f172a", fontWeight: 600 },
+          children: this.outlineBullets(s.text).slice(0, 3).map((b) => ({
+            name: b.replace(/\s+/g, " ").slice(0, 34) + (b.length > 34 ? "…" : ""),
+            itemStyle: { color: "#64748b", borderColor: "#94a3b8" },
+            label: { color: "#475569", fontSize: 11.5 },
+          })),
+        })),
+      };
+      _outlineMindmap.setOption({
+        tooltip: { trigger: "item", triggerOn: "mousemove" },
+        series: [{
+          type: "tree",
+          data: [treeData],
+          top: "4%", left: "16%", bottom: "4%", right: "24%",
+          symbolSize: 8,
+          roam: true,
+          expandAndCollapse: true,
+          initialTreeDepth: 2,
+          lineStyle: { color: "#94a3b8", width: 1.5, curveness: 0.45 },
+          label: { position: "left", verticalAlign: "middle", align: "right", fontSize: 12 },
+          leaves: { label: { position: "right", verticalAlign: "middle", align: "left" } },
+          animationDuration: 360,
+        }],
+      }, true);
+    },
+
+    downloadMindmapPng() {
+      this.downloadCanvasPng(_outlineMindmap, "paper_mindmap");
+    },
+
+    async renderTopoActive() {
+      if (!this.wv.topology) return;
+      if (this.wViz.topoView === "mermaid") {
+        await this.renderTopoMermaid();
+      } else {
+        await this.$nextTick();
+        this.renderTopoChart();
+      }
+    },
+
+    async renderTopoMermaid() {
+      const topo = this.wv.topology;
+      const code = topo && topo.codes && topo.codes.mermaid;
+      if (!code) {
+        this.wViz.topoView = "echarts";
+        this.renderTopoChart();
+        return;
+      }
+      const ok = await ensureMermaid();
+      if (!ok || !window.mermaid) {
+        this.wViz.topoView = "echarts";
+        this.renderTopoChart();
+        return;
+      }
+      try {
+        const themeVars = TOPO_THEMES[this.wViz.topoTheme] || TOPO_THEMES.ieee;
+        window.mermaid.initialize({
+          startOnLoad: false,
+          theme: "base",
+          themeVariables: { fontFamily: "-apple-system, Microsoft YaHei, sans-serif", fontSize: "13px", ...themeVars },
+          securityLevel: "loose",
+          flowchart: { htmlLabels: true, useMaxWidth: true, curve: "basis", padding: 14 },
+        });
+        const id = "mmd_topo_" + Date.now();
+        const rendered = await window.mermaid.render(id, code);
+        this.wv.svg = rendered && rendered.svg ? rendered.svg : "";
+      } catch (e) {
+        console.warn("Mermaid 渲染回退 ECharts:", e);
+        this.wViz.topoView = "echarts";
+        this.$nextTick(() => this.renderTopoChart());
+      }
+    },
+
+    downloadTopoSvg() {
+      if (!this.wv.svg) {
+        ElementPlus.ElMessage.warning("SVG 尚未渲染完成");
+        return;
+      }
+      const blob = new Blob([this.wv.svg], { type: "image/svg+xml;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "architecture.svg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    },
+
+    quickRefineTopo(inst) {
+      this.wv.refine = inst;
+      this.refineTopology();
+    },
+
+    quickRefineChart(inst) {
+      this.wv.cRefine = inst;
+      this.refineChart();
+    },
+
+    async refineChart() {
+      const inst = (this.wv.cRefine || "").trim();
+      if (inst.length < 2) {
+        ElementPlus.ElMessage.warning("请输入图表修改意见，例如：改成折线图按降序排列");
+        return;
+      }
+      const csv = (this.wv.csv || "").trim();
+      if (!csv || this.wv.cRLoading || this.wv.cLoading) return;
+      this.wv.cRLoading = true;
+      this.wv.cError = "";
+      try {
+        const r = await fetch("/api/write/chart/refine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            csv,
+            kind: this.wv.cKind,
+            format: this.wv.cFmt,
+            title: (this.wv.cTitle || "").trim() || "实验结果",
+            instruction: inst,
+          }),
+        }).then((x) => x.json());
+        if (!r.ok) {
+          ElementPlus.ElMessage.error(r.error || r.detail || "图表修改失败");
+        } else {
+          if (r.refined_csv) this.wv.csv = r.refined_csv;
+          if (r.kind) this.wv.cKind = r.kind;
+          if (r.format) this.wv.cFmt = r.format;
+          if (r.title) this.wv.cTitle = r.title;
+          const hints = r.visual_hints || {};
+          if (hints.palette) this.wViz.chartPalette = hints.palette;
+          if (typeof hints.showLabels === "boolean") this.wViz.chartLabels = hints.showLabels;
+          if (typeof hints.smooth === "boolean") this.wViz.chartSmooth = hints.smooth;
+          if (typeof hints.stack === "boolean") this.wViz.chartStack = hints.stack;
+          this.wv.chart = r;
+          this.wv.cRefine = "";
+          this.wv.chartStale = false;
+          this.saveWriteSessions();
+          this.saveWriteVersion("chart", inst, r.title || this.wv.cTitle, {
+            csv: this.wv.csv, cKind: this.wv.cKind, cFmt: this.wv.cFmt, cTitle: this.wv.cTitle, result: r,
+          });
+          await this.$nextTick();
+          this.renderChartChart();
+          ElementPlus.ElMessage.success("图表已按指令重新生成并留存新版本");
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("图表修改请求失败");
+      } finally {
+        this.wv.cRLoading = false;
+      }
     },
 
     /* ---------------- v3.0 账号认证与云端/本地 Ollama 平滑切换 ---------------- */

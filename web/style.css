@@ -3547,3 +3547,105 @@ body {
 }
 /* 写作快捷提示卡片圆角保持温和（多行文本用 14px 更自然） */
 .we-chip, .ceg-chip { border-radius: 14px !important; }
+
+
+/* ============================================================================
+ * 阶段 2 · 写作助手高可视化 + 版本历史时间轴 + 底部自然语言迭代修改栏
+ * ============================================================================ */
+.ver-bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding: 8px 12px; margin-bottom: 10px; border-radius: 16px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.78), rgba(240, 247, 255, 0.54));
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05), inset 0 1.5px 0 #fff;
+}
+.ver-bar-lbl { font-size: 11.5px; font-weight: 600; color: #475569; white-space: nowrap; }
+.ver-pills { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; }
+.ver-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.72); border: 1px solid rgba(15, 23, 42, 0.09);
+  color: #334155; transition: all .2s var(--spring);
+}
+.ver-pill b { font-weight: 700; color: #1d4ed8; }
+.ver-pill:hover { background: #fff; transform: translateY(-1px); box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08); }
+.ver-pill.on {
+  background: linear-gradient(150deg, #0a84ff, #2563eb); color: #fff; border-color: transparent;
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.30);
+}
+.ver-pill.on b { color: #fff; }
+.ver-rollback-box { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.ver-old-tip { font-size: 11.5px; color: #b45309; font-weight: 500; }
+.ver-rollback-btn {
+  border: 0; border-radius: 999px; padding: 4px 12px; font-size: 11.5px; font-weight: 600;
+  background: linear-gradient(135deg, #f59e0b, #d97706); color: #fff; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(217, 119, 6, 0.28);
+}
+.ver-rollback-btn:hover { filter: brightness(1.06); }
+
+/* 交互式大纲结构树 */
+.outline-tree { display: flex; flex-direction: column; gap: 10px; }
+.ot-root {
+  padding: 14px 16px; border-radius: 16px;
+  background: linear-gradient(145deg, rgba(239, 246, 255, 0.86), rgba(255, 255, 255, 0.80));
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  box-shadow: 0 6px 18px rgba(37, 99, 235, 0.08), inset 0 1px 0 #fff;
+}
+.ot-badge { font-size: 10px; font-weight: 700; letter-spacing: .8px; color: #1d4ed8; }
+.ot-title { margin: 4px 0 4px; font-size: 16px; font-weight: 700; color: #0f172a; line-height: 1.4; }
+.ot-stat { font-size: 11.5px; color: #64748b; }
+.ot-node {
+  border-radius: 15px; overflow: hidden;
+  background: rgba(255, 255, 255, 0.78); border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05), inset 0 1px 0 #fff;
+}
+.ot-node-head {
+  display: flex; align-items: center; gap: 8px; padding: 10px 14px; cursor: pointer;
+  background: rgba(248, 250, 252, 0.65); border-bottom: 1px solid rgba(15, 23, 42, 0.05);
+}
+.ot-chev { color: #64748b; width: 12px; font-size: 12px; }
+.ot-sec-name { font-size: 13.5px; color: #0f172a; }
+.ot-meta { font-size: 11px; color: #64748b; background: rgba(148, 163, 184, 0.14); padding: 1px 7px; border-radius: 999px; }
+.ot-acts { margin-left: auto; display: flex; gap: 6px; }
+.ot-node-body { padding: 10px 16px 12px; }
+.ot-bullets { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; line-height: 1.65; color: #1e293b; }
+.ot-refs-mini {
+  padding: 10px 14px; border-radius: 14px; background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.90);
+}
+.ot-refs-t { font-size: 11.5px; font-weight: 600; color: #475569; margin-bottom: 7px; }
+.ot-ref-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ot-ref-chip {
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
+  background: rgba(239, 246, 255, 0.85); border: 1px solid rgba(147, 197, 253, 0.45); color: #1e3a8a;
+}
+.ot-ref-chip.dim { opacity: .55; }
+.ot-ref-chip:hover { background: #dbeafe; }
+
+/* 思维导图 & Mermaid 矢量架构画布 */
+.mindmap-chart { width: 100%; height: 420px; background: rgba(255, 255, 255, 0.92); border-radius: 12px; }
+.viz-bar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.viz-theme-sel { width: 118px !important; }
+.mermaid-stage {
+  min-height: 320px; padding: 16px; display: flex; align-items: center; justify-content: center;
+  background: #ffffff; border-radius: 12px; overflow: auto;
+}
+.mermaid-stage svg { max-width: 100%; height: auto; }
+.mermaid-loading { font-size: 12.5px; color: #64748b; padding: 40px 0; }
+
+/* 底部「不满意就改」自然语言修改栏 */
+.refine-dock {
+  margin-top: 12px; padding: 12px 14px; border-radius: 16px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.84), rgba(238, 246, 255, 0.66));
+  border: 1px solid rgba(147, 197, 253, 0.45);
+  box-shadow: 0 8px 22px rgba(37, 99, 235, 0.08), inset 0 1.5px 0 #fff;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.refine-dock-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.rd-lbl { font-size: 11.5px; font-weight: 600; color: #334155; }
+.rd-chip {
+  padding: 3px 10px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
+  background: rgba(255, 255, 255, 0.82); border: 1px solid rgba(59, 130, 246, 0.25);
+  color: #1d4ed8; transition: all .2s var(--spring);
+}
+.rd-chip:hover { background: #eff6ff; transform: translateY(-1px); box-shadow: 0 4px 10px rgba(37, 99, 235, 0.14); }

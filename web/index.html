@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=100" />
+  <link rel="stylesheet" href="/static/style.css?v=101" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -724,48 +724,98 @@
             </div>
 
             <template v-else>
-              <!-- 顶部校验指标 + 导出联动栏 -->
+              <!-- 版本历史时间轴（v1 -> v2 -> v3，支持任意预览与无损回退） -->
+              <div class="ver-bar" v-if="wVer.outline.list.length">
+                <span class="ver-bar-lbl">版本历史</span>
+                <div class="ver-pills">
+                  <button v-for="v in wVer.outline.list" :key="v.id" type="button"
+                          class="ver-pill" :class="{ on: wVer.outline.activeId === v.id }"
+                          :title="`v${v.version_num} · ${v.instruction} (${v.created_at})`"
+                          @click="previewWriteVersion('outline', v)">
+                    <b>v{{ v.version_num }}</b>
+                    <span>{{ (v.instruction || '初稿').slice(0, 12) }}</span>
+                  </button>
+                </div>
+                <div v-if="isViewingOldVersion('outline')" class="ver-rollback-box">
+                  <span class="ver-old-tip">正在预览历史版本</span>
+                  <button type="button" class="ver-rollback-btn" @click="rollbackWriteVersion('outline')">回退并恢复为此版本</button>
+                </div>
+              </div>
+
+              <!-- 顶部校验指标 + 可视化视图切换 + 导出联动栏 -->
               <div class="write-toolbar">
                 <div class="write-checks">
+                  <el-radio-group v-model="wViz.outlineView" size="small" @change="onOutlineViewChange">
+                    <el-radio-button label="tree">大纲树</el-radio-button>
+                    <el-radio-button label="mindmap">思维导图</el-radio-button>
+                    <el-radio-button label="paper">手稿视图</el-radio-button>
+                  </el-radio-group>
                   <span class="wc-item ok">库内真实文献 <b>{{ wr.result.checks.refs_from_library }}</b> 篇</span>
-                  <span class="wc-item ok">编造条目 <b>{{ wr.result.checks.refs_generated_by_llm }}</b></span>
                   <span class="wc-item" :class="wr.result.checks.citations_invalid.length ? 'bad' : 'ok'">
                     越界引用 <b>{{ wr.result.checks.citations_invalid.length }}</b>
                   </span>
-                  <span class="wc-item">正文引用 <b>{{ wr.result.checks.citations_total }}</b> 处 · 命中 <b>{{ wr.result.checks.cited_refs }}</b> 篇</span>
                 </div>
 
                 <div class="write-export-bar" v-if="wr.result.exports">
-                  <el-button size="small" plain @click="copyText(wr.result.exports.markdown, 'Markdown 论文框架')">复制 Markdown</el-button>
+                  <el-button size="small" plain @click="copyText(wr.result.exports.markdown, 'Markdown 论文框架')">复制 MD</el-button>
                   <el-button size="small" plain @click="downloadText(wr.result.exports.latex, 'paper_outline', 'latex')">导出 .tex</el-button>
                   <el-button size="small" plain @click="downloadText(wr.result.exports.bibtex, 'references', 'bib')">导出 .bib</el-button>
-                  <el-button size="small" text @click="copyText(wr.result.exports.bibtex, 'BibTeX 条目')">复制 BibTeX</el-button>
                   <el-button size="small" plain @click="sendOutlineToTranslate">送去译英 →</el-button>
                   <el-button size="small" type="primary" class="write-flow-btn" @click="sendOutlineToTopology">
-                    基于此框架生成架构图 →
+                    生成架构图 →
                   </el-button>
                 </div>
               </div>
 
-              <!-- 单章/全文局部精修条：定向重写不推翻整篇 -->
-              <div class="wr-refine-row">
-                <el-select v-model="wr.refineSec" size="small" class="wr-refine-sec">
-                  <el-option label="全文联动" value="all"></el-option>
-                  <el-option label="01 Abstract" value="abstract"></el-option>
-                  <el-option label="02 Introduction" value="introduction"></el-option>
-                  <el-option label="03 Related Work" value="related_work"></el-option>
-                  <el-option label="04 Research Plan" value="plan"></el-option>
-                </el-select>
-                <el-input v-model="wr.refineInst" size="small" clearable
-                          placeholder="输入局部精修意见，例如：在 Research Plan 中补充消融实验与基线对比设置"
-                          @keydown.enter.prevent="refineOutline"></el-input>
-                <el-button size="small" type="primary" plain :loading="wr.rLoading" @click="refineOutline">
-                  {{ wr.rLoading ? '精修中…' : '局部精修' }}
-                </el-button>
+              <!-- 视图 A：思维导图（ECharts 交互式脑图） -->
+              <div v-if="wViz.outlineView === 'mindmap'" class="viz-pane viz-pane-preview mindmap-pane">
+                <div class="viz-bar">
+                  <span class="viz-bar-t">论文结构思维导图（可拖拽缩放 · 节点含真实引用）</span>
+                  <div class="viz-acts">
+                    <el-button size="small" plain @click="downloadMindmapPng">导出脑图 PNG</el-button>
+                  </div>
+                </div>
+                <div ref="outlineMindmap" class="mindmap-chart"></div>
               </div>
 
-              <!-- 论文手稿纸张视图：拉大标题/章节/正文层级，提升学术阅读体验 -->
-              <article class="write-paper">
+              <!-- 视图 B：交互式可折叠大纲结构树 -->
+              <div v-else-if="wViz.outlineView === 'tree'" class="outline-tree">
+                <div class="ot-root">
+                  <span class="ot-badge">PAPER OUTLINE</span>
+                  <h2 class="ot-title">{{ wr.result.title }}</h2>
+                  <span class="ot-stat">{{ (wr.result.sections || []).length }} 个核心章节 · {{ (wr.result.references || []).length }} 篇真实文献</span>
+                </div>
+                <div v-for="(s, idx) in wr.result.sections" :key="s.key" class="ot-node">
+                  <div class="ot-node-head" @click="toggleOutlineNode(s.key)">
+                    <span class="ot-chev">{{ wViz.collapsedSecs[s.key] ? '▸' : '▾' }}</span>
+                    <span class="write-sec-num">{{ String(idx + 1).padStart(2, '0') }}</span>
+                    <strong class="ot-sec-name">{{ s.name }}</strong>
+                    <span class="ot-meta">{{ (s.text || '').length }} 字</span>
+                    <span class="write-sec-cites" v-if="s.citations && s.citations.length">{{ s.citations.join(' ') }}</span>
+                    <div class="ot-acts" @click.stop>
+                      <button type="button" class="sec-copy-btn" @click="focusOutlineRefine(s.key)">精修本章</button>
+                      <button type="button" class="sec-copy-btn" @click="copyText(s.text, s.name)">复制</button>
+                    </div>
+                  </div>
+                  <div v-show="!wViz.collapsedSecs[s.key]" class="ot-node-body">
+                    <ul class="ot-bullets">
+                      <li v-for="(b, bi) in outlineBullets(s.text)" :key="bi" v-html="citeHtml(b)"></li>
+                    </ul>
+                  </div>
+                </div>
+                <div class="ot-refs-mini" v-if="(wr.result.references || []).length">
+                  <div class="ot-refs-t">关联库内真实文献（点击打开 PDF）</div>
+                  <div class="ot-ref-chips">
+                    <button v-for="r in wr.result.references" :key="r.index" type="button"
+                            class="ot-ref-chip" :class="{ dim: !r.cited }" @click="openFromWrite(r)">
+                      <b>[{{ r.index }}]</b> {{ (r.title || r.gbt || '').slice(0, 38) }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 视图 C：手稿纸张视图 -->
+              <article v-else class="write-paper">
                 <header class="write-paper-head">
                   <div class="write-paper-kicker">RESEARCH PAPER DRAFT · {{ wr.lang === 'zh' ? '中文期刊结构' : 'ACADEMIC CONFERENCE DRAFT' }}</div>
                   <h1 class="write-title">{{ wr.result.title }}</h1>
@@ -796,6 +846,32 @@
                   </div>
                 </section>
               </article>
+
+              <!-- 底部「不满意就改」自然语言对话修改栏（生成新版本自动入库可回退） -->
+              <div class="refine-dock">
+                <div class="refine-dock-chips">
+                  <span class="rd-lbl">不满意？点选或直接输入修改意见：</span>
+                  <button type="button" class="rd-chip" @click="quickRefineOutline('在 Research Plan 中补充消融实验与基线对比设置', 'plan')">+ 补消融实验</button>
+                  <button type="button" class="rd-chip" @click="quickRefineOutline('强化研究动机与核心创新点对比，语言更学术严谨', 'introduction')">强化创新点</button>
+                  <button type="button" class="rd-chip" @click="quickRefineOutline('精简冗余表述，使结构更紧凑清晰', 'all')">精简篇幅</button>
+                  <button type="button" class="rd-chip" @click="quickRefineOutline('在相关工作部分加强方法分类对比与不足总结', 'related_work')">深化相关工作</button>
+                </div>
+                <div class="wr-refine-row">
+                  <el-select v-model="wr.refineSec" size="small" class="wr-refine-sec">
+                    <el-option label="全文联动" value="all"></el-option>
+                    <el-option label="01 Abstract" value="abstract"></el-option>
+                    <el-option label="02 Introduction" value="introduction"></el-option>
+                    <el-option label="03 Related Work" value="related_work"></el-option>
+                    <el-option label="04 Research Plan" value="plan"></el-option>
+                  </el-select>
+                  <el-input ref="outlineRefineInp" v-model="wr.refineInst" size="small" clearable
+                            placeholder="告诉 AI 哪里不满意，例如：把第 4 节拆成检索和验证两个子模块并补充评估指标…"
+                            @keydown.enter.prevent="refineOutline"></el-input>
+                  <el-button size="small" type="primary" :loading="wr.rLoading" @click="refineOutline">
+                    {{ wr.rLoading ? '重生成中…' : '修改并生成新版本' }}
+                  </el-button>
+                </div>
+              </div>
             </template>
           </div>
         </div>
@@ -855,29 +931,68 @@
                     </span>
                   </div>
                 </div>
+              </div>
 
-                <!-- 增量微调输入条：不重画整张图，按指令局部增删节点/连线 -->
-                <div class="topo-refine-row">
-                  <el-input v-model="wv.refine" size="small" clearable
-                            placeholder="局部微调指令，例如：在编码器后增加残差连接，或将检索模块拆为稠密与稀疏两路"
-                            @keydown.enter.prevent="refineTopology"></el-input>
-                  <el-button size="small" type="primary" plain :loading="wv.rLoading" @click="refineTopology">
-                    {{ wv.rLoading ? '微调中…' : '微调更新' }}
-                  </el-button>
+              <!-- 架构图版本历史时间轴 -->
+              <div class="ver-bar" v-if="wVer.topology.list.length">
+                <span class="ver-bar-lbl">版本历史</span>
+                <div class="ver-pills">
+                  <button v-for="v in wVer.topology.list" :key="v.id" type="button"
+                          class="ver-pill" :class="{ on: wVer.topology.activeId === v.id }"
+                          :title="`v${v.version_num} · ${v.instruction} (${v.created_at})`"
+                          @click="previewWriteVersion('topology', v)">
+                    <b>v{{ v.version_num }}</b>
+                    <span>{{ (v.instruction || '初稿').slice(0, 12) }}</span>
+                  </button>
+                </div>
+                <div v-if="isViewingOldVersion('topology')" class="ver-rollback-box">
+                  <span class="ver-old-tip">正在预览历史版本</span>
+                  <button type="button" class="ver-rollback-btn" @click="rollbackWriteVersion('topology')">回退并恢复为此版本</button>
                 </div>
               </div>
 
-              <!-- 预览优先：先看清晰的分层架构图，下方再放四套可复制源码 -->
+              <!-- 预览优先：支持 Mermaid 高清矢量架构图 / 分层 ECharts 双模式 + 科研配色主题 -->
               <div class="viz-split">
                 <div class="viz-pane viz-pane-preview">
                   <div class="viz-bar">
-                    <span class="viz-bar-t">分层架构预览</span>
+                    <div class="viz-bar-left">
+                      <el-radio-group v-model="wViz.topoView" size="small" @change="renderTopoActive">
+                        <el-radio-button label="mermaid">Mermaid 矢量图</el-radio-button>
+                        <el-radio-button label="echarts">分层拓扑画布</el-radio-button>
+                      </el-radio-group>
+                      <el-select v-model="wViz.topoTheme" size="small" class="viz-theme-sel" @change="renderTopoActive">
+                        <el-option label="IEEE 学术蓝" value="ieee"></el-option>
+                        <el-option label="Nature 翡翠绿" value="nature"></el-option>
+                        <el-option label="顶会极简灰" value="slate"></el-option>
+                        <el-option label="紫罗兰科研" value="violet"></el-option>
+                      </el-select>
+                    </div>
                     <div class="viz-acts">
-                      <span class="viz-note">四种导出格式严格同源</span>
+                      <el-button v-if="wViz.topoView === 'mermaid'" size="small" plain @click="downloadTopoSvg">下载 SVG</el-button>
                       <el-button size="small" plain @click="downloadTopoPng">下载 PNG</el-button>
                     </div>
                   </div>
-                  <div ref="topoChart" class="topo-chart"></div>
+                  <div v-show="wViz.topoView === 'mermaid'" class="mermaid-stage" v-html="wv.svg || '<div class=mermaid-loading>正在渲染高清矢量架构图…</div>'"></div>
+                  <div v-show="wViz.topoView === 'echarts'" ref="topoChart" class="topo-chart"></div>
+                </div>
+
+                <!-- 底部「不满意就改」架构图自然语言迭代栏 -->
+                <div class="refine-dock">
+                  <div class="refine-dock-chips">
+                    <span class="rd-lbl">架构不满意？直接修改并保存新版本：</span>
+                    <button type="button" class="rd-chip" @click="quickRefineTopo('增加残差连接与自检反馈回路')">+ 残差反馈回路</button>
+                    <button type="button" class="rd-chip" @click="quickRefineTopo('将核心检索/特征提取模块拆分为双路并行分支')">拆分双路并行</button>
+                    <button type="button" class="rd-chip" @click="quickRefineTopo('精简节点文字标签，使架构层级更紧凑清晰')">精简节点标签</button>
+                    <button type="button" class="rd-chip" @click="quickRefineTopo('补充输入预处理层与输出评估指标模块')">补齐输入输出层</button>
+                  </div>
+                  <div class="topo-refine-row">
+                    <el-input v-model="wv.refine" size="small" clearable
+                              placeholder="告诉 AI 怎么改这张架构图，例如：在编码器后增加跨模态注意力融合层…"
+                              @keydown.enter.prevent="refineTopology"></el-input>
+                    <el-button size="small" type="primary" :loading="wv.rLoading" @click="refineTopology">
+                      {{ wv.rLoading ? '重绘中…' : '修改并生成新版本' }}
+                    </el-button>
+                  </div>
                 </div>
 
                 <div class="viz-pane">
@@ -975,20 +1090,68 @@
                 </div>
               </div>
 
-              <!-- 预览优先：上方直接展示高清图表 / 学术三线表，中间展示中英双语图注，下方给源码 -->
+              <!-- 数据图表版本历史时间轴 -->
+              <div class="ver-bar" v-if="wVer.chart.list.length">
+                <span class="ver-bar-lbl">版本历史</span>
+                <div class="ver-pills">
+                  <button v-for="v in wVer.chart.list" :key="v.id" type="button"
+                          class="ver-pill" :class="{ on: wVer.chart.activeId === v.id }"
+                          :title="`v${v.version_num} · ${v.instruction} (${v.created_at})`"
+                          @click="previewWriteVersion('chart', v)">
+                    <b>v{{ v.version_num }}</b>
+                    <span>{{ (v.instruction || '初稿').slice(0, 12) }}</span>
+                  </button>
+                </div>
+                <div v-if="isViewingOldVersion('chart')" class="ver-rollback-box">
+                  <span class="ver-old-tip">正在预览历史版本</span>
+                  <button type="button" class="ver-rollback-btn" @click="rollbackWriteVersion('chart')">回退并恢复为此版本</button>
+                </div>
+              </div>
+
+              <!-- 预览优先：论文级可视化工作台（期刊配色 + 数值标签/平滑/堆叠实时微调） -->
               <div class="viz-split">
                 <div class="viz-pane viz-pane-preview">
                   <div class="viz-bar">
-                    <span class="viz-bar-t">{{ wv.chart.kind === 'table' ? '学术三线表预览（最优值自动加粗）' : '图表可视化预览' }}</span>
+                    <span class="viz-bar-t">{{ wv.chart.kind === 'table' ? '学术三线表预览（最优值自动加粗）' : '论文级图表工作台' }}</span>
                     <div class="viz-acts">
-                      <span class="viz-note" v-if="wv.chart.kind === 'table'">{{ fmtHint(wv.chart.format) }}</span>
-                      <el-button v-else size="small" plain @click="downloadChartPng">下载 PNG</el-button>
+                      <template v-if="wv.chart.kind !== 'table'">
+                        <el-select v-model="wViz.chartPalette" size="small" class="viz-theme-sel" @change="renderChartChart()">
+                          <el-option label="Nature 配色" value="nature"></el-option>
+                          <el-option label="IEEE 蓝系" value="ieee"></el-option>
+                          <el-option label="Science 科研" value="science"></el-option>
+                          <el-option label="Morandi 柔和" value="morandi"></el-option>
+                        </el-select>
+                        <el-switch v-model="wViz.chartLabels" size="small" active-text="数值" @change="renderChartChart()"></el-switch>
+                        <el-switch v-if="wv.chart.kind === 'bar'" v-model="wViz.chartStack" size="small" active-text="堆叠" @change="renderChartChart()"></el-switch>
+                        <el-switch v-if="wv.chart.kind === 'line'" v-model="wViz.chartSmooth" size="small" active-text="平滑" @change="renderChartChart()"></el-switch>
+                        <el-button size="small" plain @click="downloadChartPng">下载 PNG</el-button>
+                      </template>
+                      <span class="viz-note" v-else>{{ fmtHint(wv.chart.format) }}</span>
                     </div>
                   </div>
                   <div class="viz-prev" v-if="wv.chart.kind === 'table'"
                        v-html="chartTableHtml(wv.chart)"></div>
                   <div class="viz-prev" v-else>
                     <div ref="chartChart" class="chart-chart"></div>
+                  </div>
+                </div>
+
+                <!-- 数据图表「不满意就改」自然语言修改栏 -->
+                <div class="refine-dock">
+                  <div class="refine-dock-chips">
+                    <span class="rd-lbl">图表不满意？输入指令重新生成并留存版本：</span>
+                    <button type="button" class="rd-chip" @click="quickRefineChart('按主指标降序排列并显示数值标签')">按主指标降序</button>
+                    <button type="button" class="rd-chip" @click="quickRefineChart('切换为雷达图多维对比并使用 Nature 配色')">切为雷达图</button>
+                    <button type="button" class="rd-chip" @click="quickRefineChart('切换为学术 LaTeX 三线表')">切为三线表</button>
+                    <button type="button" class="rd-chip" @click="quickRefineChart('润色为更严谨的中英双语学术标题并启用 IEEE 配色')">润色学术标题</button>
+                  </div>
+                  <div class="topo-refine-row">
+                    <el-input v-model="wv.cRefine" size="small" clearable
+                              placeholder="例如：改成折线图按降序排列，标题改为「多模型精度与参数量对比」，用 Nature 配色…"
+                              @keydown.enter.prevent="refineChart"></el-input>
+                    <el-button size="small" type="primary" :loading="wv.cRLoading" @click="refineChart">
+                      {{ wv.cRLoading ? '重生成中…' : '修改并生成新版本' }}
+                    </el-button>
                   </div>
                 </div>
 
@@ -1856,6 +2019,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=111"></script>
+<script defer src="/static/app.js?v=112"></script>
 </body>
 </html>
