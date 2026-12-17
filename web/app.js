@@ -5767,20 +5767,3 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
   boot.style.opacity = "0";
   setTimeout(() => boot.remove(), 200);
 }));
-
-/* ---------- Apple Liquid Glass 鼠标追踪镜面高光（轻量 rAF 节流，60fps 零卡顿） ---------- */
-(() => {
-  const SEL = ".doc-item, .sys-capsule, .user-capsule, .pane-toggle, .msg.assistant .bubble, .auth-card, .w-sec, .ann-card";
-  let pending = null;
-  document.addEventListener("pointermove", (e) => {
-    const el = e.target && e.target.closest ? e.target.closest(SEL) : null;
-    if (!el) return;
-    if (pending) return;
-    pending = requestAnimationFrame(() => {
-      pending = null;
-      const r = el.getBoundingClientRect();
-      el.style.setProperty("--mx", `${(e.clientX - r.left).toFixed(1)}px`);
-      el.style.setProperty("--my", `${(e.clientY - r.top).toFixed(1)}px`);
-    });
-  }, { passive: true });
-})();

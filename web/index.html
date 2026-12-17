@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=95" />
+  <link rel="stylesheet" href="/static/style.css?v=96" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -22,17 +22,7 @@
        加载器在 app.js 的 ensureEcharts() / ensureMermaid()，用到时才注入。 -->
 </head>
 <body>
-<!-- iOS 26 真实物理液态玻璃 SVG 光学折射滤镜（Chromium/Edge 原生边缘光线弯折 + 镜面高光） -->
-<svg width="0" height="0" style="position:fixed;pointer-events:none;opacity:0" aria-hidden="true">
-  <defs>
-    <filter id="apple-liquid-refract" x="-10%" y="-10%" width="120%" height="120%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.014 0.014" numOctaves="2" seed="7" result="noise" />
-      <feGaussianBlur in="noise" stdDeviation="1.4" result="smoothNoise" />
-      <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="7" xChannelSelector="R" yChannelSelector="G" result="refracted" />
-    </filter>
-  </defs>
-</svg>
-<!-- iOS 26 极简棚拍光影层：为前景光学玻璃提供高雅单色明暗折射景深 -->
+<!-- iOS 26 极简棚拍光影层：石膏白 + 极淡冰蓝，为前景液态玻璃提供清爽折射景深 -->
 <div class="glass-orbs" aria-hidden="true">
   <span class="g-orb o1"></span>
   <span class="g-orb o2"></span>
@@ -1866,6 +1856,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=110"></script>
+<script defer src="/static/app.js?v=111"></script>
 </body>
 </html>
