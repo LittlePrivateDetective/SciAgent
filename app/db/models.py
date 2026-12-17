@@ -332,3 +332,41 @@ class SharedSnapshot(Base):
     author: Mapped[str] = mapped_column(String(64), default="研究员")
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+
+class User(Base):
+    """科研社区用户账号：免验证码注册，系统自动分配唯一科研 ID（类似微信号）。"""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("u"))
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(256))
+    nickname: Mapped[str] = mapped_column(String(64), default="")
+    research_id: Mapped[str] = mapped_column(String(20), unique=True, index=True)
+    avatar_color: Mapped[str] = mapped_column(String(20), default="#2f5bd7")
+    bio: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+
+    def to_public(self) -> dict:
+        return {
+            "id": self.id,
+            "username": self.username,
+            "nickname": self.nickname or self.username,
+            "research_id": self.research_id,
+            "avatar_color": self.avatar_color or "#2f5bd7",
+            "bio": self.bio or "",
+            "created_at": self.created_at.strftime("%Y-%m-%d %H:%M:%S") if self.created_at else "",
+        }
+
+
+class UserSession(Base):
+    """登录会话令牌：支持「记住密码」30 天持久化与单次会话两种生命周期。"""
+
+    __tablename__ = "user_sessions"
+
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    remember_me: Mapped[int] = mapped_column(Integer, default=1)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)

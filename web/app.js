@@ -17,13 +17,18 @@
     u.searchParams.delete("token");
     history.replaceState({}, "", u.pathname + (u.search ? u.search : "") + u.hash);
   }
-  let token = fromUrl || "";
-  try { token = token || localStorage.getItem("sciagent_token") || ""; } catch (_) { /* ignore */ }
-  if (!token) return;
   const raw = window.fetch.bind(window);
   window.fetch = (input, init = {}) => {
     const headers = new Headers(init.headers || {});
-    if (!headers.has("X-Demo-Token")) headers.set("X-Demo-Token", token);
+    try {
+      const demoToken = fromUrl || localStorage.getItem("sciagent_token") || "";
+      if (demoToken && !headers.has("X-Demo-Token")) headers.set("X-Demo-Token", demoToken);
+      const authToken = localStorage.getItem("sciagent_auth_token")
+        || sessionStorage.getItem("sciagent_auth_token") || "";
+      if (authToken && !headers.has("Authorization")) {
+        headers.set("Authorization", `Bearer ${authToken}`);
+      }
+    } catch (_) { /* ignore */ }
     return raw(input, { ...init, headers });
   };
 })();
@@ -378,12 +383,30 @@ const app = createApp({
       offlineMode: false,
       offlineSwitching: false,
       offlineInfo: {},
-      // 是否渲染那个开关。云端演示实例（EXPOSE_OFFLINE_SWITCH=0）为 false，
-      // 界面就是纯云端形态；本机实例为 true，用来演示断网后的本地推理。
-      // 初值必须是 false：给 true 的话，从首屏到 /api/system/info 返回的这一两秒
-      // 里「本地 3B」按钮会先画出来再消失——线上要求"任何时刻都不出现本地入口"，
-      // 闪一下同样算出现，而且录屏时最容易被截到。
       offlineExpose: false,
+      // v3.0：平滑云端/本地 Ollama 模式切换与接口配置
+      localOfflineUi: false,
+      localCfg: {
+        open: false,
+        baseUrl: "http://127.0.0.1:11434",
+        model: "qwen2.5:3b",
+        testing: false,
+      },
+      // v3.0：纯净账号系统（免验证码 + 记住密码 + 自动分配科研 ID）
+      auth: {
+        checked: false,
+        user: null,
+        mode: "login",
+        username: "",
+        password: "",
+        nickname: "",
+        remember: true,
+        loading: false,
+        error: "",
+        profilePop: false,
+        editingNick: false,
+        nickDraft: "",
+      },
       messages: [],
       // 消息自增 id：模板的 :key 用它而不是下标。删中间一条时，下标会让
       // 后面的节点复用前一条的 DOM（气泡里是 v-html），出现"删了 A 却显示 B"。
@@ -685,6 +708,7 @@ const app = createApp({
     } catch (e) {
       this.hover.on = false;
     }
+    this.initAuth();
     this.loadInfo();
     this.loadDocs();
     this.restoreZooms();
@@ -791,19 +815,18 @@ const app = createApp({
       this.info = r;
       this.offlineMode = r.mode === "offline";
       this.offlineInfo = r.offline || {};
-      // 用 === true 而不是 !== false：接口没返回/请求失败时宁可不渲染，
-      // 也不能让线上实例因为一次读不到配置就把本地入口画出来。
       this.offlineExpose = r.expose_offline === true;
-      // 离线模式下生成必然走本机，把这一问的路由也钉过去，避免按钮显示"云端"却跑本地
-      if (this.offlineMode) this.askRoute = "local";
-      // 后台把全局路由钉成 local 时，界面默认就该显示本地——否则徽标写着云端、
-      // 实际跑的是本地，用户看不出这一问到底谁答的。
+      if (r.local) {
+        if (r.local.url) this.localCfg.baseUrl = r.local.url;
+        if (r.local.model) this.localCfg.model = r.local.model;
+      }
+      if (this.offlineMode) {
+        this.askRoute = "local";
+        this.localOfflineUi = true;
+      }
       if (r && r.llm && r.llm.route === "local") this.askRoute = "local";
-      // 本地掉线（Ollama 被杀、模型被删）时把"这一问"拉回云端：
-      // 否则按钮灰着、路由还指着 local，下一次提问直接报连接错误。
-      if (this.askRoute === "local" && this.info.local && !this.info.local.available) {
+      if (this.askRoute === "local" && !this.localOfflineUi && this.info.local && !this.info.local.available) {
         this.askRoute = "cloud";
-        ElementPlus.ElMessage.warning("本地模型已断开，本次提问已切回云端");
       }
     },
     /* ---------------- 整篇中译英（官方 1.6.4） ---------------- */
@@ -3606,9 +3629,16 @@ const app = createApp({
     },
 
     switchMainView(v) {
+      if (this.localOfflineUi && v === "graph") {
+        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停引用图谱，切回云端协同即可恢复");
+        return;
+      }
       if (this.centerView === v) return;
       this._dismissFloatingPops();
       this.centerView = v;
+      if (this.localOfflineUi && v === "write") {
+        this.wr.tab = "translate";
+      }
       this.onViewChange(v);
     },
 
@@ -5524,6 +5554,184 @@ const app = createApp({
         this.page = 1;
       }
       this._resizeCanvases();
+    },
+
+    /* ---------------- v3.0 账号认证与云端/本地 Ollama 平滑切换 ---------------- */
+    async initAuth() {
+      try {
+        const savedUser = localStorage.getItem("sciagent_remember_user");
+        if (savedUser) this.auth.username = savedUser;
+      } catch (_) {}
+      try {
+        const r = await fetch("/api/auth/me").then((x) => x.json());
+        if (r && r.authenticated && r.user) {
+          this.auth.user = r.user;
+          if (this.ann) this.ann.author = r.user.nickname || r.user.username;
+        }
+      } catch (_) {
+        // ignore network hiccup on startup
+      } finally {
+        this.auth.checked = true;
+      }
+    },
+
+    async submitAuth() {
+      this.auth.error = "";
+      if (!this.auth.username || !this.auth.password) {
+        this.auth.error = "请填写账号和密码";
+        return;
+      }
+      this.auth.loading = true;
+      try {
+        const isReg = this.auth.mode === "register";
+        const url = isReg ? "/api/auth/register" : "/api/auth/login";
+        const payload = isReg
+          ? {
+              username: this.auth.username,
+              password: this.auth.password,
+              nickname: this.auth.nickname,
+              remember_me: this.auth.remember,
+            }
+          : {
+              username: this.auth.username,
+              password: this.auth.password,
+              remember_me: this.auth.remember,
+            };
+        const resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          this.auth.error = r.detail || (isReg ? "注册失败" : "登录失败");
+          return;
+        }
+        try {
+          if (this.auth.remember) {
+            localStorage.setItem("sciagent_auth_token", r.token);
+            localStorage.setItem("sciagent_remember_user", this.auth.username);
+            sessionStorage.removeItem("sciagent_auth_token");
+          } else {
+            sessionStorage.setItem("sciagent_auth_token", r.token);
+            localStorage.removeItem("sciagent_auth_token");
+            localStorage.removeItem("sciagent_remember_user");
+          }
+        } catch (_) {}
+        this.auth.user = r.user;
+        this.auth.password = "";
+        if (this.ann) this.ann.author = r.user.nickname || r.user.username;
+        if (isReg) {
+          ElementPlus.ElMessage.success(`注册成功！已分配专属科研 ID：${r.user.research_id}`);
+        } else {
+          ElementPlus.ElMessage.success(`欢迎回来，${r.user.nickname || r.user.username}`);
+        }
+      } catch (e) {
+        this.auth.error = "请求失败，请检查服务是否运行";
+      } finally {
+        this.auth.loading = false;
+      }
+    },
+
+    async logoutAuth() {
+      try { await fetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
+      try {
+        localStorage.removeItem("sciagent_auth_token");
+        sessionStorage.removeItem("sciagent_auth_token");
+      } catch (_) {}
+      this.auth.user = null;
+      this.auth.profilePop = false;
+      this.auth.editingNick = false;
+      ElementPlus.ElMessage.info("已退出登录");
+    },
+
+    async copyResearchId() {
+      const rid = this.auth.user && this.auth.user.research_id;
+      if (!rid) return;
+      try {
+        await navigator.clipboard.writeText(rid);
+        ElementPlus.ElMessage.success(`已复制科研 ID：${rid}`);
+      } catch (_) {
+        ElementPlus.ElMessage.info(`你的科研 ID：${rid}`);
+      }
+    },
+
+    async saveNickname() {
+      const nick = (this.auth.nickDraft || "").trim();
+      if (!nick) return;
+      const resp = await fetch("/api/auth/me", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nickname: nick }),
+      });
+      const r = await resp.json().catch(() => ({}));
+      if (resp.ok && r.ok && r.user) {
+        this.auth.user = r.user;
+        if (this.ann) this.ann.author = r.user.nickname;
+        this.auth.editingNick = false;
+        ElementPlus.ElMessage.success("昵称已更新");
+      } else {
+        ElementPlus.ElMessage.error(r.detail || "更新失败");
+      }
+    },
+
+    async switchWorkMode(target) {
+      const toLocal = target === "local";
+      if (toLocal === this.localOfflineUi) return;
+      this.sysPop = false;
+      if (toLocal) {
+        this.localOfflineUi = true;
+        this.askRoute = "local";
+        if (this.centerView === "graph") {
+          this.centerView = "reader";
+          this.onViewChange("reader");
+        }
+        if (this.centerView === "write") {
+          this.wr.tab = "translate";
+        }
+        if (this.localReady && this.offlineExpose && !this.offlineMode) {
+          try { await this.toggleOffline(true); } catch (_) {}
+        }
+        const tip = this.localReady
+          ? `已平滑切换至本地 Ollama 模式（${this.localCfg.model}）：PDF 阅读、检索问答与中英互译均可离线使用`
+          : `已切换至本地 Ollama 离线视图（尚未检测到本机 Ollama 运行，可在顶栏状态胶囊配置地址并检测）`;
+        ElementPlus.ElMessage.success(tip);
+      } else {
+        this.localOfflineUi = false;
+        this.askRoute = "cloud";
+        if (this.offlineMode) {
+          try { await this.toggleOffline(false); } catch (_) {}
+        }
+        ElementPlus.ElMessage.success("已切回云端协同模式，全部功能已恢复");
+      }
+    },
+
+    async saveOllamaConfig(probe = true) {
+      this.localCfg.testing = true;
+      try {
+        const resp = await fetch("/api/system/ollama/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            base_url: this.localCfg.baseUrl,
+            model: this.localCfg.model,
+            probe,
+          }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok && r.local) {
+          this.info.local = r.local;
+          if (r.local.available) {
+            ElementPlus.ElMessage.success(`本地 Ollama 已连通（${r.local.model}，${r.local.latency_ms || 0}ms）`);
+          } else {
+            ElementPlus.ElMessage.warning(r.local.reason || "已保存配置，但暂未检测到本机 Ollama 服务");
+          }
+        }
+      } catch (_) {
+        ElementPlus.ElMessage.error("保存配置失败");
+      } finally {
+        this.localCfg.testing = false;
+      }
     },
 
     async removeDoc(d) {

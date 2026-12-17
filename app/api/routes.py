@@ -175,6 +175,32 @@ def set_runtime_mode(body: ModeIn, db: Session = Depends(get_db)):
             "expose": bool(settings.expose_offline_switch)}
 
 
+class OllamaConfigIn(BaseModel):
+    base_url: str = Field(default="", max_length=255)
+    model: str = Field(default="", max_length=128)
+    probe: bool = True
+
+
+@router.post("/system/ollama/config")
+def update_ollama_config(body: OllamaConfigIn):
+    """更新本机 Ollama 接口地址与模型名，并可选执行一次轻量连通探测（绝不自动启动 Ollama）。"""
+    if body.base_url.strip():
+        settings.ollama_base_url = body.base_url.strip().rstrip("/")
+    if body.model.strip():
+        settings.ollama_model = body.model.strip()
+    settings.ollama_enabled = True
+    st = local_model_status(max_age=0.0) if body.probe else {
+        "enabled": bool(settings.ollama_enabled),
+        "url": settings.ollama_base_url,
+        "model": settings.ollama_model,
+        "available": False,
+        "reachable": None,
+        "reason": "已保存配置，点击检测可验证连通性",
+        "models": [],
+    }
+    return {"ok": True, "local": st}
+
+
 @router.get("/system/info")
 def system_info(db: Session = Depends(get_db)):
     return {
@@ -188,9 +214,9 @@ def system_info(db: Session = Depends(get_db)):
         "local": (
             local_model_status()
             if settings.expose_offline_switch
-            else {"enabled": False, "available": False, "reachable": False,
-                  "model": "", "url": "", "latency_ms": None, "models": [],
-                  "reason": "云端部署未启用本地模型", "error": ""}
+            else {"enabled": bool(settings.ollama_enabled), "available": False, "reachable": None,
+                  "model": settings.ollama_model, "url": settings.ollama_base_url, "latency_ms": None, "models": [],
+                  "reason": "点击「检测连通」可探测本机 Ollama 服务", "error": ""}
         ),
         "vector_backend": get_store().name,
         "ocr": ocr_available(),
