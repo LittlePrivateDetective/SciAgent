@@ -3286,3 +3286,122 @@ body {
 .head-discover {
   color: #1d4ed8 !important;
 }
+
+
+/* 6. 全量补齐：历史/新建/收起/翻页/缩放/悬停译开关/全部辅助按钮统一液态玻璃 */
+.sess-icon-btn,
+.sess-new-btn,
+.qa-collapse-btn,
+.sel-btn,
+.sec-copy-btn,
+.bi-load-btn,
+.bi-tex-btn,
+.evid-more-btn,
+.el-dialog .el-button--default,
+.el-drawer .el-button--default,
+.el-dialog .el-button.is-text,
+.el-drawer .el-button.is-text {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.74) 0%, rgba(240, 247, 255, 0.46) 100%) !important;
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.90) !important;
+  border-radius: 999px !important;
+  color: #1e293b !important;
+  box-shadow:
+    0 3px 10px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.04) !important;
+  transition: transform .22s var(--spring), background .22s var(--spring), box-shadow .22s var(--spring), color .22s var(--spring) !important;
+}
+.sess-new-btn {
+  color: #1d4ed8 !important;
+}
+.sess-icon-btn:hover,
+.sess-new-btn:hover,
+.qa-collapse-btn:hover,
+.sel-btn:hover,
+.sec-copy-btn:hover,
+.bi-load-btn:hover,
+.bi-tex-btn:hover,
+.evid-more-btn:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.96) 0%, rgba(235, 245, 255, 0.74) 100%) !important;
+  border-color: rgba(255, 255, 255, 1) !important;
+  color: #1d4ed8 !important;
+  box-shadow:
+    0 8px 18px -4px rgba(15, 23, 42, 0.11),
+    0 0 0 0.5px rgba(37, 99, 235, 0.16),
+    inset 0 1.5px 0 #fff !important;
+}
+.sess-icon-btn:active,
+.sess-new-btn:active,
+.qa-collapse-btn:active,
+.zoom-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+/* 翻页器（< 1/541 >）与缩放器（- 100% +）：整体液态玻璃药丸舱 */
+.zoom-ctrl {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 247, 255, 0.46) 100%) !important;
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.90) !important;
+  border-radius: 999px !important;
+  box-shadow:
+    0 3px 10px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.04) !important;
+  overflow: hidden;
+  transition: box-shadow .22s var(--spring), background .22s var(--spring);
+}
+.zoom-ctrl:hover {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.88) 0%, rgba(236, 246, 255, 0.66) 100%) !important;
+  box-shadow:
+    0 6px 16px -4px rgba(15, 23, 42, 0.10),
+    0 0 0 0.5px rgba(37, 99, 235, 0.14),
+    inset 0 1.5px 0 #fff !important;
+}
+.zoom-ctrl .zoom-btn {
+  background: transparent !important;
+  border-color: rgba(15, 23, 42, 0.07) !important;
+  transition: background .18s var(--spring), color .18s var(--spring);
+}
+.zoom-ctrl .zoom-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.75) !important;
+  color: #1d4ed8 !important;
+}
+
+/* 悬停译等 Switch 开关：iOS 26 液态玻璃药丸包裹 + 晶透滑块 */
+.viewer-tools .el-switch,
+.chat-tools .el-switch {
+  padding: 2px 9px 2px 5px;
+  border-radius: 999px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 247, 255, 0.46) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.90);
+  box-shadow:
+    0 3px 10px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96);
+  transition: transform .22s var(--spring), box-shadow .22s var(--spring), background .22s var(--spring);
+}
+.viewer-tools .el-switch:hover,
+.chat-tools .el-switch:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.92) 0%, rgba(236, 246, 255, 0.72) 100%);
+  box-shadow: 0 7px 16px -4px rgba(15, 23, 42, 0.10), inset 0 1.5px 0 #fff;
+}
+.el-switch__core {
+  background: rgba(148, 163, 184, 0.34) !important;
+  border: 1px solid rgba(255, 255, 255, 0.75) !important;
+  box-shadow: inset 0 1px 3px rgba(15, 23, 42, 0.14);
+}
+.el-switch.is-checked .el-switch__core {
+  background: linear-gradient(135deg, #0a84ff, #2563eb) !important;
+  border-color: rgba(255, 255, 255, 0.45) !important;
+  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+.el-switch__core .el-switch__action {
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.22), inset 0 1px 0 #fff;
+}
