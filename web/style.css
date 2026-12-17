@@ -3141,3 +3141,148 @@ body {
   background: rgba(255, 255, 255, 0.42);
   color: #0f172a;
 }
+
+
+/* ============================================================================
+ * v3.0.3 · 全站按钮统一液态玻璃质感（导航/目录/发现/工具栏/主按钮/分段切换）
+ * ============================================================================ */
+
+/* 1. 顶栏导航按钮（阅读 / 对照 / 图谱 / 写作）：独立清透玻璃胶囊手感 */
+.topbar-nav {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.46), rgba(235, 244, 255, 0.30));
+  border: 1px solid rgba(255, 255, 255, 0.86);
+  box-shadow:
+    inset 0 1px 2px rgba(15, 23, 42, 0.05),
+    0 4px 14px rgba(15, 23, 42, 0.05),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.85);
+}
+.tnav-btn {
+  border: 1px solid transparent;
+  transition: transform .22s var(--spring), background .22s var(--spring), box-shadow .22s var(--spring), color .22s var(--spring);
+}
+.tnav-btn:hover:not(.on) {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72), rgba(240, 247, 255, 0.46));
+  border-color: rgba(255, 255, 255, 0.90);
+  color: #0f172a;
+  transform: translateY(-1px);
+  box-shadow: 0 5px 14px rgba(15, 23, 42, 0.07), inset 0 1.5px 0 #fff;
+}
+.tnav-btn.on {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.96), rgba(238, 246, 255, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.98);
+  color: #1d4ed8;
+  box-shadow:
+    0 6px 16px rgba(37, 99, 235, 0.16),
+    0 0 0 0.5px rgba(37, 99, 235, 0.12),
+    inset 0 1.5px 0 #fff,
+    inset 0 -1px 2px rgba(37, 99, 235, 0.06);
+}
+
+/* 2. 面板头部与工具栏按钮（目录 / 发现 / 批注 / 悬停译 / ⋯ / Element 默认与文字按钮） */
+.head-tbtn,
+.more-btn,
+.viewer-tools .el-button,
+.chat-tools .el-button,
+.panel .el-button--default,
+.panel .el-button.is-text,
+.think-btn,
+.ms-btn,
+.ann-pg-btn {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 247, 255, 0.46) 100%) !important;
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  border-radius: 999px !important;
+  color: #1e293b !important;
+  box-shadow:
+    0 3px 10px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 2px rgba(15, 23, 42, 0.04) !important;
+  transition: transform .22s var(--spring), background .22s var(--spring), box-shadow .22s var(--spring), color .22s var(--spring) !important;
+}
+.head-tbtn:hover,
+.more-btn:hover,
+.viewer-tools .el-button:hover:not(:disabled),
+.chat-tools .el-button:hover:not(:disabled),
+.panel .el-button--default:hover:not(:disabled),
+.panel .el-button.is-text:hover:not(:disabled),
+.think-btn:hover,
+.ms-btn:hover:not(:disabled),
+.ann-pg-btn:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.94) 0%, rgba(235, 245, 255, 0.72) 100%) !important;
+  border-color: rgba(255, 255, 255, 0.98) !important;
+  color: #1d4ed8 !important;
+  box-shadow:
+    0 8px 18px -4px rgba(15, 23, 42, 0.11),
+    0 0 0 0.5px rgba(37, 99, 235, 0.16),
+    inset 0 1.5px 0 #fff !important;
+}
+.head-tbtn:active,
+.more-btn:active,
+.viewer-tools .el-button:active:not(:disabled),
+.chat-tools .el-button:active:not(:disabled),
+.panel .el-button:active:not(:disabled),
+.think-btn:active,
+.ms-btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.965);
+}
+
+/* 3. 主操作按钮（上传 PDF / 发送 / 生成 / 登录等）：蓝宝石清透液态玻璃 */
+.el-button--primary:not(.is-text):not(.is-link),
+.ask-send-btn,
+.ms-btn.on,
+.rid-copy,
+.ollama-btn:not(.ghost) {
+  background: linear-gradient(150deg, rgba(10, 132, 255, 0.90) 0%, rgba(37, 99, 235, 0.88) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.42) !important;
+  color: #ffffff !important;
+  border-radius: 999px !important;
+  box-shadow:
+    0 8px 20px -4px rgba(37, 99, 235, 0.34),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.48),
+    inset 0 -1.5px 3px rgba(15, 23, 42, 0.14) !important;
+  transition: transform .22s var(--spring), filter .22s var(--spring), box-shadow .22s var(--spring) !important;
+}
+.el-button--primary:not(.is-text):not(.is-link):hover:not(:disabled),
+.ask-send-btn:hover:not(:disabled),
+.rid-copy:hover,
+.ollama-btn:not(.ghost):hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.06);
+  box-shadow:
+    0 12px 26px -4px rgba(37, 99, 235, 0.42),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.62) !important;
+}
+.ms-btn.on.local {
+  background: linear-gradient(150deg, rgba(16, 185, 129, 0.90), rgba(5, 150, 105, 0.88)) !important;
+  box-shadow: 0 8px 18px -4px rgba(16, 185, 129, 0.36), inset 0 1.5px 0 rgba(255, 255, 255, 0.45) !important;
+}
+
+/* 4. 分段单选按钮组（如 全部文献/当前文献、视图模式切换） */
+.el-radio-group {
+  background: rgba(255, 255, 255, 0.44);
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+.el-radio-button__inner {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  color: #475569 !important;
+  box-shadow: none !important;
+  transition: all .22s var(--spring) !important;
+}
+.el-radio-button__original-radio:checked + .el-radio-button__inner {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.98), rgba(238, 246, 255, 0.84)) !important;
+  color: #1d4ed8 !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.16), inset 0 1.5px 0 #fff !important;
+}
+
+/* 5. 发现按钮保留轻微蓝调提示 */
+.head-discover {
+  color: #1d4ed8 !important;
+}
