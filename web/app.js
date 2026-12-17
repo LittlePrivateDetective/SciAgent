@@ -5770,7 +5770,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
 
 /* ---------- Apple Liquid Glass 鼠标追踪镜面高光（轻量 rAF 节流，60fps 零卡顿） ---------- */
 (() => {
-  const SEL = ".doc-item, .sys-capsule, .user-capsule, .pane-toggle, .msg.assistant .bubble, .auth-card";
+  const SEL = ".doc-item, .sys-capsule, .user-capsule, .pane-toggle, .msg.assistant .bubble, .auth-card, .w-sec, .ann-card";
   let pending = null;
   document.addEventListener("pointermove", (e) => {
     const el = e.target && e.target.closest ? e.target.closest(SEL) : null;

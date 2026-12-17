@@ -2583,23 +2583,23 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
 }
 
 body {
-  background: linear-gradient(145deg, #d7dee8 0%, #eaedf3 46%, #cfd8e4 100%);
+  background: linear-gradient(155deg, #e6effa 0%, #f2f7fd 46%, #d9e9fb 100%);
   background-attachment: fixed;
   color: #111827;
 }
 
-/* 极简棚拍光影层：纯冷银/石膏白/柔炭灰明暗层次（零五颜六色，只塑玻璃折射与景深） */
+/* 极简棚拍光影层：石膏白 + 极淡冰蓝明暗层次（底部清爽不发灰） */
 .glass-orbs {
   position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden;
 }
 .g-orb {
-  position: absolute; border-radius: 50%; filter: blur(92px);
+  position: absolute; border-radius: 50%; filter: blur(96px);
   animation: glassFloat 22s ease-in-out infinite alternate;
   will-change: transform;
 }
-.g-orb.o1 { width: 680px; height: 680px; top: -180px; left: -120px; background: rgba(255, 255, 255, 0.88); }
-.g-orb.o2 { width: 620px; height: 620px; top: 14%; right: -140px; background: rgba(148, 163, 184, 0.42); animation-delay: -7s; }
-.g-orb.o3 { width: 580px; height: 580px; bottom: -180px; left: 26%; background: rgba(203, 213, 225, 0.65); animation-delay: -14s; }
+.g-orb.o1 { width: 680px; height: 680px; top: -180px; left: -120px; background: rgba(255, 255, 255, 0.92); }
+.g-orb.o2 { width: 640px; height: 640px; top: 12%; right: -140px; background: rgba(186, 217, 252, 0.52); animation-delay: -7s; }
+.g-orb.o3 { width: 680px; height: 680px; bottom: -200px; left: 22%; background: rgba(191, 222, 254, 0.68); animation-delay: -14s; }
 @keyframes glassFloat {
   0% { transform: translate(0, 0) scale(1); }
   100% { transform: translate(28px, 18px) scale(1.05); }
@@ -2915,11 +2915,11 @@ body {
   position: fixed; inset: 0; z-index: 2600;
   display: flex; align-items: center; justify-content: center; padding: 20px;
   background:
-    radial-gradient(circle at 24% 18%, rgba(255, 255, 255, 0.85), transparent 48%),
-    radial-gradient(circle at 78% 82%, rgba(148, 163, 184, 0.32), transparent 50%),
-    rgba(218, 226, 236, 0.72);
-  backdrop-filter: blur(36px) saturate(135%);
-  -webkit-backdrop-filter: blur(36px) saturate(135%);
+    radial-gradient(circle at 24% 18%, rgba(255, 255, 255, 0.90), transparent 48%),
+    radial-gradient(circle at 76% 84%, rgba(186, 217, 252, 0.52), transparent 52%),
+    rgba(226, 238, 252, 0.72);
+  backdrop-filter: blur(36px) saturate(140%);
+  -webkit-backdrop-filter: blur(36px) saturate(140%);
 }
 .auth-card {
   width: 100%; max-width: 400px; padding: 28px 28px 24px;
@@ -3016,7 +3016,7 @@ body {
 
 
 /* ============================================================================
- * v3.0.1 · Apple Liquid Glass 物理级增强：SVG 光学折射 + 鼠标追踪镜面高光 + 菲涅尔边缘
+ * v3.0.2 · 全窗口液态玻璃统一升级：覆盖所有主窗口/浮窗/抽屉/下拉/写作/批注卡片
  * ============================================================================ */
 @supports (backdrop-filter: url(#apple-liquid-refract)) {
   .topbar,
@@ -3024,10 +3024,92 @@ body {
   .sys-capsule,
   .user-capsule,
   .pane-toggle,
-  .auth-card {
-    backdrop-filter: url(#apple-liquid-refract) blur(26px) saturate(150%) brightness(1.03);
-    -webkit-backdrop-filter: url(#apple-liquid-refract) blur(26px) saturate(150%) brightness(1.03);
+  .auth-card,
+  .sel-pop,
+  .cite-pop,
+  .hover-pop,
+  .anchor-pop,
+  .right-float-tab,
+  .graph-legend,
+  .el-dialog,
+  .el-drawer,
+  .el-popover.liquid-pop,
+  .el-message-box {
+    backdrop-filter: url(#apple-liquid-refract) blur(28px) saturate(150%) brightness(1.03) !important;
+    -webkit-backdrop-filter: url(#apple-liquid-refract) blur(28px) saturate(150%) brightness(1.03) !important;
   }
+}
+
+/* 所有悬浮小窗 / 翻译气泡 / 引文浮窗 / 展开耳标 / 下拉菜单 / 通知条统一液态玻璃化 */
+.sel-pop,
+.cite-pop,
+.hover-pop,
+.anchor-pop,
+.right-float-tab,
+.graph-legend,
+.el-popover,
+.el-dropdown-menu,
+.el-select-dropdown,
+.el-message-box,
+.el-message {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.78) 0%, rgba(240, 247, 255, 0.56) 100%) !important;
+  backdrop-filter: blur(32px) saturate(150%) brightness(1.02) !important;
+  -webkit-backdrop-filter: blur(32px) saturate(150%) brightness(1.02) !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  box-shadow:
+    0 18px 42px -10px rgba(15, 23, 42, 0.14),
+    0 0 0 0.5px rgba(15, 23, 42, 0.07),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98) !important;
+  border-radius: 18px !important;
+}
+.el-message { border-radius: 999px !important; }
+
+/* 写作子窗口、批注卡片、对照条目、回收站/发现弹窗内部卡片全面液态玻璃化 */
+.write-config,
+.write-preview,
+.w-sec,
+.ann-form,
+.ann-card,
+.disc-card,
+.trash-row,
+.bi-row,
+.sel-bar {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.68) 0%, rgba(244, 249, 255, 0.44) 100%) !important;
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  box-shadow:
+    0 6px 18px -4px rgba(15, 23, 42, 0.06),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.04) !important;
+  border-radius: 16px;
+  transition: transform .26s var(--spring), box-shadow .26s var(--spring), background .26s var(--spring);
+}
+.w-sec:hover,
+.ann-card:hover,
+.disc-card:hover {
+  transform: translateY(-1px);
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.84) 0%, rgba(244, 249, 255, 0.62) 100%) !important;
+  box-shadow:
+    0 12px 26px -6px rgba(15, 23, 42, 0.10),
+    inset 0 1.5px 0 #fff !important;
+}
+.write-tabs,
+.bi-toolbar,
+.graph-wrap,
+.write-wrap {
+  background: transparent !important;
+}
+.el-input__wrapper,
+.el-textarea__inner {
+  background: rgba(255, 255, 255, 0.66) !important;
+  border-radius: 12px !important;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.09) inset, 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+}
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus {
+  background: rgba(255, 255, 255, 0.92) !important;
+  box-shadow: 0 0 0 1.5px rgba(0, 122, 255, 0.55) inset, 0 0 0 4px rgba(0, 122, 255, 0.10) !important;
 }
 
 /* 鼠标追踪镜面高光层（由 app.js 动态更新 --mx / --my） */
@@ -3039,11 +3121,14 @@ body {
 .user-capsule,
 .pane-toggle,
 .msg.assistant .bubble,
-.auth-card {
+.auth-card,
+.w-sec,
+.ann-card,
+.bi-row {
   position: relative;
   overflow: hidden;
 }
-/* 顶栏与弹窗需要溢出显示阴影或下拉，保持 visible，仅对内部卡片/按钮开 overflow:hidden */
+/* 顶栏与弹窗需要溢出显示阴影或下拉，保持 visible */
 .topbar { overflow: visible; }
 
 .doc-item::after,
@@ -3051,7 +3136,9 @@ body {
 .user-capsule::after,
 .pane-toggle::after,
 .msg.assistant .bubble::after,
-.auth-card::after {
+.auth-card::after,
+.w-sec::after,
+.ann-card::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -3060,8 +3147,8 @@ body {
   z-index: 2;
   opacity: 0;
   background: radial-gradient(
-    circle 150px at var(--mx, 50%) var(--my, 50%),
-    rgba(255, 255, 255, 0.78) 0%,
+    circle 160px at var(--mx, 50%) var(--my, 50%),
+    rgba(255, 255, 255, 0.80) 0%,
     rgba(255, 255, 255, 0.24) 38%,
     rgba(255, 255, 255, 0.0) 72%
   );
@@ -3072,7 +3159,9 @@ body {
 .user-capsule:hover::after,
 .pane-toggle:hover::after,
 .msg.assistant .bubble:hover::after,
-.auth-card:hover::after {
+.auth-card:hover::after,
+.w-sec:hover::after,
+.ann-card:hover::after {
   opacity: 1;
 }
 
