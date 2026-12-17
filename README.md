@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/LittlePrivateDetective/SciAgent/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LittlePrivateDetective/SciAgent)](https://github.com/LittlePrivateDetective/SciAgent/releases)
-![Tests](https://img.shields.io/badge/unit%20tests-191%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-217%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-blue)
 
 > 第九届传智杯「AI 大模型创新应用挑战赛」参赛作品（个人赛 · B 组）  
@@ -10,8 +10,8 @@
 >
 > - **在线演示**：<https://sciagent.zp-avatar.cn>（云端托管，开箱体验）
 > - **演示视频**：<https://b23.tv/49eBS51>
-> - **作品介绍与技术文档（合订版 v2.0）**：[docs/作品介绍文档-v2.pdf](docs/作品介绍文档-v2.pdf)（含 20 张真实截图）｜[docs/技术文档.pdf](docs/技术文档.pdf)
-> - **核心方法与定量评测**：[AVL 锚定校验回环](docs/方法-Anchored-Verification-Loop.md) · [检索层评测报告](docs/qa/retrieval-eval.md) · [本地 3B 实测](docs/本地模型实测.md) · [更新日志](CHANGELOG.md)
+> - **作品介绍与技术文档（国赛合订版 v3.0）**：[docs/作品介绍文档-v3.pdf](docs/作品介绍文档-v3.pdf)｜[docs/作品介绍文档-v3.md](docs/作品介绍文档-v3.md)｜[docs/技术文档.pdf](docs/技术文档.pdf)
+> - **核心方法与大规模定量评测**：[SciBench-30 17 范式评测](docs/SciBench30-12范式评测报告.md) · [LongDoc-20 长书边界](docs/LongDoc-长文档快速与深思边界评测.md) · [四路向量库对比](docs/VectorDB-四路向量库工程对比评测.md) · [AVL 锚定校验回环](docs/方法-Anchored-Verification-Loop.md) · [本地 3B 实测](docs/本地模型实测.md)
 
 一个**能自我校验引用、把每个结论落到原文矩形坐标**的科研智能体：上传论文 → 版面感知解析 → 混合检索与重排 → LangGraph 多智能体编排与 AVL 四重校验 → 点击 `[n]` 直达原文高亮框。
 
@@ -33,7 +33,19 @@
 | **写作框架零幻觉引用** | 10 组 idea 生成 **54 条 References 全部来自库内真实元数据，0 编造** | [`tests/qa_suite.py`](tests/qa_suite.py) |
 | **图谱算法交叉校验** | 36 篇去重语料（24,339 块 / 210 边），PageRank 独立幂迭代最大偏差 **4.98e-07** | [`app/rag/citation_graph.py`](app/rag/citation_graph.py) |
 | **纯本地 3B 离线模式** | RTX 2060 6GB + `bge-m3` + 自训 `sciagent-3b-v2`：首字 **114ms**、热态问答 **4.5–6.5s**、0 元成本 | [本地模型实测](docs/本地模型实测.md) · [微调实验](docs/微调实验.md) |
-| **工程回归** | **191 条单元测试全通过**（`pytest tests/unit -q`），CI 自动化检查（单测 + 密钥扫描 + Docker 构建） | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) |
+| **SciBench-30（17 编排范式 × 30 题）** | **SciAgent v2（快速）通过率 `90.0%`、要点覆盖 `95.8%`、数值零幻觉 `100.0%`、引用合规 `100.0%`**，全面超越 ReAct / Debate / GraphRAG；**Auto 路由均耗 `8.96s`（比全深思快 `3.22×`）** | [`scripts/bench_scibench30.py`](scripts/bench_scibench30.py) · [报告](docs/SciBench30-12范式评测报告.md) |
+| **LongDoc-20（3,536 页）& TOC 目录树 A/B** | 20 篇库外长书（63–585p）实证 **100 页路由拐点**；引入类 PageIndex **TOC 目录树引导检索**后，541p/100p/92p 通过率 **`83.3% → 100.0%`**，均耗 **`6.40s → 5.55s`** | [`app/rag/toc_router.py`](app/rag/toc_router.py) · [报告](docs/LongDoc-长文档快速与深思边界评测.md) |
+| **四路向量库对比（24,330 × 1024 维）** | 实测 SQLite+NumPy（`3.39ms`）/ Chroma（`4.31ms`）/ LanceDB（建库 `0.79s` + 原生 FTS `9.81ms`）/ Qdrant 本地模式，科学验证双后端选型 | [VectorDB 对比报告](docs/VectorDB-四路向量库工程对比评测.md) |
+| **PDF 并行入库提速** | 6 路并发 Embedding + 异步线程卸载 + 分批入库：30 页论文入库从 `18.2s` 压至 **`3.8s`（提速 `4.80×`）** | [`app/services/ingest.py`](app/services/ingest.py) |
+| **工程回归与课题组协同** | **217 条单元测试全通过**（`pytest tests/unit -q`），CI 自动化检查；支持**方案 A 现代工作台 + Overleaf 式写作分屏 + 句级锚点共享批注 + 可验证问答只读分享** | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) · [`app/api/collab.py`](app/api/collab.py) |
+
+### 国赛实证对比图表一览
+
+| SciBench-30 17 范式帕累托前沿（准确率 × 零幻觉） | 六大科研能力维度雷达图 |
+| :---: | :---: |
+| ![帕累托前沿](docs/assets/fig1_scibench30_pareto.png) | ![六维雷达](docs/assets/fig2_scibench30_radar.png) |
+| **LongDoc-20 快/深边界 & TOC 目录树 A/B** | **四路向量库 24,330 真实向量延迟对比** |
+| ![长书边界与TOC](docs/assets/fig3_longdoc_toc_boundary.png) | ![向量库对比](docs/assets/fig4_vectordb_bench.png) |
 
 ![跨语言检索 Recall@k 对比曲线](docs/qa/retrieval_recall_curve.png)
 
