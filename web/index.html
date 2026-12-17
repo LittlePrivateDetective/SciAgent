@@ -1645,22 +1645,6 @@
     </div>
   </el-drawer>
 
-  <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
-       为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
-       阅读器的横向滚动，实际操作起来比切换更难用。 -->
-  <nav class="mnav">
-    <button class="mnav-btn" :class="{ on: mobilePane === 'docs' }" @click="goMobile('docs')">
-      <span class="mnav-i">文</span><span class="mnav-t">文献库</span>
-    </button>
-    <button class="mnav-btn" :class="{ on: mobilePane === 'reader' }" @click="goMobile('reader')">
-      <span class="mnav-i">读</span><span class="mnav-t">阅读</span>
-    </button>
-    <button class="mnav-btn" :class="{ on: mobilePane === 'qa' }" @click="goMobile('qa')">
-      <span class="mnav-i">问</span><span class="mnav-t">问答</span>
-    </button>
-  </nav>
-</div>
-
   <!-- 课题组共享句级锚点批注抽屉 -->
   <el-drawer v-model="ann.open" title="课题组共享批注 · Reading Group" size="420px" :with-header="true">
     <div class="ann-drawer">
@@ -1719,6 +1703,22 @@
       </div>
     </div>
   </el-drawer>
+
+  <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
+       为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
+       阅读器的横向滚动，实际操作起来比切换更难用。 -->
+  <nav class="mnav">
+    <button class="mnav-btn" :class="{ on: mobilePane === 'docs' }" @click="goMobile('docs')">
+      <span class="mnav-i">文</span><span class="mnav-t">文献库</span>
+    </button>
+    <button class="mnav-btn" :class="{ on: mobilePane === 'reader' }" @click="goMobile('reader')">
+      <span class="mnav-i">读</span><span class="mnav-t">阅读</span>
+    </button>
+    <button class="mnav-btn" :class="{ on: mobilePane === 'qa' }" @click="goMobile('qa')">
+      <span class="mnav-i">问</span><span class="mnav-t">问答</span>
+    </button>
+  </nav>
+</div>
 
 <script defer src="/static/app.js?v=107"></script>
 </body>
