@@ -2337,6 +2337,95 @@ body.is-dragging, body.is-dragging * { user-select: none !important; }
   max-width: 1040px;
 }
 
+/* Overleaf 式写作左右分屏（宽屏且右侧问答收起时自动启用，窄屏/展开问答自动退回上下布局） */
+@media (min-width: 1180px) {
+  .layout.hide-right .write-wrap {
+    flex-direction: row;
+    align-items: stretch;
+  }
+  .layout.hide-right .write-head {
+    width: 356px;
+    flex: none;
+    height: 100%;
+    overflow-y: auto;
+    border-bottom: 0;
+    border-right: 1px solid var(--line);
+    padding: 18px 18px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    box-shadow: 2px 0 8px rgba(15, 23, 42, .025);
+  }
+  .layout.hide-right .write-head .write-idea-input .el-textarea__inner {
+    min-height: 136px !important;
+  }
+  .layout.hide-right .write-head .csv-row {
+    flex-direction: column;
+    gap: 8px;
+  }
+  .layout.hide-right .write-head .csv-input .el-textarea__inner {
+    min-height: 170px !important;
+  }
+  .layout.hide-right .write-head .csv-side {
+    flex-direction: row;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 6px;
+  }
+  .layout.hide-right .write-head .csv-side .el-button {
+    margin-left: 0;
+    flex: 1 1 auto;
+  }
+  .layout.hide-right .write-head .write-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-top: 2px;
+  }
+  .layout.hide-right .write-head .write-hint {
+    order: 3;
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: #64748b;
+  }
+  .layout.hide-right .write-head .write-act-right {
+    order: 1;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .layout.hide-right .write-head .write-act-right > .el-button--primary {
+    width: 100%;
+    height: 34px;
+    font-size: 13px;
+    font-weight: 500;
+    margin-left: 0;
+  }
+  .layout.hide-right .write-head .chart-opts {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .layout.hide-right .write-head .title-input {
+    width: 100%;
+  }
+  .layout.hide-right .write-head .write-actions > .el-button--primary {
+    width: 100%;
+    height: 34px;
+    font-size: 13px;
+    font-weight: 500;
+    margin-left: 0;
+  }
+  .layout.hide-right .write-body {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    padding: 20px 26px 36px;
+  }
+  .layout.hide-right .write-canvas {
+    max-width: 920px;
+  }
+}
+
 /* 右侧问答面板内直接收起按钮 + 收起后的右侧边缘展开耳标 */
 .qa-collapse-btn {
   display: inline-flex; align-items: center; justify-content: center;
