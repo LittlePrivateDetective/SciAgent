@@ -145,3 +145,140 @@ def test_research_group_create_join_and_write_card_forward(client: TestClient):
     assert len(msgs) == 1
     assert msgs[0]["msg_type"] == "outline_card"
     assert msgs[0]["payload"]["version_label"] == "v2"
+
+
+
+def test_chat_recall_group_manage_and_remove_friend(client: TestClient):
+    alice, h_a = _reg(client, "alice_m", "林组长")
+    bob, h_b = _reg(client, "bob_m", "陈同学")
+
+    # 加好友 -> 发消息 -> 撤回消息
+    add = client.post("/api/chat/friends/add", json={"research_id": bob["research_id"]}, headers=h_a)
+    assert add.status_code == 200
+    dm_id = add.json()["room"]["id"]
+
+    s = client.post(
+        f"/api/chat/rooms/{dm_id}/messages",
+        json={"msg_type": "text", "content": "@陈同学 请看一下新实验"},
+        headers=h_a,
+    )
+    assert s.status_code == 200
+    mid = s.json()["message"]["id"]
+
+    # 非本人不能撤回
+    assert client.delete(f"/api/chat/messages/{mid}", headers=h_b).status_code == 403
+    # 本人撤回成功
+    assert client.delete(f"/api/chat/messages/{mid}", headers=h_a).status_code == 200
+    assert client.get(f"/api/chat/rooms/{dm_id}/messages", headers=h_a).json()["messages"] == []
+
+    # 建群 -> 拉人 -> 查成员 -> 群主改名 -> 成员退群 -> 群主解散群
+    grp = client.post("/api/chat/groups", json={"name": "旧群名"}, headers=h_a).json()["room"]
+    client.post("/api/chat/groups/join", json={"invite_code": grp["invite_code"]}, headers=h_b)
+
+    mem_resp = client.get(f"/api/chat/groups/{grp['id']}/members", headers=h_a)
+    assert mem_resp.status_code == 200
+    assert len(mem_resp.json()["members"]) == 2
+    assert mem_resp.json()["my_role"] == "owner"
+
+    # 非群主不能改名
+    assert client.patch(f"/api/chat/groups/{grp['id']}", json={"name": "越权改名"}, headers=h_b).status_code == 403
+    # 群主改名成功
+    rn = client.patch(f"/api/chat/groups/{grp['id']}", json={"name": "新研究分组"}, headers=h_a)
+    assert rn.status_code == 200 and rn.json()["name"] == "新研究分组"
+
+    # 成员主动退群
+    lv = client.delete(f"/api/chat/groups/{grp['id']}/members/{bob['id']}", headers=h_b)
+    assert lv.status_code == 200
+    assert len(client.get(f"/api/chat/groups/{grp['id']}/members", headers=h_a).json()["members"]) == 1
+
+    # 群主解散群
+    ds = client.delete(f"/api/chat/groups/{grp['id']}", headers=h_a)
+    assert ds.status_code == 200
+
+    # 删除好友
+    rf = client.delete(f"/api/chat/friends/{bob['id']}", headers=h_a)
+    assert rf.status_code == 200
+    assert client.get("/api/chat/rooms", headers=h_a).json()["rooms"] == []
+
+
+
+def test_chat_v3_eight_enhancements(client: TestClient):
+    alice, h_a = _reg(client, "alice_e8", "林博")
+    bob, h_b = _reg(client, "bob_e8", "陈硕")
+
+    # 1) 好友验证申请 -> 对方查询申请 -> 同意 -> 设置备注名
+    rq = client.post("/api/chat/friends/request", json={"research_id": bob["research_id"]}, headers=h_a)
+    assert rq.status_code == 200 and rq.json()["status"] == "pending"
+
+    reqs_b = client.get("/api/chat/friends/requests", headers=h_b).json()
+    assert len(reqs_b["requests"]) == 1
+    req_id = reqs_b["requests"][0]["id"]
+
+    acc = client.post(f"/api/chat/friends/requests/{req_id}/respond", json={"accept": True}, headers=h_b)
+    assert acc.status_code == 200 and acc.json()["accepted"] is True
+    dm_id = acc.json()["room"]["id"]
+
+    rk = client.patch(f"/api/chat/friends/{bob['id']}/remark", json={"remark": "同门师弟"}, headers=h_a)
+    assert rk.status_code == 200 and rk.json()["remark"] == "同门师弟"
+    rooms_a = client.get("/api/chat/rooms", headers=h_a).json()["rooms"]
+    assert rooms_a[0]["name"] == "同门师弟"
+
+    # 2) 置顶会话 + 群公告
+    grp = client.post("/api/chat/groups", json={"name": "论文精读组"}, headers=h_a).json()["room"]
+    client.post("/api/chat/groups/join", json={"invite_code": grp["invite_code"]}, headers=h_b)
+
+    pin = client.post(f"/api/chat/rooms/{dm_id}/pin", headers=h_a)
+    assert pin.status_code == 200 and pin.json()["pinned"] is True
+    rooms_a2 = client.get("/api/chat/rooms", headers=h_a).json()["rooms"]
+    assert rooms_a2[0]["id"] == dm_id and rooms_a2[0]["pinned"] is True
+
+    ann = client.patch(
+        f"/api/chat/groups/{grp['id']}/announcement",
+        json={"announcement": "周五晚 8 点组会讨论 RAG 消融实验"},
+        headers=h_a,
+    )
+    assert ann.status_code == 200 and "消融实验" in ann.json()["announcement"]
+
+    # 3) 发送消息 -> 编辑消息 -> 引用回复 -> 对方已读回执
+    m1 = client.post(
+        f"/api/chat/rooms/{grp['id']}/messages",
+        json={"msg_type": "text", "content": "初版消息"},
+        headers=h_a,
+    ).json()["message"]
+    ed = client.patch(
+        f"/api/chat/messages/{m1['id']}",
+        json={"content": "修订后的消息"},
+        headers=h_a,
+    )
+    assert ed.status_code == 200
+    assert ed.json()["message"]["content"] == "修订后的消息"
+    assert ed.json()["message"]["payload"]["edited"] is True
+
+    m2 = client.post(
+        f"/api/chat/rooms/{grp['id']}/messages",
+        json={
+            "msg_type": "text",
+            "content": "收到，我来复现",
+            "payload": {"reply_to": {"id": m1["id"], "sender_name": "林博", "preview": "修订后的消息"}},
+        },
+        headers=h_b,
+    ).json()["message"]
+    assert m2["payload"]["reply_to"]["id"] == m1["id"]
+
+    # Bob 读会话 -> Alice 查询消息看到 m1 的 read_count >= 1
+    client.post(f"/api/chat/rooms/{grp['id']}/read", headers=h_b)
+    msgs_a = client.get(f"/api/chat/rooms/{grp['id']}/messages", headers=h_a).json()["messages"]
+    m1_after = next(x for x in msgs_a if x["id"] == m1["id"])
+    assert m1_after["read_count"] >= 1 and m1_after["total_others"] == 1
+
+    # 4) 上传截图/附件并拉取
+    up = client.post(
+        "/api/chat/upload",
+        files={"file": ("exp_plot.png", b"\x89PNG\r\n\x1a\nfakeimg", "image/png")},
+        headers=h_a,
+    )
+    assert up.status_code == 200
+    ud = up.json()
+    assert ud["ok"] is True and ud["is_image"] is True
+    got = client.get(ud["url"])
+    assert got.status_code == 200 and got.content.startswith(b"\x89PNG")

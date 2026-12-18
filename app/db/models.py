@@ -409,13 +409,15 @@ class WriteVersion(Base):
 
 
 class Friendship(Base):
-    """研究员双向好友关系（通过唯一科研 ID 添加）。"""
+    """研究员双向好友关系（通过唯一科研 ID 添加，支持好友申请状态与备注名）。"""
 
     __tablename__ = "friendships"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     friend_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="accepted")  # pending / accepted
+    remark: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 
 
@@ -429,11 +431,12 @@ class ChatRoom(Base):
     name: Mapped[str] = mapped_column(String(120), default="")
     invite_code: Mapped[str] = mapped_column(String(16), default="", index=True)
     owner_id: Mapped[str] = mapped_column(String(24), default="")
+    announcement: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
 
 
 class ChatMember(Base):
-    """会话成员与已读游标（用于计算实时未读角标）。"""
+    """会话成员与已读游标（用于计算实时未读角标与个人会话置顶）。"""
 
     __tablename__ = "chat_members"
 
@@ -441,6 +444,7 @@ class ChatMember(Base):
     room_id: Mapped[str] = mapped_column(ForeignKey("chat_rooms.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     role: Mapped[str] = mapped_column(String(16), default="member")  # owner / member
+    pinned: Mapped[int] = mapped_column(Integer, default=0)
     last_read_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
     joined_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
 

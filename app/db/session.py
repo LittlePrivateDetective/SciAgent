@@ -138,6 +138,16 @@ def ensure_db_healthy() -> dict:
 # 检索、问答、阅读器、引用索引会一起 500。所以这里显式补一次，幂等。
 _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "chunks": [("embedding_local", "BLOB")],
+    "friendships": [
+        ("status", "VARCHAR(16) DEFAULT 'accepted'"),
+        ("remark", "VARCHAR(64) DEFAULT ''"),
+    ],
+    "chat_rooms": [
+        ("announcement", "TEXT DEFAULT ''"),
+    ],
+    "chat_members": [
+        ("pinned", "INTEGER DEFAULT 0"),
+    ],
 }
 
 

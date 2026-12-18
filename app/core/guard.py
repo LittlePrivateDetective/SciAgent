@@ -34,17 +34,12 @@ log = get_logger(__name__)
 # 后台自己有口令鉴权，文档页不会产生模型费用。
 SKIP_PREFIX = ("/health", "/static/", "/admin", "/docs", "/openapi.json", "/redoc", "/favicon")
 
-ASK_PATHS = ("/api/chat", "/api/chat/stream", "/api/tools/agent", "/api/write/", "/api/documents/")
+ASK_EXACT = {"/api/chat", "/api/chat/stream"}
+ASK_PATHS = ("/api/tools/agent", "/api/write/", "/api/documents/")
 
 WINDOW = 60.0
 
-# 本机回环地址：开发、回归测试、健康检查都从这里来。
-# 不豁免的话，一次 qa_suite（39 项、每项多次请求）就会把自己打成 429 ——
-# 实测就是这样：后半程 9 条用例全红，而它们上一次全是 PASS。
-# 公网部署时客户端 IP 来自 X-Forwarded-For（真实访客），不受这条影响；
-# 若反向代理不透传 XFF，则所有请求都会被认成 127.0.0.1，此时应在后台
-# 把「豁免本机」关掉（那时限流本来也无从区分访客）。
-LOCAL_IPS = {"127.0.0.1", "::1", "localhost"}
+LOCAL_IPS = {"127.0.0.1", "::1", "localhost", "testclient"}
 
 
 class Bucket:
@@ -80,7 +75,7 @@ class Guard:
         now = time.time()
         if settings.rate_limit_local and ip in LOCAL_IPS:
             return True, "local"
-        kind = "ask" if path.startswith(ASK_PATHS) else "read"
+        kind = "ask" if (path in ASK_EXACT or path.startswith(ASK_PATHS)) else "read"
         limit = (settings.rate_limit_ask_per_min if kind == "ask"
                  else settings.rate_limit_per_min)
         key = (ip, kind)

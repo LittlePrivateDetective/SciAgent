@@ -404,7 +404,21 @@ const app = createApp({
         rooms: [],
         activeRoomId: "",
         messages: [],
+        msgFilter: "all",
+        searchQuery: "",
+        docsOpen: false,
+        pendingRequests: 0,
+        requestsOpen: false,
+        requests: [],
+        replyTo: null,
+        mentionOpen: false,
+        mentionQuery: "",
+        uploading: false,
         loadingMsgs: false,
+        membersOpen: false,
+        loadingMembers: false,
+        members: [],
+        myRole: "",
         draft: "",
         sending: false,
         totalUnread: 0,
@@ -750,6 +764,64 @@ const app = createApp({
     },
     activeChatRoom() {
       return (this.chat.rooms || []).find((r) => r.id === this.chat.activeRoomId) || null;
+    },
+    filteredChatMessages() {
+      const f = this.chat.msgFilter || "all";
+      const q = (this.chat.searchQuery || "").trim().toLowerCase();
+      let list = this.chat.messages || [];
+      if (f === "qa") list = list.filter((m) => m.msg_type === "qa_card");
+      else if (f === "write") list = list.filter((m) => ["outline_card", "topology_card", "chart_card", "translate_card"].includes(m.msg_type));
+      else if (f === "annotation") list = list.filter((m) => m.msg_type === "annotation_card");
+      if (q) {
+        list = list.filter((m) => {
+          const p = m.payload || {};
+          const hay = [
+            m.content || "",
+            p.question || "",
+            p.answer || "",
+            p.title || "",
+            p.summary || "",
+            p.quote || "",
+            p.note || "",
+            (m.sender && m.sender.nickname) || "",
+          ].join(" ").toLowerCase();
+          return hay.includes(q);
+        });
+      }
+      return list;
+    },
+    roomCollectedDocs() {
+      const seen = new Map();
+      for (const m of (this.chat.messages || [])) {
+        if (m.msg_type !== "qa_card" || !m.payload || !Array.isArray(m.payload.docs)) continue;
+        for (const d of m.payload.docs) {
+          if (!d || !d.id) continue;
+          const cur = seen.get(d.id);
+          if (cur) {
+            cur.count += 1;
+          } else {
+            seen.set(d.id, {
+              id: d.id,
+              title: d.title || d.filename || d.id,
+              filename: d.filename || "",
+              download_url: d.download_url || `/api/documents/${d.id}/download`,
+              count: 1,
+            });
+          }
+        }
+      }
+      return Array.from(seen.values());
+    },
+    filteredMentionMembers() {
+      const rm = this.activeChatRoom;
+      if (!rm || rm.kind !== "group") return [];
+      const meId = this.auth.user && this.auth.user.id;
+      const q = (this.chat.mentionQuery || "").toLowerCase();
+      return (rm.members || []).filter((m) => {
+        if (m.id === meId) return false;
+        if (!q) return true;
+        return ((m.nickname || m.username || "") + " " + (m.research_id || "")).toLowerCase().includes(q);
+      });
     },
   },
   mounted() {
@@ -6173,6 +6245,38 @@ const app = createApp({
               fetch(`/api/chat/rooms/${msg.room_id}/read`, { method: "POST" }).catch(() => {});
             }
             this.loadChatRooms();
+          } else if (msg.event === "message_recalled" && msg.message_id) {
+            if (this.chat.activeRoomId === msg.room_id) {
+              this.chat.messages = (this.chat.messages || []).filter((x) => x.id !== msg.message_id);
+            }
+            this.loadChatRooms();
+          } else if (msg.event === "member_removed") {
+            if (this.chat.membersOpen && this.chat.activeRoomId === msg.room_id) {
+              this.openGroupMembers();
+            }
+            this.loadChatRooms();
+          } else if (msg.event === "message_edited" && msg.message) {
+            if (this.chat.activeRoomId === msg.room_id) {
+              const idx = (this.chat.messages || []).findIndex((x) => x.id === msg.message.id);
+              if (idx >= 0) this.chat.messages.splice(idx, 1, msg.message);
+            }
+            this.loadChatRooms();
+          } else if (msg.event === "room_read") {
+            if (this.chat.open && this.chat.activeRoomId === msg.room_id) {
+              this.refreshActiveMessagesSilent();
+            }
+          } else if (msg.event === "friend_request") {
+            this.loadChatRooms();
+            const who = (msg.from_user && (msg.from_user.nickname || msg.from_user.username)) || "新研究员";
+            ElementPlus.ElMessage.info(`收到来自「${who}」的好友申请`);
+          } else if (msg.event === "room_deleted") {
+            if (this.chat.activeRoomId && msg.room_id === this.chat.activeRoomId) {
+              this.chat.activeRoomId = "";
+              this.chat.messages = [];
+              this.chat.membersOpen = false;
+              this.chat.docsOpen = false;
+            }
+            this.loadChatRooms();
           } else if (msg.event === "room_updated") {
             this.loadChatRooms();
           }
@@ -6213,6 +6317,7 @@ const app = createApp({
         if (r && r.ok) {
           this.chat.rooms = r.rooms || [];
           this.chat.totalUnread = Number(r.total_unread) || 0;
+          this.chat.pendingRequests = Number(r.pending_requests) || 0;
         }
       } catch (_) {}
     },
@@ -6234,6 +6339,152 @@ const app = createApp({
       }
     },
 
+    async recallChatMessage(cm) {
+      if (!cm || !cm.id) return;
+      try {
+        const resp = await fetch(`/api/chat/messages/${cm.id}`, { method: "DELETE" });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          this.chat.messages = (this.chat.messages || []).filter((x) => x.id !== cm.id);
+          ElementPlus.ElMessage.success("消息已撤回");
+          this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "撤回失败");
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("撤回失败：" + e);
+      }
+    },
+
+    async openGroupMembers() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "group") return;
+      this.chat.membersOpen = true;
+      this.chat.loadingMembers = true;
+      try {
+        const r = await fetch(`/api/chat/groups/${this.activeChatRoom.id}/members`).then((x) => x.json());
+        if (r && r.members) {
+          this.chat.members = r.members;
+          this.chat.myRole = r.my_role || "";
+        }
+      } catch (_) {
+      } finally {
+        this.chat.loadingMembers = false;
+      }
+    },
+
+    mentionMember(m) {
+      const name = (m && (m.display_name || m.username)) || "";
+      if (!name) return;
+      this.chat.draft = (this.chat.draft ? this.chat.draft + " " : "") + `@${name} `;
+      this.chat.membersOpen = false;
+    },
+
+    async removeGroupMember(m) {
+      if (!this.activeChatRoom || !m) return;
+      const isSelf = this.auth.user && m.user_id === this.auth.user.id;
+      try {
+        const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}/members/${m.user_id}`, {
+          method: "DELETE",
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success(isSelf ? "已退出群聊" : "已移除该成员");
+          if (isSelf) {
+            this.chat.membersOpen = false;
+            this.chat.activeRoomId = "";
+            this.chat.messages = [];
+          } else {
+            this.openGroupMembers();
+          }
+          this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "操作失败");
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("操作失败：" + e);
+      }
+    },
+
+    renderChatTextHtml(txt) {
+      const esc = String(txt || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+      return esc
+        .replace(/@([^\s@<>&"']{1,24})/g, '<span class="cm-mention">@$1</span>')
+        .replace(/\n/g, "<br>");
+    },
+
+    async renameActiveGroup() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "group") return;
+      try {
+        const res = await ElementPlus.ElMessageBox.prompt("输入新的研究分组名称", "修改群名", {
+          inputValue: this.activeChatRoom.name || "",
+          confirmButtonText: "保存",
+          cancelButtonText: "取消",
+        });
+        const newName = (res.value || "").trim();
+        if (!newName) return;
+        const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: newName }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success("群名称已更新");
+          await this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "修改失败");
+        }
+      } catch (_) {}
+    },
+
+    async dissolveActiveGroup() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "group") return;
+      try {
+        await ElementPlus.ElMessageBox.confirm(
+          `确定解散「${this.activeChatRoom.name}」吗？群内所有消息将被清空且无法恢复。`,
+          "解散研究分组",
+          { type: "warning", confirmButtonText: "确认解散", cancelButtonText: "取消" }
+        );
+        const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}`, { method: "DELETE" });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success("研究分组已解散");
+          this.chat.membersOpen = false;
+          this.chat.activeRoomId = "";
+          this.chat.messages = [];
+          await this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "解散失败");
+        }
+      } catch (_) {}
+    },
+
+    async removeActiveFriend() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "dm" || !this.activeChatRoom.peer) return;
+      const peer = this.activeChatRoom.peer;
+      try {
+        await ElementPlus.ElMessageBox.confirm(
+          `确定删除好友「${peer.nickname || peer.username}」并清理私信记录吗？`,
+          "删除好友",
+          { type: "warning", confirmButtonText: "确认删除", cancelButtonText: "取消" }
+        );
+        const resp = await fetch(`/api/chat/friends/${peer.id}`, { method: "DELETE" });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success("已删除好友");
+          this.chat.activeRoomId = "";
+          this.chat.messages = [];
+          await this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "删除失败");
+        }
+      } catch (_) {}
+    },
+
     _scrollChatBottom() {
       const el = this.$refs.chatStreamEl;
       if (el) el.scrollTop = el.scrollHeight;
@@ -6244,14 +6495,17 @@ const app = createApp({
       if (!txt || !this.chat.activeRoomId || this.chat.sending) return;
       this.chat.sending = true;
       try {
+        const payload = this.chat.replyTo ? { reply_to: this.chat.replyTo } : {};
         const resp = await fetch(`/api/chat/rooms/${this.chat.activeRoomId}/messages`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ msg_type: "text", content: txt, payload: {} }),
+          body: JSON.stringify({ msg_type: "text", content: txt, payload }),
         });
         const r = await resp.json().catch(() => ({}));
         if (resp.ok && r.ok && r.message) {
           this.chat.draft = "";
+          this.chat.replyTo = null;
+          this.chat.mentionOpen = false;
           if (!this.chat.messages.some((x) => x.id === r.message.id)) {
             this.chat.messages.push(r.message);
           }
@@ -6370,6 +6624,314 @@ const app = createApp({
       } catch (_) {}
     },
 
+    async refreshActiveMessagesSilent() {
+      if (!this.chat.activeRoomId) return;
+      try {
+        const r = await fetch(`/api/chat/rooms/${this.chat.activeRoomId}/messages`).then((x) => x.json());
+        if (r && r.ok) this.chat.messages = r.messages || [];
+      } catch (_) {}
+    },
+
+    startReplyMessage(cm) {
+      if (!cm) return;
+      const p = cm.payload || {};
+      const preview = cm.msg_type === "text"
+        ? (cm.content || "").slice(0, 60)
+        : (p.question || p.title || p.name || p.quote || `[${cm.msg_type}]`).slice(0, 60);
+      this.chat.replyTo = {
+        id: cm.id,
+        sender_name: (cm.sender && (cm.sender.nickname || cm.sender.username)) || "研究员",
+        msg_type: cm.msg_type,
+        preview,
+      };
+    },
+
+    scrollToChatMessage(msgId) {
+      if (!msgId) return;
+      const el = document.getElementById("chat-msg-" + msgId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("highlight-flash");
+        void el.offsetWidth;
+        el.classList.add("highlight-flash");
+      }
+    },
+
+    onChatDraftInput(val) {
+      const s = String(val || "");
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "group") {
+        this.chat.mentionOpen = false;
+        return;
+      }
+      const m = s.match(/@([^\s@]{0,20})$/);
+      if (m) {
+        this.chat.mentionOpen = true;
+        this.chat.mentionQuery = m[1] || "";
+      } else {
+        this.chat.mentionOpen = false;
+        this.chat.mentionQuery = "";
+      }
+    },
+
+    pickMentionMember(m) {
+      const name = (m && (m.nickname || m.display_name || m.username)) || "";
+      if (!name) return;
+      this.chat.draft = String(this.chat.draft || "").replace(/@([^\s@]{0,20})$/, `@${name} `);
+      this.chat.mentionOpen = false;
+      this.chat.mentionQuery = "";
+    },
+
+    async onChatFileChange(ev) {
+      const f = ev && ev.target && ev.target.files && ev.target.files[0];
+      if (ev && ev.target) ev.target.value = "";
+      if (f) await this._uploadAndSendChatFile(f);
+    },
+
+    async onChatPaste(ev) {
+      const items = (ev && ev.clipboardData && ev.clipboardData.items) || [];
+      for (const it of items) {
+        if (it.kind === "file") {
+          const f = it.getAsFile();
+          if (f) {
+            ev.preventDefault();
+            await this._uploadAndSendChatFile(f);
+            return;
+          }
+        }
+      }
+    },
+
+    async _uploadAndSendChatFile(file) {
+      if (!this.chat.activeRoomId || this.chat.uploading) return;
+      this.chat.uploading = true;
+      try {
+        const fd = new FormData();
+        fd.append("file", file, file.name || "screenshot.png");
+        const up = await fetch("/api/chat/upload", { method: "POST", body: fd });
+        const ur = await up.json().catch(() => ({}));
+        if (!up.ok || !ur.ok) {
+          ElementPlus.ElMessage.error(ur.detail || "上传失败");
+          return;
+        }
+        const mtype = ur.is_image ? "image" : "file";
+        const payload = {
+          url: ur.url,
+          name: ur.name,
+          size: ur.size,
+          mime: ur.mime,
+          ...(this.chat.replyTo ? { reply_to: this.chat.replyTo } : {}),
+        };
+        const resp = await fetch(`/api/chat/rooms/${this.chat.activeRoomId}/messages`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ msg_type: mtype, content: "", payload }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok && r.message) {
+          this.chat.replyTo = null;
+          if (!this.chat.messages.some((x) => x.id === r.message.id)) {
+            this.chat.messages.push(r.message);
+          }
+          this.$nextTick(() => this._scrollChatBottom());
+          this.loadChatRooms();
+        }
+      } catch (e) {
+        ElementPlus.ElMessage.error("发送附件失败：" + e);
+      } finally {
+        this.chat.uploading = false;
+      }
+    },
+
+    formatFileSize(n) {
+      const v = Number(n) || 0;
+      if (v < 1024) return `${v} B`;
+      if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+      return `${(v / (1024 * 1024)).toFixed(1)} MB`;
+    },
+
+    async togglePinRoom(rm) {
+      if (!rm) return;
+      try {
+        const r = await fetch(`/api/chat/rooms/${rm.id}/pin`, { method: "POST" }).then((x) => x.json());
+        if (r && r.ok) {
+          ElementPlus.ElMessage.success(r.pinned ? "已置顶该会话" : "已取消置顶");
+          await this.loadChatRooms();
+        }
+      } catch (_) {}
+    },
+
+    async editGroupAnnouncement() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "group") return;
+      try {
+        const res = await ElementPlus.ElMessageBox.prompt("输入群公告（留空可清空公告）", "编辑群公告", {
+          inputValue: this.activeChatRoom.announcement || "",
+          inputType: "textarea",
+          confirmButtonText: "发布",
+          cancelButtonText: "取消",
+        });
+        const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}/announcement`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ announcement: (res.value || "").trim() }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success("群公告已更新");
+          await this.loadChatRooms();
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "更新失败");
+        }
+      } catch (_) {}
+    },
+
+    async submitFriendRequest() {
+      const rid = (this.chat.friendRid || "").trim();
+      if (!rid || this.chat.submitting) return;
+      this.chat.submitting = true;
+      try {
+        const resp = await fetch("/api/chat/friends/request", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ research_id: rid }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          this.chat.addModal = false;
+          this.chat.friendRid = "";
+          if (r.status === "accepted") {
+            ElementPlus.ElMessage.success("已是好友，已打开私信会话");
+            await this.loadChatRooms();
+            if (r.room) this.selectChatRoom(r.room);
+          } else {
+            ElementPlus.ElMessage.success("好友验证申请已发送，等待对方同意");
+          }
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "发送申请失败");
+        }
+      } finally {
+        this.chat.submitting = false;
+      }
+    },
+
+    async openFriendRequests() {
+      this.chat.requestsOpen = true;
+      try {
+        const r = await fetch("/api/chat/friends/requests").then((x) => x.json());
+        if (r && r.ok) this.chat.requests = r.requests || [];
+      } catch (_) {}
+    },
+
+    async respondFriendRequest(rq, accept) {
+      if (!rq) return;
+      try {
+        const resp = await fetch(`/api/chat/friends/requests/${rq.id}/respond`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ accept }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success(accept ? "已同意好友申请" : "已拒绝申请");
+          this.chat.requests = (this.chat.requests || []).filter((x) => x.id !== rq.id);
+          await this.loadChatRooms();
+          if (accept && r.room) {
+            this.chat.requestsOpen = false;
+            this.selectChatRoom(r.room);
+          }
+        }
+      } catch (_) {}
+    },
+
+    async editFriendRemark() {
+      if (!this.activeChatRoom || this.activeChatRoom.kind !== "dm" || !this.activeChatRoom.peer) return;
+      const peer = this.activeChatRoom.peer;
+      try {
+        const res = await ElementPlus.ElMessageBox.prompt("设置好友备注名（留空恢复原昵称）", "好友备注", {
+          inputValue: peer.remark || "",
+          confirmButtonText: "保存",
+          cancelButtonText: "取消",
+        });
+        const resp = await fetch(`/api/chat/friends/${peer.id}/remark`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ remark: (res.value || "").trim() }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          ElementPlus.ElMessage.success("备注名已保存");
+          await this.loadChatRooms();
+        }
+      } catch (_) {}
+    },
+
+    async editChatMessage(cm) {
+      if (!cm || cm.msg_type !== "text") return;
+      try {
+        const res = await ElementPlus.ElMessageBox.prompt("编辑已发送的消息", "编辑消息", {
+          inputValue: cm.content || "",
+          inputType: "textarea",
+          confirmButtonText: "保存",
+          cancelButtonText: "取消",
+        });
+        const txt = (res.value || "").trim();
+        if (!txt) return;
+        const resp = await fetch(`/api/chat/messages/${cm.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: txt }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok && r.message) {
+          const idx = (this.chat.messages || []).findIndex((x) => x.id === cm.id);
+          if (idx >= 0) this.chat.messages.splice(idx, 1, r.message);
+          ElementPlus.ElMessage.success("消息已更新");
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "编辑失败");
+        }
+      } catch (_) {}
+    },
+
+    async reForwardChatMessage(cm) {
+      if (!cm) return;
+      await this.loadChatRooms();
+      const p = cm.payload || {};
+      const badgeMap = {
+        qa_card: "AI 科研问答",
+        outline_card: "论文框架",
+        topology_card: "系统架构图",
+        chart_card: "数据图表",
+        translate_card: "学术译英",
+        annotation_card: "句级批注",
+        image: "图片截图",
+        file: "文件附件",
+      };
+      this.forward.note = "";
+      this.forward.msgType = cm.msg_type;
+      this.forward.badge = badgeMap[cm.msg_type] || "科研消息";
+      this.forward.title = p.question || p.title || p.name || p.quote || "科研分享";
+      this.forward.subtitle = "二次转发到其他好友或研究分组";
+      const cleanPayload = { ...p };
+      delete cleanPayload.reply_to;
+      this.forward.payload = cleanPayload;
+      this.forward.open = true;
+    },
+
+    continueAskFromCard(cm) {
+      if (!cm || !cm.payload) return;
+      const p = cm.payload;
+      this.chat.open = false;
+      this.workspaceMode = "read";
+      if (p.docs && p.docs.length && p.docs[0].id) {
+        this.openDocByIdFromChat(p.docs[0].id);
+      }
+      const q = (p.question || "").trim();
+      const ans = (p.answer || "").slice(0, 180).trim();
+      this.input = q
+        ? `基于之前的结论继续追问（原问题：${q}；原要点：${ans}…）：`
+        : `基于转发的科研问答继续追问：`;
+      ElementPlus.ElMessage.success("已带入问答上下文，补充你的追问后即可发送");
+    },
+
     async openForward(kind, ctx) {
       if (this.localOfflineUi) {
         ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停转发，切回云端模式即可使用");
@@ -6408,11 +6970,20 @@ const app = createApp({
         const ans = (m.rawText || m._raw || "").trim();
         const verdict = m.checks && m.checks.bad_numbers && !m.checks.bad_numbers.length
           ? "100% 数值核验通过" : "";
+        const evidences = (m.evidence || []).slice(0, 8).map((ev) => {
+          const d = (this.docs || []).find((x) => x.id === ev.doc_id);
+          return {
+            doc_id: ev.doc_id || "",
+            doc_title: ev.doc_title || (d ? (d.title || d.filename) : (ev.doc_id || "文献")),
+            page: ev.page || ev.page_num || "?",
+            snippet: (ev.snippet || ev.text || ev.content || "").slice(0, 260),
+          };
+        }).filter((ev) => ev.snippet);
         this.forward.msgType = "qa_card";
         this.forward.badge = "AI 科研问答";
         this.forward.title = qText || "AI 科研问答结论";
         this.forward.subtitle = `附 ${docsPreview.length} 篇检索文献（对方可直接下载 PDF）`;
-        this.forward.payload = { question: qText, answer: ans, verdict, docs: docsPreview, doc_ids: docIds };
+        this.forward.payload = { question: qText, answer: ans, verdict, docs: docsPreview, doc_ids: docIds, evidences };
       } else if (kind === "outline" && this.wr.result) {
         const r = this.wr.result;
         const secNames = (r.sections || []).map((s) => s.name).join(" · ");

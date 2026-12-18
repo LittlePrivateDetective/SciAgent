@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.auth import get_current_user
+from app.core.config import settings
 from app.db.models import (
     ChatMember,
     ChatMessage,
@@ -168,9 +169,17 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
         other_id = next((uid for uid in uid_list if uid != me_id), me_id)
         other = users.get(other_id)
         if other:
-            display_name = other.nickname or other.username
+            fs = db.scalar(
+                select(Friendship).where(Friendship.user_id == me_id, Friendship.friend_id == other_id)
+            )
+            remark = (fs.remark or "").strip() if fs else ""
+            display_name = remark or other.nickname or other.username
             avatar_color = other.avatar_color or "#2563eb"
-            peer = {**other.to_public(), "online": ws_manager.is_online(other.id)}
+            peer = {
+                **other.to_public(),
+                "remark": remark,
+                "online": ws_manager.is_online(other.id),
+            }
 
     preview = ""
     last_time = room.created_at.strftime("%H:%M") if room.created_at else ""
@@ -186,6 +195,8 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
                 "chart_card": "[数据图表卡片]",
                 "translate_card": "[学术译文卡片]",
                 "annotation_card": "[句级批注卡片]",
+                "image": "[图片]",
+                "file": "[附件]",
             }
             tag = labels.get(last_msg.msg_type, "[科研卡片]")
             preview = f"{tag} {(last_msg.content or '')[:32]}".strip()
@@ -198,6 +209,8 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
         "name": display_name or "未命名研究组",
         "invite_code": room.invite_code or "",
         "owner_id": room.owner_id,
+        "announcement": room.announcement or "",
+        "pinned": bool(my_mem.pinned if my_mem else 0),
         "avatar_color": avatar_color,
         "peer": peer,
         "member_count": len(members),
@@ -213,12 +226,26 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
     }
 
 
-def _serialize_message(db: Session, msg: ChatMessage, sender: User | None = None) -> dict[str, Any]:
+def _serialize_message(
+    db: Session,
+    msg: ChatMessage,
+    sender: User | None = None,
+    room_members: list[ChatMember] | None = None,
+) -> dict[str, Any]:
     u = sender or db.get(User, msg.sender_id)
     try:
         payload = json.loads(msg.payload_json or "{}")
     except Exception:
         payload = {}
+    read_count = 0
+    total_others = 0
+    if room_members is not None and msg.created_at:
+        for rm in room_members:
+            if rm.user_id == msg.sender_id:
+                continue
+            total_others += 1
+            if rm.last_read_at and rm.last_read_at >= msg.created_at:
+                read_count += 1
     return {
         "id": msg.id,
         "room_id": msg.room_id,
@@ -227,6 +254,8 @@ def _serialize_message(db: Session, msg: ChatMessage, sender: User | None = None
         "msg_type": msg.msg_type,
         "content": msg.content or "",
         "payload": payload,
+        "read_count": read_count,
+        "total_others": total_others,
         "created_at": msg.created_at.strftime("%Y-%m-%d %H:%M:%S") if msg.created_at else "",
         "time_short": msg.created_at.strftime("%H:%M") if msg.created_at else "",
     }
@@ -432,13 +461,27 @@ def list_rooms(user: User = Depends(get_current_user), db: Session = Depends(get
     rids = list(
         db.scalars(select(ChatMember.room_id).where(ChatMember.user_id == user.id)).all()
     )
+    pending_reqs = int(
+        db.scalar(
+            select(func.count(Friendship.id)).where(
+                Friendship.friend_id == user.id,
+                Friendship.status == "pending",
+            )
+        )
+        or 0
+    )
     if not rids:
-        return {"ok": True, "rooms": [], "total_unread": 0}
+        return {"ok": True, "rooms": [], "total_unread": 0, "pending_requests": pending_reqs}
     rooms = list(db.scalars(select(ChatRoom).where(ChatRoom.id.in_(rids))).all())
     items = [_serialize_room(db, rm, user.id) for rm in rooms]
-    items.sort(key=lambda x: x["last_ts"], reverse=True)
+    items.sort(key=lambda x: (1 if x.get("pinned") else 0, x["last_ts"]), reverse=True)
     total_unread = sum(x["unread"] for x in items)
-    return {"ok": True, "rooms": items, "total_unread": total_unread}
+    return {
+        "ok": True,
+        "rooms": items,
+        "total_unread": total_unread,
+        "pending_requests": pending_reqs,
+    }
 
 
 @chat_router.get("/api/chat/rooms/{room_id}/messages")
@@ -456,6 +499,12 @@ def list_messages(
     mem.last_read_at = datetime.now()
     db.commit()
 
+    room_members = list(db.scalars(select(ChatMember).where(ChatMember.room_id == room_id)).all())
+    _schedule_broadcast(
+        [m.user_id for m in room_members if m.user_id != user.id],
+        {"event": "room_read", "room_id": room_id, "user_id": user.id},
+    )
+
     rows = list(
         db.scalars(
             select(ChatMessage)
@@ -471,7 +520,7 @@ def list_messages(
     } if sids else {}
     return {
         "ok": True,
-        "messages": [_serialize_message(db, r, users.get(r.sender_id)) for r in rows],
+        "messages": [_serialize_message(db, r, users.get(r.sender_id), room_members) for r in rows],
     }
 
 
@@ -516,8 +565,9 @@ async def send_message(
     db.commit()
     db.refresh(msg)
 
-    msg_dict = _serialize_message(db, msg, user)
-    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    room_members = list(db.scalars(select(ChatMember).where(ChatMember.room_id == room_id)).all())
+    msg_dict = _serialize_message(db, msg, user, room_members)
+    mids = [m.user_id for m in room_members]
     await ws_manager.send_to_users(
         mids,
         {"event": "new_message", "room_id": room_id, "message": msg_dict},
@@ -526,7 +576,7 @@ async def send_message(
 
 
 @chat_router.post("/api/chat/rooms/{room_id}/read")
-def mark_read(
+async def mark_read(
     room_id: str,
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -537,6 +587,17 @@ def mark_read(
     if mem:
         mem.last_read_at = datetime.now()
         db.commit()
+        mids = list(
+            db.scalars(
+                select(ChatMember.user_id).where(
+                    ChatMember.room_id == room_id, ChatMember.user_id != user.id
+                )
+            ).all()
+        )
+        await ws_manager.send_to_users(
+            mids,
+            {"event": "room_read", "room_id": room_id, "user_id": user.id},
+        )
     return {"ok": True}
 
 
@@ -556,3 +617,480 @@ def download_document_pdf(doc_id: str, db: Session = Depends(get_db)):
         media_type="application/pdf",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded}"},
     )
+
+
+@chat_router.delete("/api/chat/messages/{msg_id}")
+async def recall_message(
+    msg_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """撤回/删除自己发送的消息，并实时通知会话内其他成员。"""
+    msg = db.get(ChatMessage, msg_id)
+    if not msg:
+        raise HTTPException(404, "消息不存在")
+    if msg.sender_id != user.id:
+        raise HTTPException(403, "只能撤回自己发送的消息")
+    room_id = msg.room_id
+    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    db.delete(msg)
+    db.commit()
+    await ws_manager.send_to_users(
+        mids,
+        {"event": "message_recalled", "room_id": room_id, "message_id": msg_id},
+    )
+    return {"ok": True, "message_id": msg_id}
+
+
+@chat_router.get("/api/chat/groups/{room_id}/members")
+def list_group_members(
+    room_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """获取群聊成员列表（含科研 ID、角色、在线状态）。"""
+    mem = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not mem:
+        raise HTTPException(403, "你不在该群聊中")
+    rows = db.execute(
+        select(ChatMember, User)
+        .join(User, User.id == ChatMember.user_id)
+        .where(ChatMember.room_id == room_id)
+        .order_by(ChatMember.joined_at.asc())
+    ).all()
+    return {
+        "members": [
+            {
+                "user_id": u.id,
+                "username": u.username,
+                "display_name": u.nickname or u.username,
+                "research_id": u.research_id,
+                "role": m.role,
+                "online": ws_manager.is_online(u.id),
+            }
+            for m, u in rows
+        ],
+        "my_role": mem.role,
+    }
+
+
+@chat_router.delete("/api/chat/groups/{room_id}/members/{target_user_id}")
+async def remove_group_member(
+    room_id: str,
+    target_user_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """群主踢人或成员主动退群。"""
+    room = db.get(ChatRoom, room_id)
+    if not room or room.kind != "group":
+        raise HTTPException(404, "群聊不存在")
+    me = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not me:
+        raise HTTPException(403, "你不在该群聊中")
+    target = db.scalar(
+        select(ChatMember).where(
+            ChatMember.room_id == room_id, ChatMember.user_id == target_user_id
+        )
+    )
+    if not target:
+        raise HTTPException(404, "该成员不在群聊中")
+    if target_user_id != user.id and me.role != "owner":
+        raise HTTPException(403, "仅群主可移除其他成员")
+    if target_user_id == user.id and me.role == "owner":
+        raise HTTPException(400, "群主暂不支持直接退群")
+
+    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    db.delete(target)
+    db.commit()
+    await ws_manager.send_to_users(
+        mids,
+        {"event": "member_removed", "room_id": room_id, "user_id": target_user_id},
+    )
+    return {"ok": True}
+
+
+class RenameGroupIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+@chat_router.patch("/api/chat/groups/{room_id}")
+async def rename_group(
+    room_id: str,
+    body: RenameGroupIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """群主修改研究分组名称。"""
+    room = db.get(ChatRoom, room_id)
+    if not room or room.kind != "group":
+        raise HTTPException(404, "群聊不存在")
+    me = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not me or me.role != "owner":
+        raise HTTPException(403, "仅群主可修改群名称")
+    new_name = body.name.strip()
+    if not new_name:
+        raise HTTPException(400, "群名称不能为空")
+    room.name = new_name
+    db.commit()
+    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    await ws_manager.send_to_users(
+        mids,
+        {"event": "room_updated", "room_id": room_id, "name": new_name},
+    )
+    return {"ok": True, "name": new_name}
+
+
+@chat_router.delete("/api/chat/groups/{room_id}")
+async def dissolve_group(
+    room_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """群主解散研究分组（清理群消息、成员与群记录）。"""
+    room = db.get(ChatRoom, room_id)
+    if not room or room.kind != "group":
+        raise HTTPException(404, "群聊不存在")
+    me = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not me or me.role != "owner":
+        raise HTTPException(403, "仅群主可解散群聊")
+    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    for m in db.scalars(select(ChatMessage).where(ChatMessage.room_id == room_id)).all():
+        db.delete(m)
+    for cm in db.scalars(select(ChatMember).where(ChatMember.room_id == room_id)).all():
+        db.delete(cm)
+    db.delete(room)
+    db.commit()
+    await ws_manager.send_to_users(
+        mids,
+        {"event": "room_deleted", "room_id": room_id},
+    )
+    return {"ok": True}
+
+
+@chat_router.delete("/api/chat/friends/{peer_user_id}")
+async def remove_friend(
+    peer_user_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """删除好友关系，并清理双方私信会话。"""
+    fships = db.scalars(
+        select(Friendship).where(
+            or_(
+                and_(Friendship.user_id == user.id, Friendship.friend_id == peer_user_id),
+                and_(Friendship.user_id == peer_user_id, Friendship.friend_id == user.id),
+            )
+        )
+    ).all()
+    if not fships:
+        raise HTTPException(404, "好友关系不存在")
+    for f in fships:
+        db.delete(f)
+
+    # 找两人共有的 DM 会话并清理
+    my_dm_ids = list(
+        db.scalars(
+            select(ChatRoom.id)
+            .join(ChatMember, ChatMember.room_id == ChatRoom.id)
+            .where(ChatRoom.kind == "dm", ChatMember.user_id == user.id)
+        ).all()
+    )
+    deleted_room_id = ""
+    if my_dm_ids:
+        peer_mem = db.scalar(
+            select(ChatMember).where(
+                ChatMember.room_id.in_(my_dm_ids),
+                ChatMember.user_id == peer_user_id,
+            )
+        )
+        if peer_mem:
+            deleted_room_id = peer_mem.room_id
+            for m in db.scalars(select(ChatMessage).where(ChatMessage.room_id == deleted_room_id)).all():
+                db.delete(m)
+            for cm in db.scalars(select(ChatMember).where(ChatMember.room_id == deleted_room_id)).all():
+                db.delete(cm)
+            dm_room = db.get(ChatRoom, deleted_room_id)
+            if dm_room:
+                db.delete(dm_room)
+
+    db.commit()
+    await ws_manager.send_to_users(
+        [user.id, peer_user_id],
+        {"event": "room_deleted", "room_id": deleted_room_id},
+    )
+    return {"ok": True, "room_id": deleted_room_id}
+
+
+
+@chat_router.post("/api/chat/rooms/{room_id}/pin")
+def toggle_pin_room(
+    room_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """切换当前会话的个人置顶状态。"""
+    mem = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not mem:
+        raise HTTPException(403, "你不在该会话中")
+    mem.pinned = 0 if mem.pinned else 1
+    db.commit()
+    return {"ok": True, "pinned": bool(mem.pinned)}
+
+
+class AnnouncementIn(BaseModel):
+    announcement: str = Field(default="", max_length=500)
+
+
+@chat_router.patch("/api/chat/groups/{room_id}/announcement")
+async def update_group_announcement(
+    room_id: str,
+    body: AnnouncementIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """群主发布或清空群公告。"""
+    room = db.get(ChatRoom, room_id)
+    if not room or room.kind != "group":
+        raise HTTPException(404, "群聊不存在")
+    me = db.scalar(
+        select(ChatMember).where(ChatMember.room_id == room_id, ChatMember.user_id == user.id)
+    )
+    if not me or me.role != "owner":
+        raise HTTPException(403, "仅群主可编辑群公告")
+    room.announcement = (body.announcement or "").strip()
+    db.commit()
+    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
+    await ws_manager.send_to_users(
+        mids,
+        {"event": "room_updated", "room_id": room_id, "announcement": room.announcement},
+    )
+    return {"ok": True, "announcement": room.announcement}
+
+
+class FriendRequestIn(BaseModel):
+    research_id: str = Field(..., min_length=2, max_length=64)
+
+
+@chat_router.post("/api/chat/friends/request")
+async def send_friend_request(
+    body: FriendRequestIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """发送好友验证申请（微信式：需对方同意后建立好友关系与私信会话）。"""
+    target = _find_user_by_ident(db, body.research_id)
+    if not target:
+        raise HTTPException(404, "未找到该科研 ID 或用户名")
+    if target.id == user.id:
+        raise HTTPException(400, "不能添加自己为好友")
+
+    existing = db.scalar(
+        select(Friendship).where(Friendship.user_id == user.id, Friendship.friend_id == target.id)
+    )
+    if existing and existing.status == "accepted":
+        room = _find_or_create_dm(db, user.id, target.id)
+        return {"ok": True, "status": "accepted", "room": _serialize_room(db, room, user.id)}
+    if existing and existing.status == "pending":
+        return {"ok": True, "status": "pending", "request_id": existing.id}
+
+    # 若对方已经发过申请给我，直接互相通过
+    rev = db.scalar(
+        select(Friendship).where(
+            Friendship.user_id == target.id,
+            Friendship.friend_id == user.id,
+            Friendship.status == "pending",
+        )
+    )
+    if rev:
+        rev.status = "accepted"
+        db.add(Friendship(user_id=user.id, friend_id=target.id, status="accepted"))
+        db.commit()
+        room = _find_or_create_dm(db, user.id, target.id)
+        await ws_manager.send_to_users([user.id, target.id], {"event": "room_updated"})
+        return {"ok": True, "status": "accepted", "room": _serialize_room(db, room, user.id)}
+
+    req = Friendship(user_id=user.id, friend_id=target.id, status="pending")
+    db.add(req)
+    db.commit()
+    db.refresh(req)
+    await ws_manager.send_to_users(
+        [target.id],
+        {"event": "friend_request", "request_id": req.id, "from_user": user.to_public()},
+    )
+    return {"ok": True, "status": "pending", "request_id": req.id}
+
+
+@chat_router.get("/api/chat/friends/requests")
+def list_friend_requests(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """查看发给当前用户的待处理好友申请。"""
+    rows = db.execute(
+        select(Friendship, User)
+        .join(User, User.id == Friendship.user_id)
+        .where(Friendship.friend_id == user.id, Friendship.status == "pending")
+        .order_by(desc(Friendship.created_at))
+    ).all()
+    return {
+        "ok": True,
+        "requests": [
+            {
+                "id": f.id,
+                "from_user": u.to_public(),
+                "created_at": f.created_at.strftime("%Y-%m-%d %H:%M") if f.created_at else "",
+            }
+            for f, u in rows
+        ],
+    }
+
+
+class RespondFriendReqIn(BaseModel):
+    accept: bool = True
+
+
+@chat_router.post("/api/chat/friends/requests/{req_id}/respond")
+async def respond_friend_request(
+    req_id: int,
+    body: RespondFriendReqIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """同意或拒绝收到的好友验证申请。"""
+    req = db.get(Friendship, req_id)
+    if not req or req.friend_id != user.id or req.status != "pending":
+        raise HTTPException(404, "好友申请不存在或已处理")
+    sender_id = req.user_id
+    if not body.accept:
+        db.delete(req)
+        db.commit()
+        return {"ok": True, "accepted": False}
+
+    req.status = "accepted"
+    rev = db.scalar(
+        select(Friendship).where(Friendship.user_id == user.id, Friendship.friend_id == sender_id)
+    )
+    if rev:
+        rev.status = "accepted"
+    else:
+        db.add(Friendship(user_id=user.id, friend_id=sender_id, status="accepted"))
+    db.commit()
+    room = _find_or_create_dm(db, user.id, sender_id)
+    await ws_manager.send_to_users([user.id, sender_id], {"event": "room_updated"})
+    return {"ok": True, "accepted": True, "room": _serialize_room(db, room, user.id)}
+
+
+class RemarkIn(BaseModel):
+    remark: str = Field(default="", max_length=64)
+
+
+@chat_router.patch("/api/chat/friends/{peer_user_id}/remark")
+def update_friend_remark(
+    peer_user_id: str,
+    body: RemarkIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """给好友设置备注名。"""
+    fs = db.scalar(
+        select(Friendship).where(Friendship.user_id == user.id, Friendship.friend_id == peer_user_id)
+    )
+    if not fs:
+        raise HTTPException(404, "好友关系不存在")
+    fs.remark = (body.remark or "").strip()
+    db.commit()
+    return {"ok": True, "remark": fs.remark}
+
+
+class EditMessageIn(BaseModel):
+    content: str = Field(..., min_length=1, max_length=4000)
+
+
+@chat_router.patch("/api/chat/messages/{msg_id}")
+async def edit_message(
+    msg_id: str,
+    body: EditMessageIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """发送者编辑自己发出的纯文本消息。"""
+    msg = db.get(ChatMessage, msg_id)
+    if not msg:
+        raise HTTPException(404, "消息不存在")
+    if msg.sender_id != user.id:
+        raise HTTPException(403, "只能编辑自己发送的消息")
+    if msg.msg_type != "text":
+        raise HTTPException(400, "仅纯文本消息支持编辑")
+    new_content = body.content.strip()
+    if not new_content:
+        raise HTTPException(400, "消息内容不能为空")
+
+    try:
+        payload = json.loads(msg.payload_json or "{}")
+    except Exception:
+        payload = {}
+    payload["edited"] = True
+    msg.content = new_content
+    msg.payload_json = json.dumps(payload, ensure_ascii=False)
+    db.commit()
+    db.refresh(msg)
+
+    room_members = list(db.scalars(select(ChatMember).where(ChatMember.room_id == msg.room_id)).all())
+    msg_dict = _serialize_message(db, msg, user, room_members)
+    await ws_manager.send_to_users(
+        [m.user_id for m in room_members],
+        {"event": "message_edited", "room_id": msg.room_id, "message": msg_dict},
+    )
+    return {"ok": True, "message": msg_dict}
+
+
+@chat_router.post("/api/chat/upload")
+async def upload_chat_file(
+    file: UploadFile = File(...),
+    user: User = Depends(get_current_user),
+):
+    """上传聊天图片/截图或本地文件附件（最大 15MB）。"""
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "上传文件为空")
+    if len(data) > 15 * 1024 * 1024:
+        raise HTTPException(413, "单个聊天附件不能超过 15MB")
+
+    orig_name = Path(file.filename or "file.bin").name
+    ext = Path(orig_name).suffix.lower()[:12]
+    safe_name = f"{secrets.token_hex(8)}{ext}"
+    up_dir = settings.data_path / "chat_uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    (up_dir / safe_name).write_bytes(data)
+
+    mime = (file.content_type or "").lower()
+    is_image = mime.startswith("image/") or ext in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+    return {
+        "ok": True,
+        "url": f"/api/chat/files/{safe_name}",
+        "name": orig_name,
+        "size": len(data),
+        "mime": mime,
+        "is_image": is_image,
+    }
+
+
+@chat_router.get("/api/chat/files/{filename}")
+def get_chat_file(filename: str):
+    """获取聊天中发送的图片或附件。"""
+    safe = Path(filename).name
+    p = settings.data_path / "chat_uploads" / safe
+    if not p.exists() or not p.is_file():
+        raise HTTPException(404, "文件不存在")
+    return FileResponse(path=str(p))

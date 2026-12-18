@@ -3837,3 +3837,418 @@ body {
   .chat-shell { grid-template-columns: 1fr; height: auto; }
   .chat-side { border-right: 0; border-bottom: 1px solid rgba(15, 23, 42, 0.08); padding-right: 0; padding-bottom: 10px; }
 }
+
+/* Stage 3 补强：消息筛选条、撤回按钮、QA 证据片段展开、群成员管理 */
+.chat-filter-bar { display: flex; gap: 6px; padding: 6px 14px; border-bottom: 1px solid rgba(15, 23, 42, .06); background: rgba(248, 250, 255, .65); }
+.cf-pill { border: 1px solid rgba(37, 99, 235, .14); background: rgba(255, 255, 255, .72); color: #475569; font-size: 11.5px; padding: 3px 10px; border-radius: 999px; cursor: pointer; transition: all .15s; }
+.cf-pill.on { background: rgba(37, 99, 235, .12); color: #1d4ed8; border-color: rgba(37, 99, 235, .36); font-weight: 600; }
+.cm-recall-btn { margin-left: 6px; border: none; background: transparent; color: #94a3b8; font-size: 11px; cursor: pointer; padding: 0 3px; }
+.cm-recall-btn:hover { color: #ef4444; text-decoration: underline; }
+.rcard-ev-wrap { margin-top: 8px; border-top: 1px dashed rgba(37, 99, 235, .16); padding-top: 6px; }
+.rcard-ev-toggle { border: none; background: rgba(37, 99, 235, .08); color: #1d4ed8; font-size: 11.5px; padding: 3px 9px; border-radius: 6px; cursor: pointer; }
+.rcard-ev-list { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.rcard-ev-item { background: rgba(255, 255, 255, .72); border: 1px solid rgba(15, 23, 42, .06); border-radius: 8px; padding: 6px 8px; font-size: 11.5px; }
+.rcard-ev-src { font-weight: 600; color: #1e40af; font-size: 11px; }
+.rcard-ev-txt { color: #334155; margin-top: 2px; line-height: 1.45; }
+.gm-list { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+.gm-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-radius: 10px; background: rgba(248, 250, 255, .85); border: 1px solid rgba(15, 23, 42, .06); }
+.gm-name { font-weight: 600; font-size: 13px; color: #0f172a; }
+.gm-role { margin-left: 6px; font-size: 10.5px; padding: 1px 6px; border-radius: 999px; background: rgba(37, 99, 235, .12); color: #1d4ed8; }
+.gm-dot { margin-left: 6px; font-size: 11px; color: #94a3b8; }
+.gm-dot.on { color: #16a34a; }
+.gm-rid { font-size: 11px; color: #64748b; margin-top: 2px; font-family: ui-monospace, monospace; }
+.gm-acts { display: flex; gap: 6px; }
+.gm-btn { border: 1px solid rgba(37, 99, 235, .2); background: #fff; color: #1d4ed8; font-size: 11.5px; padding: 3px 9px; border-radius: 7px; cursor: pointer; }
+.gm-btn.danger { border-color: rgba(239, 68, 68, .28); color: #dc2626; }
+
+/* Stage 3 二期补强：消息搜索框、@提及高亮、群主管理条、删除好友按钮 */
+.chat-filter-bar { align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.cf-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.cf-search { height: 26px; width: 156px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(37, 99, 235, .18); background: rgba(255, 255, 255, .86); font-size: 11.5px; color: #1e293b; outline: none; }
+.cf-search:focus { border-color: #2563eb; box-shadow: 0 0 0 2px rgba(37, 99, 235, .12); }
+.cm-mention { display: inline-block; padding: 0 5px; margin: 0 1px; border-radius: 5px; background: rgba(37, 99, 235, .14); color: #1d4ed8; font-weight: 600; }
+.cm-row.mine .cm-mention { background: rgba(255, 255, 255, .24); color: #ffffff; }
+.gm-owner-bar { display: flex; justify-content: flex-end; gap: 8px; margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px dashed rgba(15, 23, 42, .08); }
+.cmh-invite.danger { color: #dc2626; border-color: rgba(239, 68, 68, .28); }
+
+/* Stage 3 三期补强（对标微信/抖音 8 项协同能力） */
+.chat-req-banner { margin: 0 10px 8px; padding: 7px 10px; border-radius: 10px; border: 1px solid rgba(37, 99, 235, .24); background: rgba(37, 99, 235, .08); color: #1d4ed8; font-size: 12px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; cursor: pointer; }
+.chat-room-item.pinned { background: rgba(37, 99, 235, .055); }
+.cr-pin-ic { margin-right: 3px; font-size: 11px; }
+.cr-right-acts { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.cr-pin-btn { opacity: 0; border: none; background: rgba(15, 23, 42, .06); color: #475569; font-size: 10px; padding: 1px 5px; border-radius: 4px; cursor: pointer; transition: opacity .15s; }
+.chat-room-item:hover .cr-pin-btn { opacity: 1; }
+.chat-ann-bar { display: flex; align-items: center; gap: 8px; padding: 6px 14px; background: rgba(254, 249, 195, .55); border-bottom: 1px solid rgba(202, 138, 4, .18); font-size: 12px; color: #713f12; }
+.cab-tag { flex-shrink: 0; padding: 1px 6px; border-radius: 4px; background: rgba(202, 138, 4, .18); font-weight: 600; font-size: 11px; }
+.cab-txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cab-edit { flex-shrink: 0; border: none; background: transparent; color: #b45309; font-size: 11.5px; cursor: pointer; text-decoration: underline; }
+.cm-read-tag { font-size: 10.5px; color: #94a3b8; margin-left: 4px; }
+.cm-read-tag.all { color: #2563eb; }
+.cm-reply-quote { font-size: 11.5px; color: #475569; background: rgba(15, 23, 42, .05); border-left: 2.5px solid #3b82f6; border-radius: 6px; padding: 4px 8px; margin-bottom: 4px; cursor: pointer; max-width: 360px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-edited-tag { font-size: 10.5px; opacity: .72; margin-left: 4px; }
+.cm-img-preview { max-width: 240px; max-height: 200px; border-radius: 8px; display: block; object-fit: cover; border: 1px solid rgba(15, 23, 42, .08); }
+.chat-reply-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; background: rgba(37, 99, 235, .07); border-top: 1px solid rgba(37, 99, 235, .14); font-size: 12px; color: #1e3a8a; }
+.crb-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.crb-close { border: none; background: transparent; color: #64748b; font-size: 16px; cursor: pointer; line-height: 1; }
+.chat-mention-pop { max-height: 160px; overflow-y: auto; padding: 6px; background: rgba(255, 255, 255, .94); backdrop-filter: blur(12px); border-top: 1px solid rgba(37, 99, 235, .16); display: flex; flex-wrap: wrap; gap: 6px; }
+.cmp-item { border: 1px solid rgba(37, 99, 235, .2); background: rgba(248, 250, 255, .9); border-radius: 8px; padding: 4px 9px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 5px; }
+.cmp-item:hover { background: rgba(37, 99, 235, .12); color: #1d4ed8; }
+.cmp-rid { font-size: 10.5px; color: #64748b; font-family: ui-monospace, monospace; }
+.chat-attach-btn { border: 1px solid rgba(37, 99, 235, .2); background: rgba(255, 255, 255, .85); border-radius: 8px; width: 30px; height: 28px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-size: 14px; }
+.chat-attach-btn:hover { background: rgba(37, 99, 235, .1); }
+.cm-row.highlight-flash { animation: cmFlash 1.4s ease; }
+@keyframes cmFlash { 0%, 100% { background: transparent; } 30% { background: rgba(59, 130, 246, .16); border-radius: 10px; } }
+
+
+/* ============================================================================
+ * v3.1 · Apple iOS 26 Liquid Glass（光学折射透镜 · 冰川银蓝高阶版）
+ * 核心原则：零花哨彩色 / 零鼠标发光 / 零 SVG 黑块；
+ * 用「景深冰蓝底光 + 更通透半透明 + 双层镜面折射边 + 顶部弧面高光 + 弹簧阻尼」做出真·液态玻璃高级感。
+ * ============================================================================ */
+:root {
+  --lg-surface: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.64) 0%,
+    rgba(255, 255, 255, 0.34) 48%,
+    rgba(236, 246, 255, 0.46) 100%
+  );
+  --lg-surface-strong: linear-gradient(
+    162deg,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(248, 252, 255, 0.56) 55%,
+    rgba(238, 247, 255, 0.66) 100%
+  );
+  --lg-blur: blur(32px) saturate(190%) brightness(1.03);
+  --lg-blur-sm: blur(20px) saturate(180%) brightness(1.02);
+  --lg-rim:
+    inset 0 1.5px 0.5px rgba(255, 255, 255, 0.96),
+    inset 1px 0 0 rgba(255, 255, 255, 0.72),
+    inset -1px 0 0 rgba(255, 255, 255, 0.48),
+    inset 0 -2px 6px rgba(147, 197, 253, 0.22);
+  --lg-shadow:
+    0 18px 42px -14px rgba(15, 39, 86, 0.14),
+    0 4px 12px -2px rgba(15, 39, 86, 0.06),
+    0 0 0 0.5px rgba(15, 39, 86, 0.09);
+  --lg-btn-bg: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.82) 0%,
+    rgba(255, 255, 255, 0.44) 52%,
+    rgba(232, 244, 255, 0.56) 100%
+  );
+  --lg-btn-hover: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(244, 250, 255, 0.68) 54%,
+    rgba(224, 240, 255, 0.76) 100%
+  );
+  --lg-btn-rim:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 3px rgba(96, 165, 250, 0.16),
+    0 4px 12px -3px rgba(15, 39, 86, 0.09),
+    0 0 0 0.5px rgba(15, 39, 86, 0.08);
+  --lg-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 1. 冰川银蓝景深画布：克制的高级冷蓝明暗层次，让上层半透明玻璃显出真实折射景深 */
+body {
+  background:
+    radial-gradient(1100px 620px at 8% -6%, rgba(147, 197, 253, 0.46) 0%, rgba(147, 197, 253, 0) 62%),
+    radial-gradient(960px 680px at 92% 14%, rgba(191, 219, 254, 0.58) 0%, rgba(191, 219, 254, 0) 64%),
+    radial-gradient(1080px 640px at 46% 106%, rgba(165, 211, 255, 0.48) 0%, rgba(165, 211, 255, 0) 62%),
+    linear-gradient(160deg, #dcebfa 0%, #edf5fe 46%, #d5e8fb 100%) !important;
+  background-attachment: fixed !important;
+}
+.g-orb.o1 {
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96) 0%, rgba(224, 242, 254, 0.38) 65%, transparent 100%) !important;
+  filter: blur(84px) !important;
+}
+.g-orb.o2 {
+  background: radial-gradient(circle, rgba(125, 185, 255, 0.46) 0%, rgba(186, 220, 255, 0.18) 68%, transparent 100%) !important;
+  filter: blur(90px) !important;
+}
+.g-orb.o3 {
+  background: radial-gradient(circle, rgba(147, 197, 253, 0.52) 0%, rgba(219, 234, 254, 0.16) 70%, transparent 100%) !important;
+  filter: blur(92px) !important;
+}
+
+/* 2. 主容器与悬浮顶栏：通透厚水晶透镜质感 */
+.topbar {
+  background: var(--lg-surface) !important;
+  backdrop-filter: var(--lg-blur) !important;
+  -webkit-backdrop-filter: var(--lg-blur) !important;
+  border: 1px solid rgba(255, 255, 255, 0.84) !important;
+  box-shadow: var(--lg-shadow), var(--lg-rim) !important;
+}
+
+.panel,
+.docs-pane,
+.reader-pane,
+.qa-pane,
+.write-shell,
+.compare-shell,
+.graph-shell {
+  background: var(--lg-surface) !important;
+  backdrop-filter: var(--lg-blur) !important;
+  -webkit-backdrop-filter: var(--lg-blur) !important;
+  border: 1px solid rgba(255, 255, 255, 0.82) !important;
+  box-shadow: var(--lg-shadow), var(--lg-rim) !important;
+}
+
+/* 顶部栏位内嵌微高光线 */
+.pane-head,
+.reader-head,
+.qa-head,
+.chat-main-head {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0.18) 100%) !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.68) !important;
+  box-shadow: inset 0 -1px 0 rgba(15, 39, 86, 0.045) !important;
+}
+
+/* 3. 胶囊分段控制器（顶栏导航 / 写作 01-04 / 聊天筛选）—— 真·液态凹槽 + 悬浮水晶滑块 */
+.topbar-nav,
+.wt-seg,
+.chat-filter-row {
+  background: linear-gradient(180deg, rgba(15, 39, 86, 0.055) 0%, rgba(255, 255, 255, 0.42) 100%) !important;
+  backdrop-filter: var(--lg-blur-sm) !important;
+  -webkit-backdrop-filter: var(--lg-blur-sm) !important;
+  border: 1px solid rgba(255, 255, 255, 0.82) !important;
+  box-shadow:
+    inset 0 1.5px 3px rgba(15, 39, 86, 0.08),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.92),
+    0 2px 8px rgba(15, 39, 86, 0.04) !important;
+}
+.tnav-btn.on,
+.cf-tab.on,
+.cf-pill.on {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(235, 246, 255, 0.86) 100%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.98) !important;
+  color: #0066e6 !important;
+  box-shadow:
+    0 6px 16px -3px rgba(0, 122, 255, 0.22),
+    0 0 0 0.5px rgba(0, 122, 255, 0.14),
+    inset 0 1.5px 0 #ffffff,
+    inset 0 -1.5px 3px rgba(0, 122, 255, 0.10) !important;
+}
+
+/* 4. 全站次级按钮 / 胶囊 / 聊天按钮统一弧面液态水晶手感 */
+.pane-toggle,
+.sys-capsule,
+.user-capsule,
+.head-tbtn,
+.more-btn,
+.viewer-tools .el-button,
+.chat-tools .el-button,
+.panel .el-button--default,
+.panel .el-button.is-text,
+.think-btn,
+.ms-btn,
+.ann-pg-btn,
+.chat-act-pill,
+.cmh-code,
+.cmh-invite,
+.cf-pill,
+.gm-btn,
+.rcard-open-btn,
+.rcard-ev-toggle,
+.chat-attach-btn {
+  background: var(--lg-btn-bg) !important;
+  backdrop-filter: var(--lg-blur-sm) !important;
+  -webkit-backdrop-filter: var(--lg-blur-sm) !important;
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  box-shadow: var(--lg-btn-rim) !important;
+  transition: transform .22s var(--lg-spring), background .22s var(--lg-spring), box-shadow .22s var(--lg-spring), color .2s ease !important;
+}
+.pane-toggle:hover,
+.sys-capsule:hover,
+.user-capsule:hover,
+.head-tbtn:hover,
+.more-btn:hover,
+.viewer-tools .el-button:hover:not(:disabled),
+.chat-tools .el-button:hover:not(:disabled),
+.panel .el-button--default:hover:not(:disabled),
+.panel .el-button.is-text:hover:not(:disabled),
+.think-btn:hover,
+.ms-btn:hover:not(:disabled),
+.ann-pg-btn:hover,
+.chat-act-pill:hover,
+.cmh-code:hover,
+.cmh-invite:hover,
+.cf-pill:hover,
+.gm-btn:hover,
+.rcard-open-btn:hover,
+.rcard-ev-toggle:hover,
+.chat-attach-btn:hover {
+  background: var(--lg-btn-hover) !important;
+  border-color: rgba(255, 255, 255, 0.98) !important;
+  color: #0066e6 !important;
+  transform: translateY(-1px) !important;
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    inset 0 -1.5px 4px rgba(0, 122, 255, 0.14),
+    0 8px 20px -4px rgba(15, 39, 86, 0.14),
+    0 0 0 0.5px rgba(0, 122, 255, 0.18) !important;
+}
+.pane-toggle:active,
+.sys-capsule:active,
+.user-capsule:active,
+.head-tbtn:active,
+.chat-act-pill:active,
+.cmh-code:active,
+.cmh-invite:active,
+.cf-pill:active,
+.gm-btn:active,
+.rcard-open-btn:active,
+.chat-attach-btn:active {
+  transform: translateY(0) scale(0.96) !important;
+  box-shadow:
+    inset 0 2px 4px rgba(15, 39, 86, 0.12),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.8) !important;
+}
+
+/* 5. 主操作按钮：Apple 蓝宝石水滴透镜（顶部高光弧面 + 蓝色折射透光） */
+.el-button--primary:not(.is-text):not(.is-link),
+.ask-send-btn,
+.ms-btn.on,
+.rid-copy,
+.ollama-btn:not(.ghost),
+.rcard-dl-btn {
+  background: linear-gradient(
+    180deg,
+    rgba(30, 144, 255, 0.92) 0%,
+    rgba(0, 122, 255, 0.88) 52%,
+    rgba(29, 78, 216, 0.92) 100%
+  ) !important;
+  backdrop-filter: blur(16px) saturate(180%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.48) !important;
+  color: #ffffff !important;
+  box-shadow:
+    0 10px 22px -6px rgba(0, 122, 255, 0.44),
+    0 2px 6px rgba(0, 122, 255, 0.22),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.56),
+    inset 0 -2px 4px rgba(15, 39, 86, 0.18) !important;
+  transition: transform .22s var(--lg-spring), box-shadow .22s var(--lg-spring), filter .2s ease !important;
+}
+.el-button--primary:not(.is-text):not(.is-link):hover:not(:disabled),
+.ask-send-btn:hover:not(:disabled),
+.rcard-dl-btn:hover {
+  transform: translateY(-1px) !important;
+  filter: brightness(1.05);
+  box-shadow:
+    0 14px 26px -6px rgba(0, 122, 255, 0.52),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.68),
+    inset 0 -2px 4px rgba(15, 39, 86, 0.16) !important;
+}
+.el-button--primary:not(.is-text):not(.is-link):active:not(:disabled),
+.ask-send-btn:active:not(:disabled),
+.rcard-dl-btn:active {
+  transform: scale(0.965) !important;
+}
+
+/* 6. 弹窗 / 抽屉 / 气泡 / 悬浮菜单 / 登录卡片：全站统一光学水晶玻璃 */
+.el-dialog,
+.el-drawer,
+.el-popover.el-popper,
+.el-dropdown__popper,
+.el-message-box,
+.auth-card {
+  background: var(--lg-surface-strong) !important;
+  backdrop-filter: blur(42px) saturate(195%) brightness(1.04) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(195%) brightness(1.04) !important;
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  box-shadow:
+    0 28px 64px -16px rgba(15, 39, 86, 0.22),
+    0 0 0 0.5px rgba(15, 39, 86, 0.08),
+    var(--lg-rim) !important;
+}
+.el-dialog,
+.el-message-box {
+  border-radius: 24px !important;
+}
+.el-overlay {
+  background-color: rgba(15, 32, 66, 0.22) !important;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+/* 7. 阶段 3 聊天抽屉、会话项、消息气泡与科研富卡片全面液态玻璃化 */
+.chat-shell {
+  background: transparent !important;
+}
+.chat-side {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(235, 245, 255, 0.36) 100%) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.72) !important;
+}
+.chat-room-item {
+  border: 1px solid transparent;
+  border-radius: 14px !important;
+  transition: transform .2s var(--lg-spring), background .2s ease, box-shadow .2s ease, border-color .2s ease !important;
+}
+.chat-room-item:hover {
+  background: rgba(255, 255, 255, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.86);
+  box-shadow: 0 6px 16px -6px rgba(15, 39, 86, 0.10), inset 0 1px 0 #fff;
+}
+.chat-room-item.on {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.92), rgba(226, 241, 255, 0.76)) !important;
+  border-color: rgba(255, 255, 255, 0.96) !important;
+  box-shadow:
+    0 8px 20px -6px rgba(0, 122, 255, 0.18),
+    0 0 0 0.5px rgba(0, 122, 255, 0.14),
+    inset 0 1.5px 0 #fff !important;
+}
+.chat-filter-bar,
+.chat-composer-bar {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.58), rgba(238, 246, 255, 0.44)) !important;
+  backdrop-filter: var(--lg-blur-sm);
+  -webkit-backdrop-filter: var(--lg-blur-sm);
+  border-color: rgba(255, 255, 255, 0.74) !important;
+}
+.cm-text-bub {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.84), rgba(240, 248, 255, 0.62)) !important;
+  backdrop-filter: blur(18px) saturate(170%);
+  -webkit-backdrop-filter: blur(18px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.90) !important;
+  box-shadow: 0 6px 18px -6px rgba(15, 39, 86, 0.10), inset 0 1.5px 0 #fff !important;
+}
+.cm-row.mine .cm-text-bub {
+  background: linear-gradient(155deg, rgba(24, 138, 255, 0.92), rgba(37, 99, 235, 0.90)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.36) !important;
+  box-shadow: 0 8px 20px -6px rgba(0, 122, 255, 0.36), inset 0 1.5px 0 rgba(255, 255, 255, 0.44) !important;
+}
+.rcard,
+.gm-row,
+.doc-item:hover,
+.doc-item.on {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.80) 0%, rgba(238, 247, 255, 0.56) 100%) !important;
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid rgba(255, 255, 255, 0.90) !important;
+  box-shadow:
+    0 10px 26px -10px rgba(15, 39, 86, 0.12),
+    0 0 0 0.5px rgba(15, 39, 86, 0.06),
+    inset 0 1.5px 0 #ffffff,
+    inset 0 -1.5px 4px rgba(147, 197, 253, 0.18) !important;
+}
+
+/* 8. 输入框统一微透水晶凹槽 */
+.el-input__wrapper,
+.el-textarea__inner,
+.cf-search {
+  background: rgba(255, 255, 255, 0.66) !important;
+  backdrop-filter: blur(16px) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(160%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.88) !important;
+  box-shadow:
+    inset 0 1.5px 3px rgba(15, 39, 86, 0.06),
+    0 1px 0 rgba(255, 255, 255, 0.92) !important;
+  transition: box-shadow .2s ease, background .2s ease !important;
+}
+.el-input__wrapper.is-focus,
+.el-textarea__inner:focus,
+.cf-search:focus {
+  background: rgba(255, 255, 255, 0.90) !important;
+  box-shadow:
+    0 0 0 2.5px rgba(0, 122, 255, 0.18),
+    inset 0 1px 2px rgba(15, 39, 86, 0.04) !important;
+}

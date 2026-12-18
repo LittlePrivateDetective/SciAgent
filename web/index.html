@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=102" />
+  <link rel="stylesheet" href="/static/style.css?v=106" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -199,8 +199,8 @@
               @click="openChatDrawer">
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6.5l-3 2.2v-2.2h-1a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z"/></svg>
         <span>消息</span>
-        <span v-if="chat.totalUnread > 0 && !localOfflineUi" class="msg-unread-dot">
-          {{ chat.totalUnread > 99 ? '99+' : chat.totalUnread }}
+        <span v-if="(chat.totalUnread + (chat.pendingRequests || 0)) > 0 && !localOfflineUi" class="msg-unread-dot">
+          {{ (chat.totalUnread + (chat.pendingRequests || 0)) > 99 ? '99+' : (chat.totalUnread + (chat.pendingRequests || 0)) }}
         </span>
       </button>
 
@@ -2035,6 +2035,10 @@
           <button type="button" class="chat-act-pill" @click="chat.addMode = 'friend'; chat.addModal = true">＋ 加好友</button>
           <button type="button" class="chat-act-pill" @click="chat.addMode = 'group'; chat.addModal = true">＋ 研究分组</button>
         </div>
+        <button v-if="chat.pendingRequests > 0" type="button" class="chat-req-banner" @click="openFriendRequests">
+          <span>🔔 新的好友申请</span>
+          <span class="cr-badge">{{ chat.pendingRequests }}</span>
+        </button>
         <div class="chat-filter-row">
           <button type="button" class="cf-tab" :class="{ on: chat.filter === 'all' }" @click="chat.filter = 'all'">全部</button>
           <button type="button" class="cf-tab" :class="{ on: chat.filter === 'dm' }" @click="chat.filter = 'dm'">私信</button>
@@ -2045,18 +2049,23 @@
             暂无会话<br/>点上方「＋ 加好友」输入对方科研 ID，或建一个研究分组开始协作。
           </div>
           <div v-for="rm in filteredChatRooms" :key="rm.id" class="chat-room-item"
-               :class="{ on: chat.activeRoomId === rm.id }" @click="selectChatRoom(rm)">
+               :class="{ on: chat.activeRoomId === rm.id, pinned: rm.pinned }" @click="selectChatRoom(rm)">
             <span class="cr-av" :class="{ group: rm.kind === 'group' }" :style="{ background: rm.kind === 'group' ? '#2563eb' : (rm.avatar_color || '#2563eb') }">
               {{ rm.kind === 'group' ? '组' : (rm.name || '友').slice(0, 1).toUpperCase() }}
             </span>
             <div class="cr-meta">
               <div class="cr-top">
-                <span class="cr-name">{{ rm.name }}</span>
+                <span class="cr-name"><span v-if="rm.pinned" class="cr-pin-ic" title="已置顶">📌</span>{{ rm.name }}</span>
                 <span class="cr-time">{{ rm.last_time }}</span>
               </div>
               <div class="cr-bot">
                 <span class="cr-prev">{{ rm.last_preview }}</span>
-                <span v-if="rm.unread > 0" class="cr-badge">{{ rm.unread > 99 ? '99+' : rm.unread }}</span>
+                <span class="cr-right-acts">
+                  <button type="button" class="cr-pin-btn" :title="rm.pinned ? '取消置顶' : '置顶会话'" @click.stop="togglePinRoom(rm)">
+                    {{ rm.pinned ? '取消置顶' : '置顶' }}
+                  </button>
+                  <span v-if="rm.unread > 0" class="cr-badge">{{ rm.unread > 99 ? '99+' : rm.unread }}</span>
+                </span>
               </div>
             </div>
           </div>
@@ -2086,16 +2095,46 @@
                       @click="copyText(activeChatRoom.invite_code, '群邀请码')">
                 邀请码 {{ activeChatRoom.invite_code }}
               </button>
+              <button type="button" class="cmh-invite" @click="chat.docsOpen = true">
+                文献库<span v-if="roomCollectedDocs.length"> ({{ roomCollectedDocs.length }})</span>
+              </button>
+              <button type="button" class="cmh-invite" @click="openGroupMembers">成员</button>
               <button type="button" class="cmh-invite" @click="promptInviteMember">＋ 拉人</button>
+            </div>
+            <div class="cmh-right" v-else-if="activeChatRoom.kind === 'dm'">
+              <button type="button" class="cmh-invite" @click="editFriendRemark">备注</button>
+              <button type="button" class="cmh-invite" @click="chat.docsOpen = true">
+                文献库<span v-if="roomCollectedDocs.length"> ({{ roomCollectedDocs.length }})</span>
+              </button>
+              <button type="button" class="cmh-invite danger" @click="removeActiveFriend">删除好友</button>
             </div>
           </header>
 
+          <!-- 群公告条 -->
+          <div v-if="activeChatRoom.kind === 'group' && (activeChatRoom.announcement || (auth.user && activeChatRoom.owner_id === auth.user.id))"
+               class="chat-ann-bar">
+            <span class="cab-tag">群公告</span>
+            <span class="cab-txt">{{ activeChatRoom.announcement || '暂无群公告，群主可点击右侧发布课题组待办/组会信息' }}</span>
+            <button v-if="auth.user && activeChatRoom.owner_id === auth.user.id"
+                    type="button" class="cab-edit" @click="editGroupAnnouncement">编辑</button>
+          </div>
+
+          <div class="chat-filter-bar">
+            <div class="cf-pills">
+              <button type="button" class="cf-pill" :class="{ on: chat.msgFilter === 'all' }" @click="chat.msgFilter = 'all'">全部</button>
+              <button type="button" class="cf-pill" :class="{ on: chat.msgFilter === 'qa' }" @click="chat.msgFilter = 'qa'">文献问答</button>
+              <button type="button" class="cf-pill" :class="{ on: chat.msgFilter === 'write' }" @click="chat.msgFilter = 'write'">写作资产</button>
+              <button type="button" class="cf-pill" :class="{ on: chat.msgFilter === 'annotation' }" @click="chat.msgFilter = 'annotation'">批注</button>
+            </div>
+            <input v-model.trim="chat.searchQuery" class="cf-search" placeholder="搜索本会话消息…" />
+          </div>
+
           <div ref="chatStreamEl" class="chat-stream">
             <div v-if="chat.loadingMsgs" class="chat-empty-side">加载消息中…</div>
-            <div v-else-if="!chat.messages.length" class="chat-empty-side">
-              还没有消息，发送文字或在工作台点「转发」把研究成果丢进来！
+            <div v-else-if="!filteredChatMessages.length" class="chat-empty-side">
+              {{ chat.messages.length ? '当前筛选下暂无消息' : '还没有消息，发送文字或在工作台点「转发」把研究成果丢进来！' }}
             </div>
-            <div v-for="cm in chat.messages" :key="cm.id" class="cm-row"
+            <div v-for="cm in filteredChatMessages" :key="cm.id" :id="'chat-msg-' + cm.id" class="cm-row"
                  :class="{ mine: auth.user && cm.sender_id === auth.user.id }">
               <span class="cm-av" :style="{ background: (cm.sender && cm.sender.avatar_color) || '#2563eb' }"
                     :title="cm.sender ? (cm.sender.nickname + ' · ' + cm.sender.research_id) : ''">
@@ -2105,10 +2144,30 @@
                 <div class="cm-who">
                   <span>{{ (cm.sender && cm.sender.nickname) || '研究员' }}</span>
                   <small>{{ cm.time_short }}</small>
+                  <span v-if="auth.user && cm.sender_id === auth.user.id && cm.total_others > 0"
+                        class="cm-read-tag" :class="{ all: cm.read_count >= cm.total_others }">
+                    {{ activeChatRoom && activeChatRoom.kind === 'dm'
+                        ? (cm.read_count > 0 ? '已读' : '未读')
+                        : (cm.read_count > 0 ? cm.read_count + '人已读' : '未读') }}
+                  </span>
+                  <button type="button" class="cm-recall-btn" @click="startReplyMessage(cm)">回复</button>
+                  <button v-if="cm.msg_type !== 'text'" type="button" class="cm-recall-btn" @click="reForwardChatMessage(cm)">转发</button>
+                  <button v-if="auth.user && cm.sender_id === auth.user.id && cm.msg_type === 'text'" type="button" class="cm-recall-btn" @click="editChatMessage(cm)">编辑</button>
+                  <button v-if="auth.user && cm.sender_id === auth.user.id" type="button" class="cm-recall-btn" @click="recallChatMessage(cm)">撤回</button>
                 </div>
 
-                <!-- 1. 纯文本消息 -->
-                <div v-if="cm.msg_type === 'text'" class="cm-text-bub">{{ cm.content }}</div>
+                <!-- 引用回复预览块 -->
+                <div v-if="cm.payload && cm.payload.reply_to" class="cm-reply-quote"
+                     @click="scrollToChatMessage(cm.payload.reply_to.id)">
+                  <span class="crq-who">回复 {{ cm.payload.reply_to.sender_name }}：</span>
+                  <span class="crq-txt">{{ cm.payload.reply_to.preview }}</span>
+                </div>
+
+                <!-- 1. 纯文本消息（支持 @提及 高亮 + 已编辑标记） -->
+                <div v-if="cm.msg_type === 'text'" class="cm-text-bub">
+                  <span v-html="renderChatTextHtml(cm.content)"></span>
+                  <span v-if="cm.payload && cm.payload.edited" class="cm-edited-tag">(已编辑)</span>
+                </div>
 
                 <!-- 2. AI 问答富卡片（含正文 + 检索文献完整清单 + 一键下载 PDF） -->
                 <div v-else-if="cm.msg_type === 'qa_card'" class="rcard rcard-qa">
@@ -2119,6 +2178,17 @@
                   <div class="rcard-q" v-if="cm.payload && cm.payload.question">Q：{{ cm.payload.question }}</div>
                   <div class="rcard-note" v-if="cm.content">附言：{{ cm.content }}</div>
                   <div class="rcard-ans">{{ (cm.payload && cm.payload.answer) || '' }}</div>
+                  <div v-if="cm.payload && cm.payload.evidences && cm.payload.evidences.length" class="rcard-ev-wrap">
+                    <button type="button" class="rcard-ev-toggle" @click="cm._showEv = !cm._showEv">
+                      {{ cm._showEv ? '收起证据片段 ▲' : '展开证据片段 (' + cm.payload.evidences.length + ') ▼' }}
+                    </button>
+                    <div v-if="cm._showEv" class="rcard-ev-list">
+                      <div v-for="(ev, eidx) in cm.payload.evidences" :key="eidx" class="rcard-ev-item">
+                        <span class="rcard-ev-src">{{ ev.doc_title || ev.doc_id || '文献' }} · P{{ ev.page || '?' }}</span>
+                        <div class="rcard-ev-txt">{{ ev.snippet || ev.text || '' }}</div>
+                      </div>
+                    </div>
+                  </div>
                   <div class="rcard-docs" v-if="cm.payload && cm.payload.docs && cm.payload.docs.length">
                     <div class="rcard-docs-t">检索文献清单（{{ cm.payload.docs.length }} 篇 · 支持一键下载）</div>
                     <div v-for="d in cm.payload.docs" :key="d.id" class="rcard-doc-row">
@@ -2128,6 +2198,10 @@
                         <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(d.id)">阅读</button>
                       </div>
                     </div>
+                  </div>
+                  <div class="rcard-foot">
+                    <button type="button" class="rcard-open-btn" @click="continueAskFromCard(cm)">带入问答继续追问 →</button>
+                    <button type="button" class="rcard-open-btn" @click="reForwardChatMessage(cm)">转发给其他群</button>
                   </div>
                 </div>
 
@@ -2161,13 +2235,53 @@
                     <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(cm.payload.doc_id, cm.payload.page)">跳转该页阅读 →</button>
                   </div>
                 </div>
+
+                <!-- 5. 图片 / 截图消息 -->
+                <div v-else-if="cm.msg_type === 'image'" class="rcard rcard-img">
+                  <a :href="cm.payload && cm.payload.url" target="_blank" rel="noopener">
+                    <img :src="cm.payload && cm.payload.url" :alt="(cm.payload && cm.payload.name) || '截图'" class="cm-img-preview" />
+                  </a>
+                  <div v-if="cm.content" class="rcard-note">{{ cm.content }}</div>
+                </div>
+
+                <!-- 6. 本地文件附件消息 -->
+                <div v-else-if="cm.msg_type === 'file'" class="rcard rcard-file">
+                  <div class="rcard-head">
+                    <span class="rcard-tag write">附件</span>
+                    <span class="rcard-ver">{{ formatFileSize(cm.payload && cm.payload.size) }}</span>
+                  </div>
+                  <div class="rcard-doc-row">
+                    <span class="rcard-doc-name">{{ (cm.payload && cm.payload.name) || '附件文件' }}</span>
+                    <a class="rcard-dl-btn" :href="cm.payload && cm.payload.url" :download="(cm.payload && cm.payload.name) || 'file'">下载</a>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
 
+          <!-- 引用回复条 -->
+          <div v-if="chat.replyTo" class="chat-reply-bar">
+            <span class="crb-txt">回复 <strong>{{ chat.replyTo.sender_name }}</strong>：{{ chat.replyTo.preview }}</span>
+            <button type="button" class="crb-close" @click="chat.replyTo = null">×</button>
+          </div>
+
+          <!-- 输入 @ 选人浮层 -->
+          <div v-if="chat.mentionOpen && filteredMentionMembers.length" class="chat-mention-pop">
+            <button v-for="m in filteredMentionMembers" :key="m.id || m.user_id" type="button"
+                    class="cmp-item" @click="pickMentionMember(m)">
+              <span class="cmp-name">{{ m.nickname || m.display_name || m.username }}</span>
+              <span class="cmp-rid">{{ m.research_id }}</span>
+            </button>
+          </div>
+
           <footer class="chat-composer-bar">
-            <el-input v-model="chat.draft" size="small" placeholder="输入讨论消息，Enter 发送…"
-                      @keydown.enter.prevent="sendChatText"></el-input>
+            <input ref="chatFileInput" type="file" style="display:none" @change="onChatFileChange" />
+            <button type="button" class="chat-attach-btn" title="上传图片或本地附件（也可直接 Ctrl+V 粘贴截图）"
+                    :disabled="chat.uploading" @click="$refs.chatFileInput && $refs.chatFileInput.click()">
+              {{ chat.uploading ? '…' : '📎' }}
+            </button>
+            <el-input v-model="chat.draft" size="small" placeholder="输入讨论消息（群聊敲 @ 可选人，支持 Ctrl+V 粘贴截图），Enter 发送…"
+                      @input="onChatDraftInput" @paste="onChatPaste" @keydown.enter.prevent="sendChatText"></el-input>
             <el-button size="small" type="primary" :loading="chat.sending" @click="sendChatText">发送</el-button>
           </footer>
         </template>
@@ -2182,7 +2296,8 @@
       <el-input v-model.trim="chat.friendRid" placeholder="输入对方科研 ID 或账号名" @keydown.enter.prevent="submitAddFriend"></el-input>
       <div class="cm-modal-acts">
         <el-button size="small" @click="chat.addModal = false">取消</el-button>
-        <el-button size="small" type="primary" :loading="chat.submitting" @click="submitAddFriend">添加并发起私信</el-button>
+        <el-button size="small" plain :loading="chat.submitting" @click="submitFriendRequest">发送好友申请</el-button>
+        <el-button size="small" type="primary" :loading="chat.submitting" @click="submitAddFriend">直接添加并私信</el-button>
       </div>
     </div>
     <div v-else class="chat-modal-body">
@@ -2229,6 +2344,68 @@
     </div>
   </el-dialog>
 
+  <!-- 群成员管理弹窗：查看成员、@提及、群主改名/踢人/解散、成员退群 -->
+  <el-dialog v-model="chat.membersOpen" title="研究分组成员与管理" width="min(440px, 94vw)" append-to-body>
+    <div v-if="chat.myRole === 'owner'" class="gm-owner-bar">
+      <button type="button" class="gm-btn" @click="renameActiveGroup">修改群名</button>
+      <button type="button" class="gm-btn danger" @click="dissolveActiveGroup">解散研究分组</button>
+    </div>
+    <div v-if="chat.loadingMembers" class="chat-empty-side">加载成员中…</div>
+    <div v-else class="gm-list">
+      <div v-for="m in chat.members" :key="m.user_id" class="gm-row">
+        <div class="gm-info">
+          <span class="gm-name">{{ m.display_name || m.username }}</span>
+          <span class="gm-role" v-if="m.role === 'owner'">群主</span>
+          <span class="gm-dot" :class="{ on: m.online }">{{ m.online ? '在线' : '离线' }}</span>
+          <div class="gm-rid">{{ m.research_id }}</div>
+        </div>
+        <div class="gm-acts">
+          <button type="button" class="gm-btn" @click="mentionMember(m)">@TA</button>
+          <button v-if="(chat.myRole === 'owner' && m.role !== 'owner') || (auth.user && m.user_id === auth.user.id && m.role !== 'owner')"
+                  type="button" class="gm-btn danger" @click="removeGroupMember(m)">
+            {{ auth.user && m.user_id === auth.user.id ? '退群' : '移除' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </el-dialog>
+
+  <!-- 会话文献库弹窗：自动汇总当前会话转发过的全部 PDF 文献 -->
+  <el-dialog v-model="chat.docsOpen" title="会话文献库 · 共享 PDF 清单" width="min(520px, 94vw)" append-to-body>
+    <div v-if="!roomCollectedDocs.length" class="chat-empty-side">
+      当前会话还没有共享的科研文献，转发 AI 问答卡片后会自动汇总到这里。
+    </div>
+    <div v-else class="gm-list">
+      <div v-for="d in roomCollectedDocs" :key="d.id" class="gm-row">
+        <div class="gm-info" style="min-width:0;flex:1;">
+          <div class="gm-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" :title="d.title">{{ d.title }}</div>
+          <div class="gm-rid">在本会话被引用 {{ d.count }} 次</div>
+        </div>
+        <div class="gm-acts">
+          <a class="rcard-dl-btn" :href="d.download_url" download>下载 PDF</a>
+          <button type="button" class="rcard-open-btn" @click="chat.docsOpen = false; openDocByIdFromChat(d.id)">阅读</button>
+        </div>
+      </div>
+    </div>
+  </el-dialog>
+
+  <!-- 好友申请审批弹窗 -->
+  <el-dialog v-model="chat.requestsOpen" title="新的好友申请" width="min(420px, 94vw)" append-to-body>
+    <div v-if="!chat.requests.length" class="chat-empty-side">暂无待处理的好友申请</div>
+    <div v-else class="gm-list">
+      <div v-for="rq in chat.requests" :key="rq.id" class="gm-row">
+        <div class="gm-info">
+          <div class="gm-name">{{ rq.from_user.nickname || rq.from_user.username }}</div>
+          <div class="gm-rid">{{ rq.from_user.research_id }} · {{ rq.created_at }}</div>
+        </div>
+        <div class="gm-acts">
+          <button type="button" class="gm-btn" @click="respondFriendRequest(rq, true)">同意</button>
+          <button type="button" class="gm-btn danger" @click="respondFriendRequest(rq, false)">拒绝</button>
+        </div>
+      </div>
+    </div>
+  </el-dialog>
+
   <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
        为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
        阅读器的横向滚动，实际操作起来比切换更难用。 -->
@@ -2245,6 +2422,6 @@
   </nav>
 </div>
 
-<script defer src="/static/app.js?v=113"></script>
+<script defer src="/static/app.js?v=116"></script>
 </body>
 </html>
