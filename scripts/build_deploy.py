@@ -110,6 +110,35 @@ def _checkpoint_db(path: Path) -> None:
         print(f"  [warn] WAL checkpoint 失败（{exc}），将连 -wal 一起拷")
 
 
+def _slim_cloud_db(path: Path) -> None:
+    """云端包瘦身：清本地向量 + VACUUM。
+
+    云端实例固定 VECTOR_BACKEND=sqlite / 云端路由，只读 chunks.embedding（qwen 向量），
+    chunks.embedding_local（bge-m3，离线演示用）在云端没有任何读路径——
+    留着白占 70+MB 上传体积。库里另有 ~110MB 空闲页，VACUUM 一并收回。
+    """
+    import os
+    import sqlite3
+
+    before = path.stat().st_size
+    con = sqlite3.connect(str(path), timeout=30)
+    try:
+        cur = con.execute(
+            "UPDATE chunks SET embedding_local = NULL WHERE embedding_local IS NOT NULL"
+        )
+        dropped = cur.rowcount
+        con.commit()
+        con.execute("VACUUM")
+        con.commit()
+    finally:
+        con.close()
+    after = os.path.getsize(path)
+    print(
+        f"  云端瘦身：清本地向量 {dropped} 条，"
+        f"{before / 1048576:.0f} MB -> {after / 1048576:.0f} MB"
+    )
+
+
 def _sync_sources(db_path: Path) -> None:
     """按库里的引用，把源文件补齐到包内，并把 file_path 改写成包内相对路径。
 
@@ -225,6 +254,7 @@ def main() -> int:
             side.unlink()
     copy_tree(ROOT / "data" / "pdf", DEPT / "data" / "pdf")
     _sync_sources(DEPT / "data" / "sciagent.db")
+    _slim_cloud_db(DEPT / "data" / "sciagent.db")
 
     # seed：打包这一刻的干净快照，运行时若发现主库损坏会自动拿它顶上
     # （云端 data 目录是持久化的，部署不会覆盖主库，坏一次就一直是坏的）。

@@ -691,17 +691,15 @@ const app = createApp({
     },
     chatPlaceholder() {
       if (this.selection.length >= 2) {
-        return `对比已勾选的 ${this.selection.length} 篇文献…（Enter 发送）`;
+        return `对比已选 ${this.selection.length} 篇文献…`;
       }
       if (this.scope === "all") {
-        return this.docs.length
-          ? `向全库 ${this.docs.length} 篇文献提问，支持跨论文对比…（Enter 发送）`
-          : "向全部文献提问…（Enter 发送）";
+        return this.docs.length ? `问全库 ${this.docs.length} 篇文献…` : "问全部文献…";
       }
       if (this.activeDoc) {
         const raw = this.activeDoc.title || this.activeDoc.filename || "";
-        const short = raw.length > 16 ? raw.slice(0, 16) + "…" : raw;
-        return `针对《${short}》提问…（Enter 发送）`;
+        const short = raw.length > 10 ? raw.slice(0, 10) + "…" : raw;
+        return `问《${short}》…`;
       }
       return "问点什么…（Enter 发送）";
     },
@@ -3770,6 +3768,14 @@ const app = createApp({
       setTimeout(doResize, 180);
     },
 
+    _refreshGlass() {
+      this.$nextTick(() => {
+        setTimeout(() => {
+          if (window.LiquidGlassRefraction) window.LiquidGlassRefraction.refresh();
+        }, 80);
+      });
+    },
+
     switchMainView(v) {
       if (this.localOfflineUi && v === "graph") {
         ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停引用图谱，切回云端协同即可恢复");
@@ -3782,6 +3788,7 @@ const app = createApp({
         this.wr.tab = "translate";
       }
       this.onViewChange(v);
+      this._refreshGlass();
     },
 
     toggleLeftPane() {
@@ -6304,6 +6311,7 @@ const app = createApp({
         return;
       }
       this.chat.open = true;
+      this._refreshGlass();
       await this.loadChatRooms();
       if (!this.chat.activeRoomId && this.chat.rooms.length) {
         this.selectChatRoom(this.chat.rooms[0]);
@@ -6326,6 +6334,7 @@ const app = createApp({
       if (!rm) return;
       this.chat.activeRoomId = rm.id;
       this.chat.loadingMsgs = true;
+      this._refreshGlass();
       try {
         const r = await fetch(`/api/chat/rooms/${rm.id}/messages`).then((x) => x.json());
         if (r && r.ok) {
@@ -7155,7 +7164,11 @@ window.__sciagent = app.mount("#app");
 // 连等两次 rAF 再淡出骨架，避免"骨架没了、界面还没画出来"的空白闪烁。
 requestAnimationFrame(() => requestAnimationFrame(() => {
   const boot = document.getElementById("boot");
-  if (!boot) return;
-  boot.style.opacity = "0";
-  setTimeout(() => boot.remove(), 200);
+  if (boot) {
+    boot.style.opacity = "0";
+    setTimeout(() => boot.remove(), 200);
+  }
+  setTimeout(() => {
+    if (window.LiquidGlassRefraction) window.LiquidGlassRefraction.refresh();
+  }, 120);
 }));
