@@ -356,11 +356,22 @@ const app = createApp({
       sysPop: false,
       leftMorePop: false,
       chatMorePop: false,
-      // 课题组共享句级锚点批注
+      // 课题组共享句级锚点批注（阶段 4：原位 PDF 高亮 + 分组可见 + 实时协同 + 状态流转 + 纪要导出）
       ann: {
-        open: false, loading: false, saving: false, items: [],
+        open: false, loading: false, saving: false, exporting: false,
+        items: [], pageCounts: {},
         author: (function () { try { return localStorage.getItem("sciagent.author") || "研究员"; } catch (e) { return "研究员"; } })(),
-        page: 1, quote: "", note: "", color: "yellow", replyTo: "", replyText: "",
+        page: 1, quote: "", note: "", color: "yellow", tag: "note",
+        visibility: "public", roomId: "", shareToRoom: true, rects: [],
+        showOnPdf: true,
+        scope: "all",
+        filterRoomId: "",
+        filterTag: "",
+        query: "",
+        focusId: "",
+        hoverId: "",
+        editId: "", editNote: "", editColor: "yellow", editTag: "note",
+        replyTo: "", replyText: "",
       },
       // 全界面阅读字号 / 视图缩放（%）
       writeZoom: 100,
@@ -759,6 +770,60 @@ const app = createApp({
       const f = this.chat.filter || "all";
       if (f === "all") return this.chat.rooms || [];
       return (this.chat.rooms || []).filter((r) => r.kind === f);
+    },
+    annGroupRooms() {
+      return (this.chat.rooms || []).filter((r) => r.kind === "group");
+    },
+    annFilteredItems() {
+      let list = this.ann.items || [];
+      const sc = this.ann.scope || "all";
+      const myUid = this.auth && this.auth.user ? this.auth.user.id : "";
+      if (sc === "page") list = list.filter((x) => Number(x.page) === Number(this.page || 1));
+      else if (sc === "mine" && myUid) list = list.filter((x) => x.user_id === myUid);
+      else if (sc === "group") list = list.filter((x) => x.visibility === "group");
+      else if (sc === "open") list = list.filter((x) => (x.status || "open") !== "resolved");
+      if (sc === "group" && this.ann.filterRoomId) {
+        list = list.filter((x) => x.room_id === this.ann.filterRoomId);
+      }
+      if (this.ann.filterTag) {
+        list = list.filter((x) => (x.tag || "note") === this.ann.filterTag);
+      }
+      const q = (this.ann.query || "").trim().toLowerCase();
+      if (q) {
+        list = list.filter((x) => {
+          const hay = `${x.quote || ""} ${x.note || ""} ${x.author || ""} ${x.room_name || ""}`.toLowerCase();
+          if (hay.includes(q)) return true;
+          return (x.replies || []).some((rp) => `${rp.note || ""} ${rp.author || ""}`.toLowerCase().includes(q));
+        });
+      }
+      return list;
+    },
+    annByPage() {
+      const map = {};
+      const items = this.ann.items || [];
+      for (const a of items) {
+        const pg = Number(a.page || 1);
+        if (!map[pg]) map[pg] = [];
+        map[pg].push(a);
+      }
+      // 为每页计算侧边图钉垂直坐标（带防重叠推挤），并保留原位 rects
+      Object.keys(map).forEach((pg) => {
+        const arr = map[pg].slice().sort((a, b) => {
+          const ay = (a.rects && a.rects.length) ? a.rects[0][1] : 0.03;
+          const by = (b.rects && b.rects.length) ? b.rects[0][1] : 0.03;
+          return ay - by;
+        });
+        let lastTop = -0.05;
+        map[pg] = arr.map((a) => {
+          const hasRects = Array.isArray(a.rects) && a.rects.length > 0;
+          let pinY = hasRects ? a.rects[0][1] : Math.max(0.035, lastTop + 0.042);
+          if (pinY - lastTop < 0.038) pinY = lastTop + 0.038;
+          pinY = Math.min(0.94, Math.max(0.02, pinY));
+          lastTop = pinY;
+          return { ...a, _pinTopPct: (pinY * 100).toFixed(2) + "%" };
+        });
+      });
+      return map;
     },
     activeChatRoom() {
       return (this.chat.rooms || []).find((r) => r.id === this.chat.activeRoomId) || null;
@@ -2611,8 +2676,41 @@ const app = createApp({
       const hasZh = /[\u4e00-\u9fff]{2,}/.test(txt);
       if (!hasEn && !hasZh) return;
       let rect = null;
+      let normRects = [];
+      let selPage = this.page || 1;
       try {
-        rect = s.getRangeAt(0).getBoundingClientRect();
+        const range = s.getRangeAt(0);
+        rect = range.getBoundingClientRect();
+        // 阶段 4：捕获选区相对于所在 .page-frame 的归一化多行坐标，用于 PDF 原位句级持久高亮
+        const anchorNode = range.commonAncestorContainer;
+        const anchorEl = anchorNode && anchorNode.nodeType === 1 ? anchorNode : (anchorNode && anchorNode.parentElement);
+        const pf = anchorEl && anchorEl.closest ? anchorEl.closest(".page-frame") : null;
+        if (pf) {
+          const dp = Number(pf.getAttribute("data-page") || this.page || 1);
+          if (dp > 0) selPage = dp;
+          const pr = pf.getBoundingClientRect();
+          if (pr.width > 20 && pr.height > 20) {
+            const raw = Array.from(range.getClientRects() || []).filter((r) => r.width >= 2 && r.height >= 2);
+            const lines = [];
+            for (const r of raw) {
+              const x0 = Math.max(0, Math.min(1, (r.left - pr.left) / pr.width));
+              const y0 = Math.max(0, Math.min(1, (r.top - pr.top) / pr.height));
+              const x1 = Math.max(0, Math.min(1, (r.right - pr.left) / pr.width));
+              const y1 = Math.max(0, Math.min(1, (r.bottom - pr.top) / pr.height));
+              if (x1 - x0 < 0.003 || y1 - y0 < 0.003) continue;
+              const prev = lines[lines.length - 1];
+              if (prev && Math.abs(prev[1] - y0) < 0.009 && Math.abs(prev[3] - y1) < 0.012) {
+                prev[0] = Math.min(prev[0], x0);
+                prev[1] = Math.min(prev[1], y0);
+                prev[2] = Math.max(prev[2], x1);
+                prev[3] = Math.max(prev[3], y1);
+              } else {
+                lines.push([x0, y0, x1, y1]);
+              }
+            }
+            normRects = lines.slice(0, 24).map((b) => b.map((n) => Number(n.toFixed(5))));
+          }
+        }
       } catch (err) {
         return;
       }
@@ -2626,6 +2724,8 @@ const app = createApp({
         src: txt,
         zh: "",
         truncated: false,
+        page: selPage,
+        rects: normRects,
         style: { left: left + "px", top: top + "px" },
       };
     },
@@ -3806,20 +3906,46 @@ const app = createApp({
       this._resizeCanvases();
     },
 
-    /* ---------------- 课题组共享批注 & 可验证问答分享 ---------------- */
+    /* ---------------- 课题组共享句级锚点批注 v3（阶段 4）& 可验证问答分享 ---------------- */
     saveAnnAuthor() {
       try { localStorage.setItem("sciagent.author", (this.ann.author || "").trim() || "研究员"); } catch (e) {}
     },
 
+    annTagLabel(tag) {
+      return { note: "笔记", question: "疑问", method: "方法", todo: "待复现", agree: "亮点" }[tag] || "笔记";
+    },
+
+    annVisLabel(a) {
+      if (!a) return "公开";
+      if (a.visibility === "private") return "仅自己";
+      if (a.visibility === "group") return `分组 · ${a.room_name || "研究群"}`;
+      return "课题组公开";
+    },
+
+    setAnnVisibility(v) {
+      if (v === "group" && this.localOfflineUi) {
+        ElementPlus.ElMessage.info("本地 Ollama 离线模式下暂不支持分组同步，可使用公开或仅自己可见");
+        return;
+      }
+      this.ann.visibility = v;
+      if (v === "group" && !this.ann.roomId && this.annGroupRooms.length) {
+        this.ann.roomId = this.annGroupRooms[0].id;
+      }
+    },
+
     async loadAnnotations(docId) {
       const id = docId || this.activeDocId;
-      if (!id) { this.ann.items = []; return; }
+      if (!id) { this.ann.items = []; this.ann.pageCounts = {}; return; }
       this.ann.loading = true;
       try {
         const r = await fetch(`/api/documents/${encodeURIComponent(id)}/annotations`).then((x) => x.json());
-        if (id === this.activeDocId) this.ann.items = r.items || [];
+        if (id === this.activeDocId) {
+          this.ann.items = r.items || [];
+          this.ann.pageCounts = r.page_counts || {};
+        }
       } catch (e) {
         this.ann.items = [];
+        this.ann.pageCounts = {};
       } finally {
         this.ann.loading = false;
       }
@@ -3828,49 +3954,156 @@ const app = createApp({
     openAnnotations() {
       this.ann.page = this.page || 1;
       this.ann.open = true;
+      if (!this.ann.roomId && this.annGroupRooms.length) {
+        this.ann.roomId = this.annGroupRooms[0].id;
+      }
       this.loadAnnotations();
+      if (this.auth.user && !this.localOfflineUi && !(this.chat.rooms && this.chat.rooms.length)) {
+        this.loadChatRooms();
+      }
     },
 
-    annotateSelection() {
+    annotateSelection(colorOpt) {
       const txt = (this.sel.src || "").trim();
+      const selPage = this.sel.page || this.page || 1;
+      const selRects = Array.isArray(this.sel.rects) ? this.sel.rects.slice() : [];
       this.sel.visible = false;
-      this.ann.page = this.page || 1;
+      this.ann.page = selPage;
       this.ann.quote = txt.slice(0, 600);
+      this.ann.rects = selRects;
+      if (colorOpt && ["yellow", "blue", "green", "rose"].includes(colorOpt)) {
+        this.ann.color = colorOpt;
+      }
+      if (!this.ann.roomId && this.annGroupRooms.length) {
+        this.ann.roomId = this.annGroupRooms[0].id;
+      }
       this.ann.open = true;
       this.loadAnnotations();
+      if (this.auth.user && !this.localOfflineUi && !(this.chat.rooms && this.chat.rooms.length)) {
+        this.loadChatRooms();
+      }
+    },
+
+    openAnnFromPdf(a) {
+      if (!a) return;
+      this.ann.focusId = a.id;
+      // 确保目标批注不会被当前筛选隐藏
+      const visible = (this.annFilteredItems || []).some((x) => x.id === a.id);
+      if (!visible) {
+        this.ann.scope = "all";
+        this.ann.filterTag = "";
+        this.ann.filterRoomId = "";
+        this.ann.query = "";
+      }
+      this.ann.open = true;
+      this.$nextTick(() => {
+        setTimeout(() => {
+          const el = document.getElementById("ann-card-" + a.id);
+          if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 280);
+      });
     },
 
     async submitAnnotation(parentId = "") {
       if (!this.activeDocId) return;
       const note = (parentId ? this.ann.replyText : this.ann.note).trim();
       if (!note) return;
+      if (!parentId && this.ann.visibility === "group" && !this.ann.roomId) {
+        ElementPlus.ElMessage.warning("请先选择一个研究分组（或切换为公开 / 仅自己可见）");
+        return;
+      }
       this.saveAnnAuthor();
       this.ann.saving = true;
       try {
-        const r = await fetch(`/api/documents/${encodeURIComponent(this.activeDocId)}/annotations`, {
+        const body = {
+          page: parentId ? (this.page || 1) : (this.ann.page || this.page || 1),
+          quote: parentId ? "" : this.ann.quote,
+          note,
+          author: (this.ann.author || "").trim() || "研究员",
+          color: this.ann.color || "yellow",
+          tag: this.ann.tag || "note",
+          visibility: parentId ? "public" : (this.ann.visibility || "public"),
+          room_id: (!parentId && this.ann.visibility === "group") ? (this.ann.roomId || "") : "",
+          rects: parentId ? [] : (this.ann.rects || []),
+          parent_id: parentId || "",
+          share_to_room: !parentId && this.ann.visibility === "group" && !!this.ann.shareToRoom && !this.localOfflineUi,
+        };
+        const resp = await fetch(`/api/documents/${encodeURIComponent(this.activeDocId)}/annotations`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            page: parentId ? (this.page || 1) : (this.ann.page || this.page || 1),
-            quote: parentId ? "" : this.ann.quote,
-            note,
-            author: (this.ann.author || "").trim() || "研究员",
-            color: this.ann.color || "yellow",
-            parent_id: parentId || "",
-          }),
-        }).then((x) => x.json());
-        if (r.detail) throw new Error(r.detail);
+          body: JSON.stringify(body),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || r.detail) throw new Error(r.detail || "保存失败");
         if (parentId) {
           this.ann.replyText = "";
           this.ann.replyTo = "";
         } else {
           this.ann.note = "";
           this.ann.quote = "";
+          this.ann.rects = [];
+          this.ann.focusId = r.id || "";
         }
         await this.loadAnnotations(this.activeDocId);
-        ElementPlus.ElMessage.success(parentId ? "已发布回复" : "已发布共享批注");
+        if (r.shared_message_id) {
+          this.loadChatRooms();
+          ElementPlus.ElMessage.success("已发布分组批注，并同步发送卡片到群聊");
+        } else {
+          ElementPlus.ElMessage.success(parentId ? "已发布回复" : "已发布批注并锚定到 PDF");
+        }
       } catch (e) {
-        ElementPlus.ElMessage.error("发布批注失败：" + e);
+        ElementPlus.ElMessage.error("发布批注失败：" + (e.message || e));
+      } finally {
+        this.ann.saving = false;
+      }
+    },
+
+    async toggleAnnStatus(a) {
+      if (!a || !a.id) return;
+      const next = (a.status === "resolved") ? "open" : "resolved";
+      try {
+        const resp = await fetch(`/api/annotations/${encodeURIComponent(a.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: next }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || r.detail) throw new Error(r.detail || "更新失败");
+        await this.loadAnnotations(this.activeDocId);
+        ElementPlus.ElMessage.success(next === "resolved" ? "已标记为已解决 ✓" : "已重新打开讨论");
+      } catch (e) {
+        ElementPlus.ElMessage.error("状态更新失败：" + (e.message || e));
+      }
+    },
+
+    startEditAnn(a) {
+      if (!a) return;
+      this.ann.editId = a.id;
+      this.ann.editNote = a.note || "";
+      this.ann.editColor = a.color || "yellow";
+      this.ann.editTag = a.tag || "note";
+    },
+
+    async saveEditAnn(a) {
+      if (!a || !this.ann.editNote.trim()) return;
+      this.ann.saving = true;
+      try {
+        const resp = await fetch(`/api/annotations/${encodeURIComponent(a.id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            note: this.ann.editNote.trim(),
+            color: this.ann.editColor || a.color,
+            tag: this.ann.editTag || a.tag,
+          }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || r.detail) throw new Error(r.detail || "保存失败");
+        this.ann.editId = "";
+        await this.loadAnnotations(this.activeDocId);
+        ElementPlus.ElMessage.success("批注已更新");
+      } catch (e) {
+        ElementPlus.ElMessage.error("更新失败：" + (e.message || e));
       } finally {
         this.ann.saving = false;
       }
@@ -3878,15 +4111,48 @@ const app = createApp({
 
     async deleteAnnotation(annId) {
       try {
-        await fetch(`/api/annotations/${encodeURIComponent(annId)}`, { method: "DELETE" });
+        const resp = await fetch(`/api/annotations/${encodeURIComponent(annId)}`, { method: "DELETE" });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || r.detail) throw new Error(r.detail || "无权删除");
+        if (this.ann.focusId === annId) this.ann.focusId = "";
         await this.loadAnnotations(this.activeDocId);
+        ElementPlus.ElMessage.success("已删除批注");
       } catch (e) {
-        ElementPlus.ElMessage.error("删除失败：" + e);
+        ElementPlus.ElMessage.error("删除失败：" + (e.message || e));
+      }
+    },
+
+    async exportAnnotationsMd() {
+      if (!this.activeDocId || this.ann.exporting) return;
+      this.ann.exporting = true;
+      try {
+        const qs = new URLSearchParams();
+        if (this.ann.scope === "mine" || this.ann.scope === "group") qs.set("scope", this.ann.scope);
+        if (this.ann.filterRoomId) qs.set("room_id", this.ann.filterRoomId);
+        const r = await fetch(`/api/documents/${encodeURIComponent(this.activeDocId)}/annotations/export?${qs.toString()}`).then((x) => x.json());
+        if (!r.ok || !r.markdown) throw new Error(r.detail || "暂无可导出的批注");
+        const blob = new Blob([r.markdown], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = r.filename || "annotations.md";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        try { await navigator.clipboard.writeText(r.markdown); } catch (_) {}
+        ElementPlus.ElMessage.success(`已导出 ${r.count} 条批注纪要（Markdown 已下载并复制）`);
+      } catch (e) {
+        ElementPlus.ElMessage.error("导出失败：" + (e.message || e));
+      } finally {
+        this.ann.exporting = false;
       }
     },
 
     async jumpToAnnotation(a) {
       this.ann.open = false;
+      this.ann.showOnPdf = true;
+      this.ann.focusId = a.id || "";
       this.centerView = "reader";
       this.rightCollapsed = this.rightReadPref;
       await this.jump({
@@ -3895,6 +4161,13 @@ const app = createApp({
         doc_id: this.activeDocId,
         text: a.quote || "",
         focus: a.quote ? [a.quote] : null,
+      });
+      // 若该批注有原位坐标，直接滚到原位高亮带居中并触发呼吸闪烁
+      this.$nextTick(() => {
+        const hit = document.querySelector(`.pdf-ann-rect[data-ann-id="${a.id}"], .pdf-ann-pin[data-ann-id="${a.id}"]`);
+        if (hit && hit.scrollIntoView) {
+          hit.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
       });
     },
 
@@ -6044,6 +6317,7 @@ const app = createApp({
           if (this.ann) this.ann.author = r.user.nickname || r.user.username;
           this.loadChatRooms();
           this.connectChatWs();
+          if (this.activeDocId) this.loadAnnotations(this.activeDocId);
         }
       } catch (_) {
         // ignore network hiccup on startup
@@ -6100,6 +6374,7 @@ const app = createApp({
         if (this.ann) this.ann.author = r.user.nickname || r.user.username;
         this.loadChatRooms();
         this.connectChatWs();
+        if (this.activeDocId) this.loadAnnotations(this.activeDocId);
         if (isReg) {
           ElementPlus.ElMessage.success(`注册成功！已分配专属科研 ID：${r.user.research_id}`);
         } else {
@@ -6286,6 +6561,10 @@ const app = createApp({
             this.loadChatRooms();
           } else if (msg.event === "room_updated") {
             this.loadChatRooms();
+          } else if (msg.event === "annotation_updated" && msg.doc_id) {
+            if (msg.doc_id === this.activeDocId) {
+              this.loadAnnotations(this.activeDocId);
+            }
           }
         };
         ws.onclose = () => {
@@ -7045,14 +7324,18 @@ const app = createApp({
       } else if (kind === "annotation" && ctx) {
         this.forward.msgType = "annotation_card";
         this.forward.badge = "句级批注";
-        this.forward.title = `第 ${ctx.page || 1} 页阅读批注`;
+        this.forward.title = `第 ${ctx.page || 1} 页阅读批注 · ${this.annTagLabel(ctx.tag)}`;
         this.forward.subtitle = (ctx.note || "").slice(0, 60);
         this.forward.payload = {
+          ann_id: ctx.id || "",
           doc_id: ctx.doc_id || (this.activeDoc && this.activeDoc.id) || "",
+          doc_title: this.activeDoc ? (this.activeDoc.title || this.activeDoc.filename || "") : "",
           page: ctx.page || 1,
           quote: ctx.quote || "",
           note: ctx.note || "",
           color: ctx.color || "yellow",
+          tag: ctx.tag || "note",
+          rects: Array.isArray(ctx.rects) ? ctx.rects.slice(0, 8) : [],
         };
       } else {
         ElementPlus.ElMessage.warning("暂无可转发内容");
@@ -7087,7 +7370,7 @@ const app = createApp({
       }
     },
 
-    async openDocByIdFromChat(docId, page) {
+    async openDocByIdFromChat(docId, page, opts) {
       const d = (this.docs || []).find((x) => x.id === docId);
       if (!d) {
         ElementPlus.ElMessage.warning("该文献尚未在左侧列表中，可直接点「下载 PDF」保存到本地");
@@ -7096,8 +7379,25 @@ const app = createApp({
       this.chat.open = false;
       this.centerView = "reader";
       await this.openDoc(d);
-      if (page && Number(page) > 0) {
-        this.$nextTick(() => this.goPage(Number(page)));
+      const pg = Number(page || 0);
+      if (opts && (opts.quote || opts.ann_id)) {
+        this.ann.showOnPdf = true;
+        if (opts.ann_id) this.ann.focusId = opts.ann_id;
+        await this.jump({
+          page: pg > 0 ? pg : 1,
+          bbox: [0, 0, 0, 0],
+          doc_id: docId,
+          text: opts.quote || "",
+          focus: opts.quote ? [opts.quote] : null,
+        });
+        if (opts.ann_id) {
+          this.$nextTick(() => {
+            const hit = document.querySelector(`.pdf-ann-rect[data-ann-id="${opts.ann_id}"], .pdf-ann-pin[data-ann-id="${opts.ann_id}"]`);
+            if (hit && hit.scrollIntoView) hit.scrollIntoView({ behavior: "smooth", block: "center" });
+          });
+        }
+      } else if (pg > 0) {
+        this.$nextTick(() => this.goPage(pg));
       }
     },
 

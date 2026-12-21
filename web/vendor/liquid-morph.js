@@ -26,8 +26,8 @@
     panelCloseDur: 460,
   };
 
-  const TRACK_SEL = ".topbar-nav, .wtabs-inline, .el-radio-group, .model-switch, .auth-tabs, .chat-filter-row, .cf-pills, .viz-fmts, .whist-filters";
-  const ITEM_SEL = ".tnav-btn, .wtab, .el-radio-button, .ms-btn, .auth-tab, .cf-tab, .cf-pill, .viz-fmt, .whist-fbtn";
+  const TRACK_SEL = ".topbar-nav, .wtabs-inline, .el-radio-group, .model-switch, .auth-tabs, .chat-filter-row, .cf-pills, .viz-fmts, .whist-filters, .ann-vis-tabs, .ann-scope-tabs";
+  const ITEM_SEL = ".tnav-btn, .wtab, .el-radio-button, .ms-btn, .auth-tab, .cf-tab, .cf-pill, .viz-fmt, .whist-fbtn, .ann-vis-btn, .ann-scope-btn";
 
   const vsSrc = `#version 300 es
 in vec2 aPos;
@@ -1998,7 +1998,7 @@ void main() {
           if (cl.contains("doc-item")) docDirty = true;
           if (cl.contains("tnav-btn") || cl.contains("wtab") || cl.contains("el-radio-button") ||
               cl.contains("ms-btn") || cl.contains("auth-tab") || cl.contains("cf-tab") || cl.contains("cf-pill") ||
-              cl.contains("viz-fmt") || cl.contains("whist-fbtn") ||
+              cl.contains("viz-fmt") || cl.contains("whist-fbtn") || cl.contains("ann-vis-btn") || cl.contains("ann-scope-btn") ||
               cl.contains("write-wrap") || cl.contains("el-drawer") || cl.contains("el-overlay")) navDirty = true;
         } else if (m.type === "childList") {
           if (m.target && m.target.classList && m.target.classList.contains("doc-list")) docDirty = true;

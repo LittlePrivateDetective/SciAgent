@@ -292,11 +292,44 @@ class LLMGateway:
         retries: int = 2,
         thinking: bool | None = None,
     ) -> LLMResult:
-        route = self.route()
+        from app.agents.middleware import get_replay_middleware, report_llm_usage
+
         started = time.time()
+        replay_mw = get_replay_middleware()
+        if replay_mw is not None:
+            hit = replay_mw.lookup(messages, json_mode, model)
+            if hit is not None:
+                res = LLMResult(
+                    text=hit.get("text", ""),
+                    model=hit.get("model", model or "replay"),
+                    route="replay",
+                    latency_ms=int((time.time() - started) * 1000),
+                    usage=Usage(
+                        int(hit.get("prompt_tokens", 0) or 0),
+                        int(hit.get("completion_tokens", 0) or 0),
+                    ),
+                )
+                report_llm_usage(
+                    prompt_tokens=res.usage.prompt_tokens,
+                    completion_tokens=res.usage.completion_tokens,
+                    latency_ms=res.latency_ms,
+                    model=res.model,
+                    route=res.route,
+                    replayed=True,
+                )
+                return res
+
+        route = self.route()
 
         if route == "mock":
-            return LLMResult(_mock_reply(json_mode), "mock", "mock", int((time.time() - started) * 1000))
+            res = LLMResult(_mock_reply(json_mode), "mock", "mock", int((time.time() - started) * 1000))
+            if replay_mw is not None:
+                replay_mw.save(
+                    messages, json_mode, model,
+                    text=res.text, resolved_model=res.model, route=res.route,
+                )
+            report_llm_usage(latency_ms=res.latency_ms, model=res.model, route=res.route)
+            return res
 
         last_err: Exception | None = None
         for attempt in range(retries + 1):
@@ -306,6 +339,22 @@ class LLMGateway:
                 else:
                     res = self._chat_cloud(messages, json_mode, temperature, max_tokens, model, thinking)
                 res.latency_ms = int((time.time() - started) * 1000)
+                if replay_mw is not None:
+                    replay_mw.save(
+                        messages, json_mode, model,
+                        text=res.text,
+                        resolved_model=res.model,
+                        route=res.route,
+                        prompt_tokens=res.usage.prompt_tokens,
+                        completion_tokens=res.usage.completion_tokens,
+                    )
+                report_llm_usage(
+                    prompt_tokens=res.usage.prompt_tokens,
+                    completion_tokens=res.usage.completion_tokens,
+                    latency_ms=res.latency_ms,
+                    model=res.model,
+                    route=res.route,
+                )
                 log.info(
                     "LLM route=%s model=%s latency=%dms tokens=%d",
                     res.route, res.model, res.latency_ms, res.usage.total,

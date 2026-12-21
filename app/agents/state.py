@@ -41,4 +41,5 @@ class SciState(TypedDict, total=False):
     deterministic: bool
     review: dict
     reflection: dict
+    middleware_metrics: dict
     error: str

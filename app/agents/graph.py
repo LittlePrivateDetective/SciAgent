@@ -24,6 +24,7 @@ import time
 from typing import Any, Callable
 
 from app.agents import nodes
+from app.agents.middleware import default_pipeline
 from app.core.llm import gateway, want_thinking
 from app.core.logger import get_logger
 from app.db.models import Task, TaskStep
@@ -44,14 +45,15 @@ def build_langgraph():
 
     from app.agents.state import SciState
 
+    pipe = default_pipeline()
     g = StateGraph(SciState)
-    g.add_node("plan", nodes.node_plan)
-    g.add_node("retrieve", nodes.node_retrieve)
-    g.add_node("answer", nodes.node_answer)
-    g.add_node("verify", nodes.node_verify)
-    g.add_node("review", nodes.node_review)
-    g.add_node("reflect", nodes.node_reflect)
-    g.add_node("replan", nodes.node_replan)
+    g.add_node("plan", pipe.wrap("plan", nodes.node_plan))
+    g.add_node("retrieve", pipe.wrap("retrieve", nodes.node_retrieve))
+    g.add_node("answer", pipe.wrap("answer", nodes.node_answer))
+    g.add_node("verify", pipe.wrap("verify", nodes.node_verify))
+    g.add_node("review", pipe.wrap("review", nodes.node_review))
+    g.add_node("reflect", pipe.wrap("reflect", nodes.node_reflect))
+    g.add_node("replan", pipe.wrap("replan", nodes.node_replan))
 
     g.set_entry_point("plan")
     g.add_edge("plan", "retrieve")
@@ -83,19 +85,20 @@ def _lg():
 
 # ---------------- 内置执行器 ----------------
 def _run_fallback(state: dict) -> dict:
-    state = nodes.node_plan(state)
+    pipe = default_pipeline()
+    state = pipe.wrap("plan", nodes.node_plan)(state)
     rounds = 0
     while True:
-        state = nodes.node_retrieve(state)
-        state = nodes.node_answer(state)
-        state = nodes.node_verify(state)
+        state = pipe.wrap("retrieve", nodes.node_retrieve)(state)
+        state = pipe.wrap("answer", nodes.node_answer)(state)
+        state = pipe.wrap("verify", nodes.node_verify)(state)
         if state.get("need_replan") and rounds < MAX_ROUNDS:
             rounds += 1
-            state = nodes.node_replan(state)
+            state = pipe.wrap("replan", nodes.node_replan)(state)
             continue
         break
-    state = nodes.node_review(state)
-    state = nodes.node_reflect(state)
+    state = pipe.wrap("review", nodes.node_review)(state)
+    state = pipe.wrap("reflect", nodes.node_reflect)(state)
     return state
 
 
@@ -152,6 +155,7 @@ def run(
         "plan_reasoning": state.get("plan_reasoning", ""),
         "trace": state.get("trace", []),
         "reflection": state.get("reflection", {}),
+        "middleware_metrics": state.get("middleware_metrics", {}),
         "latency_ms": latency,
         "engine": "langgraph" if _lg() else "builtin",
         "llm": gateway.describe(),

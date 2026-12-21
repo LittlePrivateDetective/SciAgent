@@ -307,19 +307,26 @@ class AppSetting(Base):
 
 
 class DocAnnotation(Base):
-    """课题组共享句级锚点批注：挂在具体论文与页码上，支持多人署名与嵌套回复。"""
+    """课题组共享句级锚点批注（v3）：挂在具体论文、页码与原位句级坐标上，支持分组可见、状态流转与实时协同。"""
 
     __tablename__ = "doc_annotations"
 
     id: Mapped[str] = mapped_column(String(24), primary_key=True, default=lambda: new_id("an"))
     doc_id: Mapped[str] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(String(24), default="", index=True)
     page: Mapped[int] = mapped_column(Integer, default=1)
     quote: Mapped[str] = mapped_column(Text, default="")
     note: Mapped[str] = mapped_column(Text, default="")
     author: Mapped[str] = mapped_column(String(64), default="研究员")
     color: Mapped[str] = mapped_column(String(16), default="yellow")
+    tag: Mapped[str] = mapped_column(String(24), default="note")        # note / question / method / todo / agree
+    status: Mapped[str] = mapped_column(String(16), default="open")     # open / resolved
+    visibility: Mapped[str] = mapped_column(String(16), default="public", index=True)  # public / group / private
+    room_id: Mapped[str] = mapped_column(String(24), default="", index=True)
+    rects_json: Mapped[str] = mapped_column(Text, default="[]")         # [[x0,y0,x1,y1], ...] 相对页图 0..1 归一化坐标
     parent_id: Mapped[str] = mapped_column(String(24), default="", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class SharedSnapshot(Base):

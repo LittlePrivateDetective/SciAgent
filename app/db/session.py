@@ -148,6 +148,15 @@ _ADDED_COLUMNS: dict[str, list[tuple[str, str]]] = {
     "chat_members": [
         ("pinned", "INTEGER DEFAULT 0"),
     ],
+    "doc_annotations": [
+        ("user_id", "VARCHAR(24) DEFAULT ''"),
+        ("tag", "VARCHAR(24) DEFAULT 'note'"),
+        ("status", "VARCHAR(16) DEFAULT 'open'"),
+        ("visibility", "VARCHAR(16) DEFAULT 'public'"),
+        ("room_id", "VARCHAR(24) DEFAULT ''"),
+        ("rects_json", "TEXT DEFAULT '[]'"),
+        ("updated_at", "DATETIME"),
+    ],
 }
 
 

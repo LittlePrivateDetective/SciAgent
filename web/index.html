@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=114" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=21" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=22" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -522,6 +522,43 @@
             <!-- 跨页整句悬停时，在相邻页同步点亮另一半句子的高亮框（按百分比坐标，零额外词层开销） -->
             <div v-if="hover.crossPage === p && hover.crossRects.length" class="hover-cross-layer">
               <div v-for="(r,i) in hover.crossRects" :key="'hcs'+i" class="hsent" :style="r"></div>
+            </div>
+            <!-- 阶段 4：PDF 原位持久句级高亮层 + 右缘液态玻璃批注图钉（点击直达讨论线程） -->
+            <div v-if="ann.showOnPdf && annByPage[p] && annByPage[p].length" class="pdf-ann-layer">
+              <template v-for="a in annByPage[p]" :key="'pa-' + a.id">
+                <div v-for="(rc, ri) in (a.rects || [])" :key="'par-' + a.id + '-' + ri"
+                     class="pdf-ann-rect"
+                     :data-ann-id="a.id"
+                     :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id, 'is-resolved': a.status === 'resolved' }]"
+                     :style="{
+                       left: (rc[0] * 100).toFixed(2) + '%',
+                       top: (rc[1] * 100).toFixed(2) + '%',
+                       width: ((rc[2] - rc[0]) * 100).toFixed(2) + '%',
+                       height: ((rc[3] - rc[1]) * 100).toFixed(2) + '%'
+                     }"
+                     @mouseenter="ann.hoverId = a.id"
+                     @mouseleave="if (ann.hoverId === a.id) ann.hoverId = ''"
+                     @click.stop="openAnnFromPdf(a)"></div>
+                <button type="button" class="pdf-ann-pin"
+                        :data-ann-id="a.id"
+                        :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id, 'is-resolved': a.status === 'resolved' }]"
+                        :style="{ top: a._pinTopPct }"
+                        @mouseenter="ann.hoverId = a.id"
+                        @mouseleave="if (ann.hoverId === a.id) ann.hoverId = ''"
+                        @click.stop="openAnnFromPdf(a)"
+                        :title="a.author + '：' + a.note">
+                  <span class="pap-av" :style="{ background: a.author_avatar_color || '#2f5bd7' }">{{ (a.author || '研').slice(0, 1) }}</span>
+                  <span v-if="a.replies && a.replies.length" class="pap-cnt">{{ a.replies.length }}</span>
+                  <div v-if="ann.hoverId === a.id" class="pdf-ann-pop" @click.stop="openAnnFromPdf(a)">
+                    <div class="pap-head">
+                      <b>{{ a.author }}</b>
+                      <span class="pap-tag">{{ annTagLabel(a.tag) }}</span>
+                      <span class="pap-vis">{{ annVisLabel(a) }}</span>
+                    </div>
+                    <div class="pap-note">{{ a.note.slice(0, 110) }}{{ a.note.length > 110 ? '…' : '' }}</div>
+                  </div>
+                </button>
+              </template>
             </div>
             <template v-if="p === page">
               <!-- 句级高亮：一句一组的多个小框（贴行），而不是把整段涂成一个大矩形。
@@ -1870,7 +1907,11 @@
         <el-button size="small" type="primary" :loading="sel.loading"
                    @click="translateSelection">翻译这段</el-button>
         <el-button size="small" plain @click="askAboutSelection">问 AI</el-button>
-        <el-button size="small" plain @click="annotateSelection">加批注</el-button>
+        <el-button size="small" plain @click="annotateSelection()">加批注</el-button>
+        <span class="sel-hl-dots" title="一键选色并锚定句级批注">
+          <button v-for="c in ['yellow','blue','green','rose']" :key="'shd-'+c" type="button"
+                  class="ann-cdot sm" :class="c" @click="annotateSelection(c)"></button>
+        </span>
       </div>
       <template v-else>
         <div class="sel-src">{{ sel.src.length > 110 ? sel.src.slice(0, 110) + '…' : sel.src }}</div>
@@ -1993,52 +2034,160 @@
     </div>
   </el-drawer>
 
-  <!-- 课题组共享句级锚点批注抽屉 -->
-  <el-drawer v-model="ann.open" title="课题组共享批注 · Reading Group" size="420px" :with-header="true">
+  <!-- 课题组共享句级锚点批注抽屉（阶段 4：原位 PDF 高亮 + 分组可见 + 实时同步 + 纪要导出） -->
+  <el-drawer v-model="ann.open" size="min(460px, 95vw)" :with-header="true" append-to-body class="ann-v3-drawer">
+    <template #header>
+      <div class="ann-head-bar">
+        <div class="ann-head-t">
+          <span class="ann-head-title">句级批注协同</span>
+          <span class="ann-head-badge" v-if="ann.items.length">{{ ann.items.length }}</span>
+        </div>
+        <div class="ann-head-tools">
+          <el-switch v-model="ann.showOnPdf" size="small" active-text="PDF 高亮"
+                     title="在原文页图上显示/隐藏原位句级高亮与页边图钉"></el-switch>
+          <el-button size="small" plain :loading="ann.exporting" :disabled="!ann.items.length"
+                     @click="exportAnnotationsMd" title="导出结构化 Markdown 组会批注纪要">导出纪要</el-button>
+        </div>
+      </div>
+    </template>
+
     <div class="ann-drawer">
-      <div class="ann-form">
-        <div class="ann-form-row">
-          <el-input v-model="ann.author" size="small" class="ann-author-in" placeholder="署名（如：张师兄 / 导师）"
-                    @change="saveAnnAuthor"></el-input>
+      <!-- 新建批注液态玻璃卡片 -->
+      <div class="ann-form ann-v3-form">
+        <!-- 可见范围液态水滴切换（公开 / 指定研究分组 / 仅自己可见） -->
+        <div class="ann-vis-row">
+          <div class="ann-vis-tabs">
+            <button type="button" class="ann-vis-btn" :class="{ on: ann.visibility === 'public' }"
+                    @click="setAnnVisibility('public')">课题组公开</button>
+            <button type="button" class="ann-vis-btn" :class="{ on: ann.visibility === 'group' }"
+                    @click="setAnnVisibility('group')">研究分组</button>
+            <button type="button" class="ann-vis-btn" :class="{ on: ann.visibility === 'private' }"
+                    @click="setAnnVisibility('private')">仅自己</button>
+          </div>
+          <span class="ann-pg-tag">p{{ ann.page || page }}</span>
+        </div>
+
+        <!-- 指定研究分组选择器 + 同步发群聊开关 -->
+        <div v-if="ann.visibility === 'group'" class="ann-grp-row">
+          <el-select v-model="ann.roomId" size="small" class="ann-grp-sel" placeholder="选择可见的研究分组">
+            <el-option v-for="g in annGroupRooms" :key="g.id" :label="g.name" :value="g.id"></el-option>
+          </el-select>
+          <label class="ann-share-chk" :class="{ dim: localOfflineUi }">
+            <input type="checkbox" v-model="ann.shareToRoom" :disabled="localOfflineUi" />
+            <span>同步发群聊</span>
+          </label>
+        </div>
+
+        <!-- 标签 + 颜色 + 署名 -->
+        <div class="ann-meta-row">
+          <div class="ann-tag-pills">
+            <button v-for="t in [{k:'note',l:'笔记'},{k:'question',l:'疑问'},{k:'method',l:'方法'},{k:'todo',l:'待复现'},{k:'agree',l:'亮点'}]"
+                    :key="t.k" type="button" class="ann-tpill" :class="{ on: ann.tag === t.k }"
+                    @click="ann.tag = t.k">{{ t.l }}</button>
+          </div>
           <div class="ann-colors">
             <button v-for="c in ['yellow','blue','green','rose']" :key="c" type="button"
                     class="ann-cdot" :class="[c, { on: ann.color === c }]" @click="ann.color = c"></button>
           </div>
-          <span class="ann-pg-tag">p{{ ann.page || page }}</span>
         </div>
+
         <div v-if="ann.quote" class="ann-quote-prev" :class="ann.color">
-          <span>“{{ ann.quote.slice(0, 180) }}{{ ann.quote.length > 180 ? '…' : '' }}”</span>
-          <button type="button" class="ann-qclear" @click="ann.quote = ''">×</button>
+          <div class="ann-qbody">
+            <span>“{{ ann.quote.slice(0, 180) }}{{ ann.quote.length > 180 ? '…' : '' }}”</span>
+            <span v-if="ann.rects && ann.rects.length" class="ann-rect-badge">已锚定 {{ ann.rects.length }} 行原位高亮</span>
+          </div>
+          <button type="button" class="ann-qclear" @click="ann.quote = ''; ann.rects = []">×</button>
         </div>
+
         <el-input v-model="ann.note" type="textarea" :rows="2" resize="none"
                   placeholder="写下你的批注、质疑或组会讨论要点…"></el-input>
+
         <div class="ann-form-foot">
-          <span class="ann-tip">在原文划词点「加批注」可自动附带句级摘录</span>
+          <span class="ann-tip" v-if="auth.user">以 <b>{{ auth.user.nickname || auth.user.username }}</b> 发布 · 划词自动锚定原位坐标</span>
+          <el-input v-else v-model="ann.author" size="small" class="ann-author-in" placeholder="署名（如：张师兄 / 导师）"
+                    @change="saveAnnAuthor"></el-input>
           <el-button size="small" type="primary" :loading="ann.saving" :disabled="!activeDoc || !ann.note.trim()"
                      @click="submitAnnotation()">发布批注</el-button>
         </div>
       </div>
 
+      <!-- 筛选与检索条 -->
+      <div class="ann-filter-wrap">
+        <div class="ann-scope-tabs">
+          <button type="button" class="ann-scope-btn" :class="{ on: ann.scope === 'all' }" @click="ann.scope = 'all'">全部</button>
+          <button type="button" class="ann-scope-btn" :class="{ on: ann.scope === 'page' }" @click="ann.scope = 'page'">本页</button>
+          <button type="button" class="ann-scope-btn" :class="{ on: ann.scope === 'mine' }" @click="ann.scope = 'mine'">我的</button>
+          <button type="button" class="ann-scope-btn" :class="{ on: ann.scope === 'group' }" @click="ann.scope = 'group'">分组</button>
+          <button type="button" class="ann-scope-btn" :class="{ on: ann.scope === 'open' }" @click="ann.scope = 'open'">待讨论</button>
+        </div>
+        <div class="ann-search-row">
+          <el-select v-if="ann.scope === 'group' && annGroupRooms.length" v-model="ann.filterRoomId"
+                     size="small" clearable placeholder="全部研究分组" class="ann-f-room">
+            <el-option v-for="g in annGroupRooms" :key="g.id" :label="g.name" :value="g.id"></el-option>
+          </el-select>
+          <el-input v-model="ann.query" size="small" clearable placeholder="筛选批注关键词 / 作者 / 原文…"></el-input>
+        </div>
+      </div>
+
+      <!-- 批注列表 -->
       <div class="ann-list">
-        <div v-if="!ann.items.length" class="empty">这篇文献还没有共享批注，划词或直接写一条开启讨论</div>
-        <div v-for="a in ann.items" :key="a.id" class="ann-card" :class="'c-' + a.color">
+        <div v-if="!annFilteredItems.length" class="empty">
+          {{ ann.items.length ? '当前筛选条件下暂无批注' : '这篇文献还没有共享批注，在 PDF 划词或直接写一条开启组会讨论' }}
+        </div>
+        <div v-for="a in annFilteredItems" :key="a.id" :id="'ann-card-' + a.id"
+             class="ann-card" :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id, 'is-resolved': a.status === 'resolved' }]">
           <div class="ann-card-head">
+            <span class="ann-av" :style="{ background: a.author_avatar_color || '#2f5bd7' }">{{ (a.author || '研').slice(0, 1) }}</span>
             <span class="ann-who">{{ a.author }}</span>
+            <span class="ann-badge-tag" :class="'t-' + (a.tag || 'note')">{{ annTagLabel(a.tag) }}</span>
+            <span class="ann-badge-vis" :class="'v-' + (a.visibility || 'public')">{{ annVisLabel(a) }}</span>
+            <span v-if="a.status === 'resolved'" class="ann-badge-res">✓ 已解决</span>
+            <button type="button" class="ann-pg-btn" @click="jumpToAnnotation(a)" title="跳到原文对应页并点亮原位高亮">p{{ a.page }} ▸</button>
+            <button v-if="a.can_delete" type="button" class="ann-del" title="删除批注" @click="deleteAnnotation(a.id)">×</button>
+          </div>
+          <div class="ann-sub-meta">
             <span class="ann-time">{{ a.created_at }}</span>
-            <button type="button" class="ann-pg-btn" @click="jumpToAnnotation(a)" title="跳到原文对应页与摘录">p{{ a.page }} ▸</button>
-            <button type="button" class="ann-del" title="删除批注" @click="deleteAnnotation(a.id)">×</button>
+            <span v-if="a.author_research_id" class="ann-rid">{{ a.author_research_id }}</span>
+            <span v-if="a.rects && a.rects.length" class="ann-anchored-chip">原位高亮</span>
           </div>
           <div v-if="a.quote" class="ann-card-quote" @click="jumpToAnnotation(a)">“{{ a.quote }}”</div>
-          <div class="ann-card-note">{{ a.note }}</div>
-          <div class="ann-card-acts">
-            <button type="button" class="ann-act" @click="ann.replyTo = (ann.replyTo === a.id ? '' : a.id)">回复</button>
-            <button type="button" class="ann-act" @click="askFromAnnotation(a)">结合批注问 AI →</button>
-            <button type="button" class="ann-act" :disabled="localOfflineUi" @click="openForward('annotation', a)">转发到群聊</button>
+
+          <!-- 内联编辑态 / 正文展示态 -->
+          <div v-if="ann.editId === a.id" class="ann-edit-box">
+            <el-input v-model="ann.editNote" type="textarea" :rows="2" resize="none"></el-input>
+            <div class="ann-edit-foot">
+              <div class="ann-colors">
+                <button v-for="c in ['yellow','blue','green','rose']" :key="'ec-'+c" type="button"
+                        class="ann-cdot sm" :class="[c, { on: ann.editColor === c }]" @click="ann.editColor = c"></button>
+              </div>
+              <div class="ann-edit-btns">
+                <el-button size="small" plain @click="ann.editId = ''">取消</el-button>
+                <el-button size="small" type="primary" :loading="ann.saving" @click="saveEditAnn(a)">保存</el-button>
+              </div>
+            </div>
           </div>
+          <div v-else class="ann-card-note">{{ a.note }}</div>
+
+          <div class="ann-card-acts">
+            <button type="button" class="ann-act" @click="ann.replyTo = (ann.replyTo === a.id ? '' : a.id)">
+              回复{{ a.replies && a.replies.length ? ` (${a.replies.length})` : '' }}
+            </button>
+            <button type="button" class="ann-act" @click="askFromAnnotation(a)">问 AI →</button>
+            <button type="button" class="ann-act" :disabled="localOfflineUi" @click="openForward('annotation', a)">转发群聊</button>
+            <button v-if="a.can_resolve" type="button" class="ann-act" @click="toggleAnnStatus(a)">
+              {{ a.status === 'resolved' ? '重新打开' : '标已解决' }}
+            </button>
+            <button v-if="a.can_edit" type="button" class="ann-act" @click="startEditAnn(a)">编辑</button>
+          </div>
+
           <div v-if="a.replies && a.replies.length" class="ann-replies">
             <div v-for="rep in a.replies" :key="rep.id" class="ann-rep">
-              <div class="ann-rep-h"><b>{{ rep.author }}</b> · {{ rep.created_at }}
-                <button type="button" class="ann-del" @click="deleteAnnotation(rep.id)">×</button>
+              <div class="ann-rep-h">
+                <span>
+                  <span class="ann-av sm" :style="{ background: rep.author_avatar_color || '#2f5bd7' }">{{ (rep.author || '研').slice(0, 1) }}</span>
+                  <b>{{ rep.author }}</b> · {{ rep.created_at }}
+                </span>
+                <button v-if="rep.can_delete" type="button" class="ann-del" @click="deleteAnnotation(rep.id)">×</button>
               </div>
               <div class="ann-rep-t">{{ rep.note }}</div>
             </div>
@@ -2250,16 +2399,18 @@
                   </div>
                 </div>
 
-                <!-- 4. 句级批注卡片 -->
+                <!-- 4. 句级批注卡片（支持直达原位句级高亮） -->
                 <div v-else-if="cm.msg_type === 'annotation_card'" class="rcard rcard-ann">
                   <div class="rcard-head">
-                    <span class="rcard-tag ann">句级批注</span>
+                    <span class="rcard-tag ann">句级批注{{ cm.payload && cm.payload.tag ? ' · ' + annTagLabel(cm.payload.tag) : '' }}</span>
                     <span class="rcard-ver">第 {{ (cm.payload && cm.payload.page) || 1 }} 页</span>
                   </div>
+                  <div class="rcard-sub-doc" v-if="cm.payload && cm.payload.doc_title">《{{ cm.payload.doc_title }}》</div>
                   <div class="rcard-quote" v-if="cm.payload && cm.payload.quote">“{{ cm.payload.quote }}”</div>
                   <div class="rcard-ans">{{ (cm.payload && cm.payload.note) || cm.content }}</div>
                   <div class="rcard-foot" v-if="cm.payload && cm.payload.doc_id">
-                    <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(cm.payload.doc_id, cm.payload.page)">跳转该页阅读 →</button>
+                    <button type="button" class="rcard-open-btn"
+                            @click="openDocByIdFromChat(cm.payload.doc_id, cm.payload.page, { quote: cm.payload.quote, ann_id: cm.payload.ann_id })">跳转原位高亮 →</button>
                   </div>
                 </div>
 
@@ -2452,7 +2603,7 @@
 </div>
 
 <script defer src="/static/vendor/refraction.js?v=4"></script>
-<script defer src="/static/vendor/liquid-morph.js?v=20"></script>
-<script defer src="/static/app.js?v=118"></script>
+<script defer src="/static/vendor/liquid-morph.js?v=21"></script>
+<script defer src="/static/app.js?v=119"></script>
 </body>
 </html>

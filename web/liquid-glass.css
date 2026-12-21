@@ -322,7 +322,9 @@ body {
 [data-lg-nav="1"] > .cf-tab,
 [data-lg-nav="1"] > .cf-pill,
 [data-lg-nav="1"] > .viz-fmt,
-[data-lg-nav="1"] > .whist-fbtn {
+[data-lg-nav="1"] > .whist-fbtn,
+[data-lg-nav="1"] > .ann-vis-btn,
+[data-lg-nav="1"] > .ann-scope-btn {
   position: relative !important;
   z-index: 2 !important;
   background: transparent !important;
@@ -345,7 +347,9 @@ body {
 [data-lg-nav="1"] > .cf-tab.on,
 [data-lg-nav="1"] > .cf-pill.on,
 [data-lg-nav="1"] > .viz-fmt.on,
-[data-lg-nav="1"] > .whist-fbtn.on {
+[data-lg-nav="1"] > .whist-fbtn.on,
+[data-lg-nav="1"] > .ann-vis-btn.on,
+[data-lg-nav="1"] > .ann-scope-btn.on {
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
@@ -358,7 +362,9 @@ body {
 :root[data-theme="dark"] [data-lg-nav="1"] > .cf-tab.on,
 :root[data-theme="dark"] [data-lg-nav="1"] > .cf-pill.on,
 :root[data-theme="dark"] [data-lg-nav="1"] > .viz-fmt.on,
-:root[data-theme="dark"] [data-lg-nav="1"] > .whist-fbtn.on {
+:root[data-theme="dark"] [data-lg-nav="1"] > .whist-fbtn.on,
+:root[data-theme="dark"] [data-lg-nav="1"] > .ann-vis-btn.on,
+:root[data-theme="dark"] [data-lg-nav="1"] > .ann-scope-btn.on {
   color: #ffffff !important;
   text-shadow: 0 0 12px rgba(255, 255, 255, 0.55), 0 1px 6px rgba(0, 0, 0, 0.8) !important;
 }
@@ -1138,7 +1144,8 @@ body {
 /* ---------- 6. 全站统一 Apple 液态水玻璃按钮 / 选项栏 / 徽章（零死板灰方框！） ---------- */
 .write-toolbar, .write-checks, .write-actions, .write-act-right, .write-export-bar,
 .viz-bar, .viz-bar-left, .viz-fmts, .whist-bar, .whist-filters,
-.chat-filter-bar, .cf-pills, .chat-filter-row, .model-switch, .auth-tabs {
+.chat-filter-bar, .cf-pills, .chat-filter-row, .model-switch, .auth-tabs,
+.ann-vis-row, .ann-vis-tabs, .ann-filter-wrap, .ann-scope-tabs {
   overflow: visible !important;
 }
 .chat-filter-row { margin-top: 2px; margin-bottom: 4px; }
@@ -1472,3 +1479,249 @@ body {
 :root[data-theme="dark"] .sys-pop-link, :root[data-theme="dark"] .profile-act, :root[data-theme="dark"] .rid-code, :root[data-theme="dark"] .sess-pop-act { color: #6eb5ff !important; }
 :root[data-theme="dark"] .rid-box { background: rgba(255, 255, 255, 0.07); border-color: rgba(96, 165, 250, 0.30); }
 :root[data-theme="dark"] .ollama-btn.ghost { background: rgba(255, 255, 255, 0.10); color: #dce6fa; }
+
+/* ==========================================================================
+   阶段 4：PDF 原位持久句级高亮层 + 课题组批注协同抽屉（Tahoe Liquid Glass）
+   ========================================================================== */
+.pdf-ann-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+.pdf-ann-rect {
+  position: absolute;
+  border-radius: 4px;
+  pointer-events: auto;
+  cursor: pointer;
+  mix-blend-mode: multiply;
+  transition: opacity 0.18s ease, box-shadow 0.2s ease, transform 0.16s ease;
+}
+.pdf-ann-rect.c-yellow { background: rgba(250, 204, 21, 0.34); border-bottom: 1.5px solid rgba(234, 179, 8, 0.72); }
+.pdf-ann-rect.c-blue   { background: rgba(59, 130, 246, 0.24); border-bottom: 1.5px solid rgba(37, 99, 235, 0.68); }
+.pdf-ann-rect.c-green  { background: rgba(16, 185, 129, 0.26); border-bottom: 1.5px solid rgba(5, 150, 105, 0.68); }
+.pdf-ann-rect.c-rose   { background: rgba(244, 63, 94, 0.24);  border-bottom: 1.5px solid rgba(225, 29, 72, 0.68); }
+.pdf-ann-rect.is-resolved { opacity: 0.44; border-bottom-style: dashed; }
+.pdf-ann-rect:hover,
+.pdf-ann-rect.is-focus {
+  opacity: 1 !important;
+  box-shadow: 0 0 0 2px rgba(0, 122, 255, 0.42), 0 4px 12px rgba(0, 122, 255, 0.22);
+  z-index: 5;
+}
+@keyframes annPulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(0, 122, 255, 0.36); }
+  50% { box-shadow: 0 0 0 5px rgba(56, 189, 248, 0.56); }
+}
+.pdf-ann-rect.is-focus { animation: annPulse 1.4s ease-in-out 2; }
+
+.pdf-ann-pin {
+  position: absolute;
+  right: 8px;
+  transform: translateY(-20%);
+  z-index: 8;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 5px 2px 3px;
+  border-radius: 999px;
+  border: 0.75px solid rgba(255, 255, 255, 0.94);
+  background: radial-gradient(120% 95% at 50% 10%, rgba(255, 255, 255, 0.96), rgba(232, 244, 255, 0.82));
+  box-shadow: 0 6px 16px -4px rgba(15, 39, 86, 0.24), inset 0 1px 1px #ffffff;
+  cursor: pointer;
+  transition: transform 0.18s var(--spring-bounce), box-shadow 0.2s ease;
+}
+.pdf-ann-pin:hover,
+.pdf-ann-pin.is-focus {
+  transform: translateY(-20%) scale(1.1);
+  box-shadow: 0 10px 22px -4px rgba(0, 122, 255, 0.36), 0 0 0 2px rgba(56, 189, 248, 0.42);
+  z-index: 12;
+}
+.pdf-ann-pin.c-yellow { border-left: 3px solid #eab308; }
+.pdf-ann-pin.c-blue   { border-left: 3px solid #3b82f6; }
+.pdf-ann-pin.c-green  { border-left: 3px solid #10b981; }
+.pdf-ann-pin.c-rose   { border-left: 3px solid #f43f5e; }
+.pdf-ann-pin.is-resolved { opacity: 0.62; }
+.pap-av {
+  width: 18px; height: 18px; border-radius: 50%;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 10px; font-weight: 700;
+}
+.pap-cnt { font-size: 10px; font-weight: 700; color: #0062e6; padding-right: 2px; }
+.pdf-ann-pop {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 224px;
+  padding: 9px 11px;
+  border-radius: 16px;
+  text-align: left;
+  background: rgba(252, 254, 255, 0.94);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 0.75px solid rgba(255, 255, 255, 0.98);
+  box-shadow: 0 14px 32px -6px rgba(15, 39, 86, 0.24), inset 0 1px 1px #ffffff;
+  color: #0f172a;
+  z-index: 20;
+}
+.pap-head { display: flex; align-items: center; gap: 5px; font-size: 11px; margin-bottom: 4px; flex-wrap: wrap; }
+.pap-tag { background: rgba(0, 122, 255, 0.12); color: #0062e6; border-radius: 999px; padding: 1px 6px; font-weight: 600; font-size: 10px; }
+.pap-vis { color: #64748b; font-size: 10px; margin-left: auto; }
+.pap-note { font-size: 12px; line-height: 1.45; color: #1e293b; word-break: break-word; }
+
+/* 划词浮条快捷颜色点 */
+.sel-hl-dots {
+  display: inline-flex; align-items: center; gap: 5px;
+  margin-left: 4px; padding-left: 6px;
+  border-left: 1px solid rgba(15, 23, 42, 0.10);
+}
+.ann-cdot.sm { width: 12px; height: 12px; }
+
+/* 阶段 4 批注协同抽屉头部与主体 */
+.ann-v3-drawer .el-drawer__header {
+  margin-bottom: 10px !important;
+  padding: 16px 18px 8px !important;
+}
+.ann-v3-drawer .el-drawer__body {
+  padding: 6px 18px 18px !important;
+  overflow: hidden;
+}
+.ann-head-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
+.ann-head-t { display: flex; align-items: center; gap: 7px; }
+.ann-head-title { font-size: 15.5px; font-weight: 700; color: var(--lg-label); letter-spacing: -0.01em; }
+.ann-head-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px;
+  font-size: 11px; font-weight: 700; color: #0062e6;
+  background: rgba(0, 122, 255, 0.12);
+}
+.ann-head-tools { display: inline-flex; align-items: center; gap: 8px; }
+
+.ann-v3-form {
+  background: radial-gradient(120% 90% at 50% 0%, rgba(255, 255, 255, 0.86), rgba(238, 246, 255, 0.56)) !important;
+  border: 0.75px solid rgba(255, 255, 255, 0.94) !important;
+  border-radius: 20px !important;
+  padding: 12px 13px !important;
+  box-shadow: 0 10px 26px -10px rgba(15, 39, 86, 0.16), inset 0 1.5px 1px #ffffff !important;
+  gap: 9px !important;
+}
+.ann-vis-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 0; }
+.ann-vis-tabs, .ann-scope-tabs {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 3px; border-radius: 999px;
+  background: var(--lg-track);
+  border: 0.5px solid var(--lg-sep);
+}
+.ann-vis-btn, .ann-scope-btn {
+  border: 0; background: transparent; cursor: pointer;
+  padding: 5px 11px; border-radius: 999px;
+  font-size: 11.5px; font-weight: 600; color: var(--lg-label-2);
+  transition: color 0.18s ease;
+}
+.ann-scope-tabs { width: 100%; justify-content: space-between; }
+.ann-scope-btn { flex: 1; text-align: center; padding: 5px 6px; }
+.ann-grp-row { display: flex; align-items: center; gap: 8px; }
+.ann-grp-sel { flex: 1; }
+.ann-share-chk {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11.5px; font-weight: 600; color: var(--lg-label);
+  cursor: pointer; white-space: nowrap;
+}
+.ann-share-chk.dim { opacity: 0.45; cursor: not-allowed; }
+.ann-meta-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.ann-tag-pills { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.ann-tpill {
+  border: 0; border-radius: 999px; padding: 3px 9px;
+  font-size: 11px; font-weight: 600; cursor: pointer;
+  color: var(--lg-label-2);
+  background: rgba(120, 145, 185, 0.12);
+  transition: all 0.16s ease;
+}
+.ann-tpill.on {
+  color: #0062e6;
+  background: radial-gradient(circle at 50% 25%, #ffffff, rgba(219, 238, 255, 0.85));
+  box-shadow: 0 3px 10px -3px rgba(0, 122, 255, 0.24), inset 0 1px 1px #ffffff;
+}
+.ann-qbody { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.ann-rect-badge {
+  align-self: flex-start; font-size: 10px; font-weight: 600;
+  color: #0062e6; background: rgba(0, 122, 255, 0.12);
+  padding: 1px 7px; border-radius: 999px;
+}
+
+.ann-filter-wrap { display: flex; flex-direction: column; gap: 8px; padding-top: 2px; }
+.ann-search-row { display: flex; align-items: center; gap: 6px; }
+.ann-f-room { width: 145px; flex: none; }
+
+.ann-card {
+  border-radius: 18px !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  border: 0.75px solid rgba(255, 255, 255, 0.94) !important;
+  border-left: 3.5px solid #eab308 !important;
+  box-shadow: 0 8px 22px -10px rgba(15, 39, 86, 0.16), inset 0 1px 1px #ffffff !important;
+  padding: 11px 13px !important;
+  transition: box-shadow 0.2s ease, opacity 0.2s ease, transform 0.18s ease;
+}
+.ann-card.c-blue  { border-left-color: #3b82f6 !important; }
+.ann-card.c-green { border-left-color: #10b981 !important; }
+.ann-card.c-rose  { border-left-color: #f43f5e !important; }
+.ann-card.is-focus {
+  box-shadow: 0 0 0 2px rgba(0, 122, 255, 0.42), 0 12px 28px -8px rgba(0, 122, 255, 0.26) !important;
+}
+.ann-card.is-resolved { opacity: 0.74; }
+.ann-av {
+  width: 20px; height: 20px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 10.5px; font-weight: 700;
+}
+.ann-av.sm { width: 16px; height: 16px; font-size: 9.5px; margin-right: 4px; vertical-align: -2px; }
+.ann-badge-tag, .ann-badge-vis, .ann-badge-res, .ann-anchored-chip {
+  font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 999px; white-space: nowrap;
+}
+.ann-badge-tag { background: rgba(0, 122, 255, 0.10); color: #0062e6; }
+.ann-badge-tag.t-question { background: rgba(244, 63, 94, 0.12); color: #e11d48; }
+.ann-badge-tag.t-method   { background: rgba(99, 102, 241, 0.12); color: #4f46e5; }
+.ann-badge-tag.t-todo     { background: rgba(245, 158, 11, 0.14); color: #b45309; }
+.ann-badge-tag.t-agree    { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.ann-badge-vis { background: rgba(100, 116, 139, 0.12); color: #475569; }
+.ann-badge-vis.v-group   { background: rgba(59, 130, 246, 0.14); color: #1d4ed8; }
+.ann-badge-vis.v-private { background: rgba(148, 163, 184, 0.18); color: #475569; }
+.ann-badge-res { background: rgba(16, 185, 129, 0.14); color: #047857; }
+.ann-sub-meta { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--lg-label-2); margin-top: -2px; }
+.ann-rid { font-family: ui-monospace, Consolas, monospace; opacity: 0.78; }
+.ann-anchored-chip { background: rgba(56, 189, 248, 0.14); color: #0369a1; }
+.ann-card-acts { display: flex; flex-wrap: wrap; gap: 8px 12px; padding-top: 2px; }
+.ann-edit-box { display: flex; flex-direction: column; gap: 7px; }
+.ann-edit-foot { display: flex; align-items: center; justify-content: space-between; }
+.ann-edit-btns { display: inline-flex; gap: 6px; }
+.rcard-sub-doc { font-size: 11.5px; font-weight: 600; color: var(--lg-label-2); margin-bottom: 4px; }
+
+/* 深色模式适配（阶段 4 批注协同） */
+:root[data-theme="dark"] .pdf-ann-rect { mix-blend-mode: normal; }
+:root[data-theme="dark"] .pdf-ann-pin {
+  background: rgba(24, 34, 56, 0.90);
+  border-color: rgba(255, 255, 255, 0.24);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.50);
+}
+:root[data-theme="dark"] .pap-cnt { color: #93c5fd; }
+:root[data-theme="dark"] .pdf-ann-pop {
+  background: rgba(18, 25, 42, 0.95);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: #f4f7ff;
+}
+:root[data-theme="dark"] .pap-note { color: #d6e2f8; }
+:root[data-theme="dark"] .ann-v3-form {
+  background: rgba(24, 33, 54, 0.78) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45) !important;
+}
+:root[data-theme="dark"] .ann-tpill { background: rgba(255, 255, 255, 0.08); color: #b8c7e4; }
+:root[data-theme="dark"] .ann-tpill.on { background: rgba(59, 158, 255, 0.28); color: #ffffff; }
+:root[data-theme="dark"] .ann-badge-vis { background: rgba(255, 255, 255, 0.10); color: #cbd5e1; }
+:root[data-theme="dark"] .ann-badge-vis.v-group { background: rgba(59, 130, 246, 0.24); color: #93c5fd; }
+:root[data-theme="dark"] .ann-anchored-chip { background: rgba(56, 189, 248, 0.20); color: #7dd3fc; }
+:root[data-theme="dark"] .ann-rep { background: rgba(255, 255, 255, 0.06) !important; }
+:root[data-theme="dark"] .ann-rep-h b, :root[data-theme="dark"] .ann-rep-t { color: #e2ecff !important; }
+:root[data-theme="dark"] .ann-pg-btn { background: rgba(59, 158, 255, 0.20) !important; color: #93c5fd !important; }
+:root[data-theme="dark"] .ann-act { color: #7cc0ff !important; }

@@ -53,6 +53,9 @@ class _WSManager:
     def is_online(self, user_id: str) -> bool:
         return bool(self._conns.get(user_id))
 
+    def online_user_ids(self) -> list[str]:
+        return [uid for uid, bucket in self._conns.items() if bucket]
+
     async def send_to_users(self, user_ids: list[str], event: dict[str, Any]) -> None:
         dead: list[tuple[str, WebSocket]] = []
         raw = json.dumps(event, ensure_ascii=False)

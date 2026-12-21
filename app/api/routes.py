@@ -2178,11 +2178,9 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
 
             # 多篇对比意图（命中 ≥2 篇文献或显式对比）切换为结构化 Markdown 对比表提示词，不再压死 200 字
             use_compare = is_compare_q and (len(doc_names) >= 2 or body.mode == "compare")
-            hist_msgs = [
-                {"role": h["role"], "content": str(h.get("content") or "").strip()[:200]}
-                for h in (body.history or [])[-4:]
-                if h.get("role") in {"user", "assistant"} and str(h.get("content") or "").strip()
-            ]
+            from app.agents.middleware import default_summary_middleware
+
+            hist_msgs, _hist_meta = default_summary_middleware.compress(body.history)
             if use_compare:
                 answer_req = (
                     "要求：先用一句话概括核心差异，随后用简洁 Markdown 表格对比各篇文献的关键方法、核心指标与局限，"
