@@ -24,7 +24,7 @@ from app.core.logger import get_logger
 
 log = get_logger(__name__)
 
-ARXIV_API = "http://export.arxiv.org/api/query"
+ARXIV_API = "https://export.arxiv.org/api/query"
 GITHUB_API = "https://api.github.com/repos"
 CROSSREF_API = "https://api.crossref.org/works"
 
@@ -94,7 +94,7 @@ def _get(url: str, params: dict | None = None, timeout: float = 8.0, simulate: s
     if simulate == "fail":
         raise httpx.HTTPStatusError("QA 模拟 502", request=httpx.Request("GET", url),
                                    response=httpx.Response(502))
-    return httpx.get(url, params=params, timeout=timeout,
+    return httpx.get(url, params=params, timeout=timeout, follow_redirects=True,
                      headers={"User-Agent": "SciAgent/1.0 (research assistant)"})
 
 
