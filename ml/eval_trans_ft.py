@@ -77,13 +77,14 @@ def score(text: str, srcs: list[str]) -> dict:
     }
 
 
-def gen(model, tok, messages: list[dict], max_new: int = 600) -> tuple[str, float]:
+def gen(model, tok, messages: list[dict], max_new: int = 768, rep_penalty: float = 1.06) -> tuple[str, float]:
     import torch
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     ids = tok(prompt, return_tensors="pt").to(model.device)
     t0 = time.time()
     with torch.no_grad():
         out = model.generate(**ids, max_new_tokens=max_new, do_sample=False,
+                             repetition_penalty=rep_penalty,
                              pad_token_id=tok.pad_token_id or tok.eos_token_id)
     dt = time.time() - t0
     text = tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True)
@@ -109,7 +110,8 @@ def main() -> None:
     ap.add_argument("--dev", default=str(DATA / "trans_dev.jsonl"))
     ap.add_argument("--base", default=str(ROOT / "ml" / "models" / "Qwen2.5-3B-Instruct"))
     ap.add_argument("--lora", default="", help="LoRA 目录；留空只评 base")
-    ap.add_argument("--max-new", type=int, default=600)
+    ap.add_argument("--max-new", type=int, default=768)
+    ap.add_argument("--rep-penalty", type=float, default=1.06)
     ap.add_argument("--out", default=str(DATA / "eval_trans.json"))
     args = ap.parse_args()
 
@@ -144,10 +146,14 @@ def main() -> None:
     results = {}
     base = AutoModelForCausalLM.from_pretrained(args.base, quantization_config=bnb,
                                                 device_map={"": 0}, torch_dtype=torch.float16)
-    results["base"] = run("base", lambda m: gen(base, tok, m, args.max_new))
+    if getattr(base, "generation_config", None) is not None:
+        base.generation_config.temperature = None
+        base.generation_config.top_p = None
+        base.generation_config.top_k = None
+    results["base"] = run("base", lambda m: gen(base, tok, m, args.max_new, args.rep_penalty))
     if args.lora:
         ft = PeftModel.from_pretrained(base, args.lora)
-        results["ft"] = run("ft", lambda m: gen(ft, tok, m, args.max_new))
+        results["ft"] = run("ft", lambda m: gen(ft, tok, m, args.max_new, args.rep_penalty))
 
     table = [summarize(v, k) for k, v in results.items()]
     Path(args.out).write_text(json.dumps({"table": table, "rows": results}, ensure_ascii=False, indent=1),

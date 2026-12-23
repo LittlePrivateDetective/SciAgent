@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=114" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=22" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=23" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -529,22 +529,19 @@
                 <div v-for="(rc, ri) in (a.rects || [])" :key="'par-' + a.id + '-' + ri"
                      class="pdf-ann-rect"
                      :data-ann-id="a.id"
-                     :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id, 'is-resolved': a.status === 'resolved' }]"
+                     :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id || ann.hoverId === a.id, 'is-resolved': a.status === 'resolved' }]"
                      :style="{
                        left: (rc[0] * 100).toFixed(2) + '%',
                        top: (rc[1] * 100).toFixed(2) + '%',
                        width: ((rc[2] - rc[0]) * 100).toFixed(2) + '%',
                        height: ((rc[3] - rc[1]) * 100).toFixed(2) + '%'
-                     }"
-                     @mouseenter="ann.hoverId = a.id"
-                     @mouseleave="if (ann.hoverId === a.id) ann.hoverId = ''"
-                     @click.stop="openAnnFromPdf(a)"></div>
+                     }"></div>
                 <button type="button" class="pdf-ann-pin"
                         :data-ann-id="a.id"
                         :class="['c-' + a.color, { 'is-focus': ann.focusId === a.id, 'is-resolved': a.status === 'resolved' }]"
                         :style="{ top: a._pinTopPct }"
                         @mouseenter="ann.hoverId = a.id"
-                        @mouseleave="if (ann.hoverId === a.id) ann.hoverId = ''"
+                        @mouseleave="ann.hoverId === a.id && (ann.hoverId = '')"
                         @click.stop="openAnnFromPdf(a)"
                         :title="a.author + '：' + a.note">
                   <span class="pap-av" :style="{ background: a.author_avatar_color || '#2f5bd7' }">{{ (a.author || '研').slice(0, 1) }}</span>
@@ -588,7 +585,7 @@
         <div v-else class="empty big">选择左侧文献开始阅读</div>
         <!-- 底部悬浮 Apple Books 水晶翻页 + 8024 案例 3 同款 WebGL2 液态缩放滑杆 -->
         <div v-if="activeDoc" class="pdf-float-dock lg-refract-host glass-clear"
-             data-refract="1.05" data-refract-bezel="16" data-refract-blur="2.2" data-refract-dispersion="0.028" data-refract-magnify="0.02">
+             data-refract="0.65" data-refract-bezel="12" data-refract-blur="8" data-refract-dispersion="0.018" data-refract-magnify="0">
           <div class="zoom-ctrl" title="翻页">
             <button type="button" class="zoom-btn" :disabled="page<=1" @click="goPage(page-1)" title="上一页">‹</button>
             <span class="zoom-val static">{{ page }} / {{ pageCount }}</span>
@@ -608,7 +605,7 @@
           <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="0" @click="openAnnotations">批注</button>
           <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="1" @click="openEn">译英</button>
           <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="2" @click="switchMainView('bilingual')">对照</button>
-          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="3" @click="if(rightCollapsed) toggleRightPane(); $nextTick(() => $refs.askInput && $refs.askInput.focus())">提问</button>
+          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="3" @click="rightCollapsed && toggleRightPane(); $nextTick(() => $refs.askInput && $refs.askInput.focus())">提问</button>
         </div>
         <!-- 提示条挂在滚动容器之外：挂在 page-frame 里会贴在整页图底部，
              页图比视口高时它根本不在视口内，用户永远看不到这个入口（实测如此）。 -->
@@ -2602,8 +2599,8 @@
   </nav>
 </div>
 
-<script defer src="/static/vendor/refraction.js?v=4"></script>
-<script defer src="/static/vendor/liquid-morph.js?v=21"></script>
+<script defer src="/static/vendor/refraction.js?v=5"></script>
+<script defer src="/static/vendor/liquid-morph.js?v=22"></script>
 <script defer src="/static/app.js?v=119"></script>
 </body>
 </html>

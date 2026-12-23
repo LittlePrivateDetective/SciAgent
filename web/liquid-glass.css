@@ -845,7 +845,7 @@ body {
     inset 0 -2px 4px rgba(15, 56, 128, 0.14);
   transition: transform 0.2s var(--spring), box-shadow 0.2s ease;
 }
-.pdf-float-dock.is-refracting { background: rgba(242, 248, 255, 0.46); }
+.pdf-float-dock.is-refracting { background: rgba(246, 250, 255, 0.58); }
 :root[data-theme="dark"] .pdf-float-dock { background: rgba(14, 20, 36, 0.56); box-shadow: var(--lg-glass-shadow); }
 :root[data-theme="dark"] .pdf-float-dock.is-refracting { background: rgba(14, 20, 36, 0.48); }
 .pdf-float-dock:hover { transform: translateX(-50%) translateY(-1px); }
@@ -1486,16 +1486,15 @@ body {
 .pdf-ann-layer {
   position: absolute;
   inset: 0;
-  z-index: 4;
   pointer-events: none;
 }
 .pdf-ann-rect {
   position: absolute;
+  z-index: 1;
   border-radius: 4px;
-  pointer-events: auto;
-  cursor: pointer;
+  pointer-events: none;
   mix-blend-mode: multiply;
-  transition: opacity 0.18s ease, box-shadow 0.2s ease, transform 0.16s ease;
+  transition: opacity 0.18s ease, box-shadow 0.2s ease;
 }
 .pdf-ann-rect.c-yellow { background: rgba(250, 204, 21, 0.34); border-bottom: 1.5px solid rgba(234, 179, 8, 0.72); }
 .pdf-ann-rect.c-blue   { background: rgba(59, 130, 246, 0.24); border-bottom: 1.5px solid rgba(37, 99, 235, 0.68); }

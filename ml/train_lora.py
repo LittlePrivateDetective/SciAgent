@@ -44,8 +44,13 @@ def main() -> None:
     ap.add_argument("--base", default=BASE)
     ap.add_argument("--data", nargs="+", default=[str(DATA / "qa.jsonl"), str(DATA / "trans.jsonl")])
     ap.add_argument("--out", default=str(OUT / "lora-3b"))
-    ap.add_argument("--epochs", type=float, default=1.0)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--epochs", type=float, default=2.0)
+    ap.add_argument("--lr", type=float, default=1.2e-4)
+    ap.add_argument("--lora-r", type=int, default=16)
+    ap.add_argument("--attn-only", action="store_true", help="仅微调注意力四层 q/k/v/o，显著降低 6GB 显存峰值防 WDDM 换页")
+    ap.add_argument("--lora-dropout", type=float, default=0.10)
+    ap.add_argument("--weight-decay", type=float, default=0.01)
+    ap.add_argument("--warmup-ratio", type=float, default=0.06)
     # 1024 在 6GB 上会把显存吃到只剩 300MB，每步都在换页；896 是实测能留出
     # 约 600MB 余量的上限。平均样本 439 token，被截断的只有长证据样本。
     ap.add_argument("--max-len", type=int, default=896)
@@ -74,7 +79,7 @@ def main() -> None:
     from datasets import Dataset
     from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
     from transformers import (AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig,
-                              Trainer, TrainingArguments)
+                              Trainer, TrainerCallback, TrainingArguments)
 
     if not torch.cuda.is_available():
         raise SystemExit("CUDA 不可用：QLoRA 必须有 GPU")
@@ -116,11 +121,21 @@ def main() -> None:
     model = AutoModelForCausalLM.from_pretrained(
         args.base, quantization_config=bnb, device_map={"": 0}, torch_dtype=torch.float16,
     )
-    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
+    # 不把 151,936 词表的冻结 embed_tokens / lm_head 升到 fp32（peft 默认 prepare_model_for_kbit_training
+    # 会白占 ~1.2GB 显存，在桌面多开软件时把 6GB RTX 2060 顶进 WDDM 换页）。仅保留 LayerNorm/RMSNorm 为 fp32。
+    for name, param in model.named_parameters():
+        param.requires_grad = False
+        if param.ndim == 1 and ("norm" in name.lower()):
+            param.data = param.data.to(torch.float32)
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    model.enable_input_require_grads()
+    model.config.use_cache = False
+    targets = ["q_proj", "k_proj", "v_proj", "o_proj"] if args.attn_only else [
+        "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
+    ]
     lora = LoraConfig(
-        r=16, lora_alpha=32, lora_dropout=0.05, bias="none", task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj",
-                        "gate_proj", "up_proj", "down_proj"],
+        r=args.lora_r, lora_alpha=args.lora_r * 2, lora_dropout=args.lora_dropout, bias="none", task_type="CAUSAL_LM",
+        target_modules=targets,
     )
     model = get_peft_model(model, lora)
     model.print_trainable_parameters()
@@ -147,8 +162,9 @@ def main() -> None:
         per_device_train_batch_size=1,
         gradient_accumulation_steps=args.accum,
         learning_rate=args.lr,
+        weight_decay=args.weight_decay,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.03,
+        warmup_ratio=args.warmup_ratio,
         logging_steps=args.log_steps,
         save_strategy="steps",
         save_steps=args.save_steps,
@@ -166,7 +182,12 @@ def main() -> None:
         remove_unused_columns=False,
         dataloader_num_workers=0,
     )
-    trainer = Trainer(model=model, args=targs, train_dataset=ds, data_collator=collate)
+    class _EmptyCacheCb(TrainerCallback):
+        def on_step_end(self, _args, _state, _control, **_kwargs):
+            torch.cuda.empty_cache()
+
+    trainer = Trainer(model=model, args=targs, train_dataset=ds, data_collator=collate,
+                      callbacks=[_EmptyCacheCb()])
     trainer.train()
 
     # 训练日志单独落一份 JSON：Trainer 的 loss 只打在进度条上（重定向到文件时

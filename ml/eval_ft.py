@@ -67,13 +67,14 @@ def score(answer: str, ev_body: str, ev_n: int, is_deny: bool) -> dict:
     }
 
 
-def gen(model, tok, messages: list[dict], max_new: int = 320) -> tuple[str, float]:
+def gen(model, tok, messages: list[dict], max_new: int = 320, rep_penalty: float = 1.08) -> tuple[str, float]:
     import torch
     prompt = tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     ids = tok(prompt, return_tensors="pt").to(model.device)
     t0 = time.time()
     with torch.no_grad():
         out = model.generate(**ids, max_new_tokens=max_new, do_sample=False,
+                             repetition_penalty=rep_penalty,
                              pad_token_id=tok.pad_token_id or tok.eos_token_id)
     dt = time.time() - t0
     text = tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True)
@@ -144,6 +145,7 @@ def main() -> None:
     ap.add_argument("--lora", default="", help="LoRA 权重目录；留空只评 base")
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--max-new", type=int, default=320)
+    ap.add_argument("--rep-penalty", type=float, default=1.08, help="复读惩罚（抑制连续同义重复）")
     ap.add_argument("--cloud", action="store_true", help="追加一列云端大模型（读 .env 的 LLM_*）")
     ap.add_argument("--out", default=str(DATA / "eval_result.json"))
     args = ap.parse_args()
@@ -168,9 +170,10 @@ def main() -> None:
         out = []
         for i, s in enumerate(rows, 1):
             ev_body, ev_n = evidence_of(s)
+            is_deny = bool(s.get("deny") or (s.get("meta") or {}).get("source") == "deny")
             text, speed = fn(s["messages"][:-1])
-            r = score(text, ev_body, ev_n, bool(s.get("deny")))
-            r["deny"] = bool(s.get("deny"))
+            r = score(text, ev_body, ev_n, is_deny)
+            r["deny"] = is_deny
             r["speed"] = speed
             r["q"] = s["messages"][1]["content"].split("【问题】")[-1].strip()[:60]
             r["a"] = text
@@ -181,10 +184,14 @@ def main() -> None:
     results = {}
     base = AutoModelForCausalLM.from_pretrained(args.base, quantization_config=bnb,
                                                 device_map={"": 0}, torch_dtype=torch.float16)
-    results["base"] = run("base", lambda m: gen(base, tok, m, args.max_new))
+    if getattr(base, "generation_config", None) is not None:
+        base.generation_config.temperature = None
+        base.generation_config.top_p = None
+        base.generation_config.top_k = None
+    results["base"] = run("base", lambda m: gen(base, tok, m, args.max_new, args.rep_penalty))
     if args.lora:
         ft = PeftModel.from_pretrained(base, args.lora)
-        results["ft"] = run("ft", lambda m: gen(ft, tok, m, args.max_new))
+        results["ft"] = run("ft", lambda m: gen(ft, tok, m, args.max_new, args.rep_penalty))
     if args.cloud:
         cfg = _load_env(ROOT / ".env")
         results["cloud"] = run("cloud", lambda m: cloud_answer(m, cfg, args.max_new))

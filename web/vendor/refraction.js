@@ -141,9 +141,16 @@
           vy = -f.ny * m;
         }
         if (magnify > 0) {                    // gentle water-drop dome magnification across centre
-          vx -= (x / hw) * magnify * 2.2;
-          vy -= (y / hh) * magnify * 2.2;
+          vx -= (x / hw) * magnify * 1.4;
+          vy -= (y / hh) * magnify * 1.4;
         }
+        // 严格防越界采样：避免 Chromium backdrop-filter: url(#...) 在胶囊圆角两端拉出黑/白硬切边
+        var edgeSafeX = Math.min(px, w - 1 - px);
+        var edgeSafeY = Math.min(py, h - 1 - py);
+        if (vx < 0 && edgeSafeX < bezel) vx *= Math.max(0, edgeSafeX / bezel);
+        if (vx > 0 && edgeSafeX < bezel) vx *= Math.max(0, edgeSafeX / bezel);
+        if (vy < 0 && edgeSafeY < bezel) vy *= Math.max(0, edgeSafeY / bezel);
+        if (vy > 0 && edgeSafeY < bezel) vy *= Math.max(0, edgeSafeY / bezel);
         var i = (py * w + px) * 4;
         data[i] = Math.round(128 + Math.max(-1, Math.min(1, vx)) * 127);
         data[i + 1] = Math.round(128 + Math.max(-1, Math.min(1, vy)) * 127);
@@ -177,7 +184,7 @@
     var blur = readNumber(el, 'data-refract-blur', isClear ? 0.7 : 4);
     var dispersion = Math.max(0, Math.min(0.24, readNumber(el, 'data-refract-dispersion', 0.08)));
     var magnify = readNumber(el, 'data-refract-magnify', isClear ? 0.045 : 0);
-    var scale = Math.round(bezel * 1.95 * strength);   // vivid physical convex edge bend
+    var scale = Math.min(22, Math.round(bezel * 1.55 * strength));   // crisp convex edge bend without edge-clipping artifacts
 
     var key = [mode, w, h, radius, bezel, scale, blur, magnify, dispersion].join('|');
     var state = observed.get(el);
@@ -365,7 +372,7 @@
             if (!el.isConnected) return;
             var m = modeFor(el);
             if (m) apply(el, m);
-          }, 340));
+          }, 60));
         });
       })
     : null;

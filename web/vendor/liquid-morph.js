@@ -300,11 +300,12 @@ void main() {
       const speed = Math.abs(this.velX);
       const motion = Math.min(1.0, speed / 280);
       const stretch = Math.min(18, speed * 0.018);
+      const barHH = this.th * 0.425; // 整体水滴上下宽度减少 15%（0.5 -> 0.425），更利落精致
       const dropHW = Math.max(14, this.curW * 0.5 + stretch + this.press * 2.5);
-      const dropHH = Math.max(10, (this.th * 0.5 - 2.0) - stretch * 0.10);
-      // 突起高度随胶囊尺寸自适应（顶栏 44px 突 ~6.2px，紧凑选项栏 28–34px 突 ~4.8px，饱满不遮邻行）
-      const bulge = Math.max(4.4, Math.min(6.4, this.th * 0.155));
-      const sk = Math.min(CFG.smoothK, this.th * 1.48);
+      const dropHH = Math.max(8.5, (barHH - 1.7) - stretch * 0.085);
+      // 突起高度同步缩减 15%（顶栏 44px 突 ~5.3px，紧凑选项栏突 ~3.8px）
+      const bulge = Math.max(3.7, Math.min(5.4, this.th * 0.132));
+      const sk = Math.min(CFG.smoothK, this.th * 1.38);
 
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -317,7 +318,7 @@ void main() {
       gl.uniform1f(this.U.uPress, this.press);
       gl.uniform1f(this.U.uMotion, motion);
       gl.uniform1f(this.U.uBulge, bulge);
-      gl.uniform4f(this.U.uBar, this.pad + this.tw * 0.5, this.pad + this.th * 0.5, this.tw * 0.5, this.th * 0.5);
+      gl.uniform4f(this.U.uBar, this.pad + this.tw * 0.5, this.pad + this.th * 0.5, this.tw * 0.5, barHH);
       gl.uniform4f(this.U.uDrop, this.pad + this.curX, this.pad + this.th * 0.5, dropHW, dropHH);
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     }
