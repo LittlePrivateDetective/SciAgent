@@ -201,6 +201,19 @@ def update_ollama_config(body: OllamaConfigIn):
     return {"ok": True, "local": st}
 
 
+@router.get("/system/ai-telemetry")
+def system_ai_telemetry():
+    from app.core.cache import semantic_cache
+    from app.core.telemetry import ai_telemetry
+
+    return {
+        "ok": True,
+        "telemetry": ai_telemetry.summary(),
+        "exact_cache": answer_cache.stats(),
+        "semantic_cache": semantic_cache.stats(),
+    }
+
+
 @router.get("/system/info")
 def system_info(db: Session = Depends(get_db)):
     return {

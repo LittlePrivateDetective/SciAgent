@@ -580,6 +580,60 @@ def _stitch(hits: list[Hit], top_n: int = 3) -> list[Hit]:
     return hits + extra
 
 
+def _stitch_prev_context(hits: list[Hit], max_extra: int = 2) -> list[Hit]:
+    """父子块前邻窗口扩展：为表格/公式命中块自动补充紧邻前一块（表题/公式前置条件）。
+
+    独立作为带自身 bbox 的 Hit 追加，绝不拼接污染主块文本与锚点坐标；
+    若主块为页首（idx==0），自动跨页回溯上一页末尾块。
+    """
+    if not hits or max_extra <= 0:
+        return hits
+    targets = [h for h in hits[:5] if h.kind in ("table", "formula")]
+    if not targets:
+        return hits
+    seen = {h.chunk_id for h in hits}
+    extra: list[Hit] = []
+    try:
+        with SessionLocal() as db:
+            for h in targets:
+                if len(extra) >= max_extra:
+                    break
+                row = None
+                if h.idx > 0:
+                    row = db.execute(
+                        select(Chunk.id, Chunk.page, Chunk.idx, Chunk.text, Chunk.bbox,
+                               Chunk.section_path, Chunk.kind)
+                        .where(Chunk.doc_id == h.doc_id,
+                               Chunk.page == h.page,
+                               Chunk.idx == h.idx - 1)
+                        .limit(1)
+                    ).first()
+                elif h.page > 1:
+                    row = db.execute(
+                        select(Chunk.id, Chunk.page, Chunk.idx, Chunk.text, Chunk.bbox,
+                               Chunk.section_path, Chunk.kind)
+                        .where(Chunk.doc_id == h.doc_id, Chunk.page == h.page - 1)
+                        .order_by(Chunk.idx.desc())
+                        .limit(1)
+                    ).first()
+                if not row:
+                    continue
+                cid, pg, idx, text, bbox, sec, kind = row
+                if cid in seen or not text:
+                    continue
+                seen.add(cid)
+                extra.append(Hit(
+                    chunk_id=cid, doc_id=h.doc_id, doc_name=h.doc_name,
+                    page=int(pg), bbox=bbox or "0,0,0,0", text=(text or "").strip(),
+                    section_path=sec or "", kind=kind or "text",
+                    score=round(h.score * 0.85, 4), idx=int(idx),
+                    stitched=True, neighbor_of=h.chunk_id,
+                ))
+    except Exception:  # noqa: BLE001
+        log.debug("表格/公式前邻窗口扩展跳过", exc_info=True)
+    return hits + extra
+
+
 def _api_rerank(query: str, hits: list[Hit], top_k: int) -> list[Hit] | None:
     """调用重排模型（DashScope text-rerank 协议）。
 
@@ -982,6 +1036,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
         )
         final = _ensure_table_slot(query, final, tables or remote, top_k)
         scoped = _stitch(final, stitch_n) if stitch_n else final
+        scoped = _stitch_prev_context(scoped, max_extra=2)
         return _drop_noise_hits(_scope_hits(scoped, doc_ids))
 
     q_tokens = set(tokenize(query))
@@ -1003,6 +1058,7 @@ def search_with_rerank(query: str, doc_ids: list[str] | None = None, top_k: int 
     out = _ensure_mentioned_docs(reranked[:top_k], query, top_k, doc_ids, pool=reranked)
     out = _ensure_table_slot(query, out, reranked, top_k)
     scoped = _stitch(out, stitch_n) if stitch_n else out
+    scoped = _stitch_prev_context(scoped, max_extra=2)
     return _drop_noise_hits(_scope_hits(scoped, doc_ids))
 
 

@@ -291,6 +291,7 @@ class LLMGateway:
         model: str | None = None,
         retries: int = 2,
         thinking: bool | None = None,
+        json_schema: dict | None = None,
     ) -> LLMResult:
         from app.agents.middleware import get_replay_middleware, report_llm_usage
 
@@ -335,7 +336,7 @@ class LLMGateway:
         for attempt in range(retries + 1):
             try:
                 if route == "local":
-                    res = self._chat_ollama(messages, json_mode, temperature, max_tokens)
+                    res = self._chat_ollama(messages, json_mode, temperature, max_tokens, json_schema=json_schema)
                 else:
                     res = self._chat_cloud(messages, json_mode, temperature, max_tokens, model, thinking)
                 res.latency_ms = int((time.time() - started) * 1000)
@@ -422,6 +423,7 @@ class LLMGateway:
         json_mode: bool,
         temperature: float | None,
         max_tokens: int | None,
+        json_schema: dict | None = None,
     ) -> LLMResult:
         payload: dict = {
             "model": settings.ollama_model,
@@ -436,7 +438,9 @@ class LLMGateway:
                 ),
             },
         }
-        if json_mode:
+        if json_schema:
+            payload["format"] = json_schema
+        elif json_mode:
             payload["format"] = "json"
 
         resp = self.client.post(f"{settings.ollama_base_url.rstrip('/')}/api/chat", json=payload)
@@ -599,10 +603,11 @@ class LLMGateway:
         max_tokens: int | None = None,
         model: str | None = None,
         thinking: bool | None = None,
+        json_schema: dict | None = None,
     ) -> dict:
         """要求模型输出 JSON，并做容错解析（剥离 ``` 包裹、截取首尾花括号）。"""
         res = self.chat(messages, json_mode=True, temperature=temperature, max_tokens=max_tokens,
-                        model=model, thinking=thinking)
+                        model=model, thinking=thinking, json_schema=json_schema)
         return parse_json_loose(res.text)
 
 

@@ -732,14 +732,57 @@ def node_retrieve(state: dict) -> dict:
     )
     for name, info in infos:
         _step(state, "retriever", name, **info)
+
+    # CRAG 证据充足性门控：ambiguous 时触发 1-shot 去噪关键词补召；insufficient 写入状态供决策
+    from app.rag.crag import assess_evidence, build_corrective_query
+    from app.rag.graph_rag import graph_soft_boost
+    from app.core.telemetry import ai_telemetry
+
+    graph_added = 0
+    if hits and not bool(state.get("user_locked_single")):
+        hits, g_info = graph_soft_boost(
+            goal, expanded, hits, user_locked_single=bool(state.get("user_locked_single")),
+        )
+        graph_added = int(g_info.get("added") or 0)
+        if g_info.get("boosted") or graph_added:
+            _step(state, "retriever", "graph_rag_boost", **g_info)
+
+    crag = assess_evidence(goal, hits)
+    if crag["status"] == "ambiguous":
+        corr_q = build_corrective_query(goal)
+        if corr_q and corr_q != query:
+            corr_hits = search_with_rerank(
+                corr_q, state.get("doc_ids") or None, top_k=k, stitch_n=kn,
+                multi=settings.retrieval_multi, raw_query=corr_q,
+            )
+            if corr_hits:
+                seen_c = {h.chunk_id for h in hits}
+                merged_c = list(hits) + [h for h in corr_hits if h.chunk_id not in seen_c]
+                hits = merged_c[: max(len(hits) + 2, k + kn)]
+                crag = assess_evidence(goal, hits)
+                _step(state, "retriever", "crag_corrective_retry", query=corr_q, status=crag["status"])
+
+    state["crag"] = crag
+    neighbor_added = sum(1 for h in hits if getattr(h, "stitched", False))
     evidence = [h.to_dict() for h in hits]
     state["evidence"] = evidence
     state["retrieval_query"] = expanded
     state["intent"] = budget.classify(query, mode)
+    lat_ms = int((time.time() - t0) * 1000)
+    ai_telemetry.record(
+        route=gateway.route(),
+        model=gateway.describe().get("model", ""),
+        intent=state["intent"],
+        recall_ms=lat_ms,
+        total_ms=lat_ms,
+        crag_status=crag["status"],
+        neighbor_added=neighbor_added,
+        graph_added=graph_added,
+    )
     _step(
         state, "retriever", "hybrid_search",
         query=expanded, hits=len(evidence), intent=state["intent"],
-        budget=k + kn, latency_ms=int((time.time() - t0) * 1000),
+        budget=k + kn, crag_status=crag["status"], latency_ms=lat_ms,
     )
     return state
 

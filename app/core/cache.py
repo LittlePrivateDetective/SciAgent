@@ -110,3 +110,151 @@ def answer_ttl() -> int:
         if ttl <= 0:
             answer_cache.clear()
     return ttl
+
+
+# ---------------- 严格作用域隔离语义缓存（ScopedSemanticCache） ----------------
+import math
+import re
+
+_SEM_NUM_RE = re.compile(r"\d+(?:\.\d+)?%?")
+_SEM_ENT_RE = re.compile(r"\b[A-Z][A-Za-z0-9\-]{1,}\b")
+_SEM_CONTRAST_GROUPS = (
+    ("训练", "推理", "微调", "预训练"),
+    ("优点", "缺点", "优势", "局限", "不足"),
+    ("单篇", "跨篇", "多篇"),
+    ("本地", "云端"),
+    ("前向", "反向"),
+    ("最大", "最小", "最高", "最低"),
+    ("增加", "减少", "提升", "降低"),
+)
+
+
+def _sem_signature(query: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """提取不可放宽的硬约束签名：数字集合 + 专有缩写集合 + 关键对立限定词。"""
+    q = query or ""
+    nums = frozenset(_SEM_NUM_RE.findall(q))
+    ents = frozenset(m.group(0).lower() for m in _SEM_ENT_RE.finditer(q))
+    mods = frozenset(
+        w for grp in _SEM_CONTRAST_GROUPS for w in grp if w in q
+    )
+    return nums, ents, mods
+
+
+def _char_vec(text: str) -> dict[str, float]:
+    """轻量字符 bi-gram / 词元向量（零外部模型依赖，支持外部传入 dense 向量）。"""
+    s = re.sub(r"\s+", "", (text or "").lower())
+    v: dict[str, float] = {}
+    for i in range(max(len(s) - 1, 0)):
+        bg = s[i : i + 2]
+        v[bg] = v.get(bg, 0.0) + 1.0
+    for w in re.findall(r"[a-z0-9]{2,}", (text or "").lower()):
+        v[w] = v.get(w, 0.0) + 1.5
+    norm = math.sqrt(sum(x * x for x in v.values())) or 1.0
+    return {k: val / norm for k, val in v.items()}
+
+
+def _cos_sparse(a: dict[str, float], b: dict[str, float]) -> float:
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(v * b.get(k, 0.0) for k, v in a.items())
+
+
+def _cos_dense(a: list[float], b: list[float]) -> float:
+    if not a or len(a) != len(b):
+        return 0.0
+    dot = sum(x * y for x, y in zip(a, b))
+    na = math.sqrt(sum(x * x for x in a)) or 1.0
+    nb = math.sqrt(sum(y * y for y in b)) or 1.0
+    return dot / (na * nb)
+
+
+class ScopedSemanticCache:
+    """严格作用域隔离的语义缓存。
+
+    防误命中四重锁：
+    1. scope_key 严格隔离（doc_ids / route / model / thinking / mode / corpus_fp 必须全等）；
+    2. 向量相似度 >= threshold（默认 0.94）；
+    3. 数字集合硬一致（Top-1 != Top-5）；
+    4. 专有缩写与对立限定词硬一致（“训练显存”绝不命中“推理显存”）。
+    """
+
+    def __init__(self, ttl: int = 600, max_per_scope: int = 40, threshold: float = 0.94) -> None:
+        self.ttl = max(0, int(ttl))
+        self.max_per_scope = max(1, int(max_per_scope))
+        self.threshold = float(threshold)
+        self._buckets: dict[str, list[dict[str, Any]]] = {}
+        self._lock = threading.Lock()
+        self.hits = 0
+        self.misses = 0
+        self.guard_blocks = 0
+
+    def get(self, scope_key: str, query: str, vec: list[float] | None = None) -> tuple[Any | None, float]:
+        if self.ttl <= 0:
+            return None, 0.0
+        now = time.time()
+        sig = _sem_signature(query)
+        svec = None if vec else _char_vec(query)
+        best_val = None
+        best_sim = 0.0
+        blocked = False
+        with self._lock:
+            items = self._buckets.get(scope_key) or []
+            alive = [it for it in items if now - it["ts"] <= self.ttl]
+            self._buckets[scope_key] = alive
+            for it in alive:
+                sim = _cos_dense(vec, it["vec"]) if (vec and it["vec"]) else _cos_sparse(svec or _char_vec(query), it["svec"])
+                if sim < self.threshold:
+                    continue
+                if it["sig"] != sig:
+                    blocked = True
+                    continue
+                if sim > best_sim:
+                    best_sim = sim
+                    best_val = it["val"]
+            if best_val is not None:
+                self.hits += 1
+                return best_val, round(best_sim, 4)
+            if blocked:
+                self.guard_blocks += 1
+            self.misses += 1
+            return None, 0.0
+
+    def put(self, scope_key: str, query: str, val: Any, vec: list[float] | None = None) -> None:
+        if self.ttl <= 0:
+            return
+        entry = {
+            "ts": time.time(),
+            "query": query,
+            "sig": _sem_signature(query),
+            "vec": list(vec) if vec else None,
+            "svec": _char_vec(query),
+            "val": val,
+        }
+        with self._lock:
+            bucket = self._buckets.setdefault(scope_key, [])
+            bucket.append(entry)
+            if len(bucket) > self.max_per_scope:
+                del bucket[: len(bucket) - self.max_per_scope]
+
+    def clear(self) -> int:
+        with self._lock:
+            n = sum(len(v) for v in self._buckets.values())
+            self._buckets.clear()
+            self.hits = self.misses = self.guard_blocks = 0
+            return n
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            total = self.hits + self.misses
+            return {
+                "scopes": len(self._buckets),
+                "items": sum(len(v) for v in self._buckets.values()),
+                "threshold": self.threshold,
+                "hits": self.hits,
+                "misses": self.misses,
+                "guard_blocks": self.guard_blocks,
+                "hit_rate": round(self.hits / total, 3) if total else 0.0,
+            }
+
+
+semantic_cache = ScopedSemanticCache(ttl=600)
