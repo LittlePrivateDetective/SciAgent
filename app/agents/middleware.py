@@ -240,9 +240,25 @@ class ContextGuardMiddleware(AgentMiddleware):
         *,
         max_evidence_chars: int = 24_000,
         max_single_evidence_chars: int = 3_000,
+        local_max_evidence_chars: int = 6_000,
+        local_max_single_evidence_chars: int = 1_800,
     ) -> None:
         self.max_evidence_chars = max_evidence_chars
         self.max_single_evidence_chars = max_single_evidence_chars
+        self.local_max_evidence_chars = local_max_evidence_chars
+        self.local_max_single_evidence_chars = local_max_single_evidence_chars
+
+    def effective_budgets(self, route: str | None = None) -> tuple[int, int]:
+        """按路由动态返回 (总证据上限, 单条证据上限)，防止本地 3B num_ctx=8192 静默截断。"""
+        if route is None:
+            try:
+                from app.core.llm import gateway
+                route = gateway.route()
+            except Exception:  # noqa: BLE001
+                route = "cloud"
+        if route == "local":
+            return self.local_max_evidence_chars, self.local_max_single_evidence_chars
+        return self.max_evidence_chars, self.max_single_evidence_chars
 
     @staticmethod
     def sanitize_text(text: str) -> tuple[str, int]:
@@ -264,6 +280,7 @@ class ContextGuardMiddleware(AgentMiddleware):
 
         metrics = _ensure_metrics(state)
         cg = metrics["context_guard"]
+        max_total, max_single = self.effective_budgets(state.get("_route"))
         new_evidence: list[dict[str, Any]] = []
         total_chars = 0
         changed = False
@@ -279,19 +296,19 @@ class ContextGuardMiddleware(AgentMiddleware):
                 changed = True
 
             # 单条超长裁剪
-            if self.max_single_evidence_chars > 0 and len(sanitized) > self.max_single_evidence_chars:
-                cg["trimmed_chars"] += len(sanitized) - self.max_single_evidence_chars
+            if max_single > 0 and len(sanitized) > max_single:
+                cg["trimmed_chars"] += len(sanitized) - max_single
                 cg["trimmed_chunks"] += 1
-                sanitized = sanitized[: self.max_single_evidence_chars] + "…"
+                sanitized = sanitized[: max_single] + "…"
                 changed = True
 
             # 总预算裁剪（至少保留前 2 条核心证据，避免证据全空）
             if (
-                self.max_evidence_chars > 0
+                max_total > 0
                 and len(new_evidence) >= 2
-                and total_chars + len(sanitized) > self.max_evidence_chars
+                and total_chars + len(sanitized) > max_total
             ):
-                remain = self.max_evidence_chars - total_chars
+                remain = max_total - total_chars
                 if remain >= 200:
                     cg["trimmed_chars"] += len(sanitized) - remain
                     cg["trimmed_chunks"] += 1
@@ -440,11 +457,10 @@ def llm_record_replay(
 class ConversationSummaryMiddleware:
     """多轮对话上下文压缩中间件（零外部依赖，对标 LangChain SummarizationMiddleware）。
 
-    核心参数语义完全一致：
-      - trigger_tokens : 历史估算 token 达到该阈值时触发摘要压缩（默认 4000）
-      - keep_messages  : 最近保留原话不压缩的消息条数（默认 6）
-      - model          : 负责写摘要的快速模型名（None 时走默认模型并强制 thinking=False）
-    内置前缀哈希缓存：同一段早期历史只摘要一次；模型异常或 mock 时自动退化为抽取式要点摘要。
+    核心增强：
+      - 滚动增量摘要：每新增 1 轮仅把「刚滑出窗口的增量消息」并入上一版前缀摘要，避免 O(n) 全量重算；
+      - 路由自适应预算：local 3B（num_ctx=8192）自动收紧阈值（1500 tok / keep 4），防静默截断；
+      - 文献/实体锚点保留：从早期对话中抽取并去重保留最近提到的文献名与模型缩写，确保后续指代不断链。
     """
 
     def __init__(
@@ -454,16 +470,57 @@ class ConversationSummaryMiddleware:
         keep_messages: int = 6,
         model: str | None = None,
         max_recent_chars: int = 600,
+        local_trigger_tokens: int = 1500,
+        local_keep_messages: int = 4,
+        local_max_recent_chars: int = 400,
     ) -> None:
         self.trigger_tokens = max(1, int(trigger_tokens))
         self.keep_messages = max(1, int(keep_messages))
         self.model = model
         self.max_recent_chars = max(100, int(max_recent_chars))
+        self.local_trigger_tokens = max(1, int(local_trigger_tokens))
+        self.local_keep_messages = max(1, int(local_keep_messages))
+        self.local_max_recent_chars = max(100, int(local_max_recent_chars))
         self._cache: dict[str, str] = {}
+        self.summary_calls = 0
+
+    def effective_params(self, route: str | None = None) -> tuple[int, int, int]:
+        if route is None:
+            try:
+                from app.core.llm import gateway
+                route = gateway.route()
+            except Exception:  # noqa: BLE001
+                route = "cloud"
+        if route == "local":
+            return self.local_trigger_tokens, self.local_keep_messages, self.local_max_recent_chars
+        return self.trigger_tokens, self.keep_messages, self.max_recent_chars
+
+    @staticmethod
+    def _prefix_key(msgs: Sequence[dict[str, Any]]) -> str:
+        raw_key = json.dumps(
+            [(m.get("role"), str(m.get("content") or "")) for m in msgs],
+            ensure_ascii=False,
+        )
+        return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
+
+    @staticmethod
+    def _extract_entities(msgs: Sequence[dict[str, Any]], limit: int = 5) -> list[str]:
+        found: list[str] = []
+        pat = re.compile(r"[《「]([^》」]{2,40})[》」]|\b([A-Z][A-Za-z0-9\-]{2,20})\b")
+        stop = {"JSON", "PDF", "LLM", "RAG", "API", "GPU", "CPU", "URL", "HTTP", "SSE", "SQL", "AVL"}
+        for m in msgs:
+            txt = str(m.get("content") or "")
+            for g1, g2 in pat.findall(txt):
+                ent = (g1 or g2).strip()
+                if not ent or ent.upper() in stop:
+                    continue
+                if ent in found:
+                    found.remove(ent)
+                found.append(ent)
+        return found[-limit:]
 
     @staticmethod
     def estimate_tokens(messages: Sequence[dict[str, Any]]) -> int:
-        """粗略估算中英混排消息的 token 数（中文约 1.5 字/token，ASCII 约 4 字符/token）。"""
         total = 0.0
         for m in messages:
             text = str(m.get("content") or "")
@@ -482,32 +539,43 @@ class ConversationSummaryMiddleware:
                 lines.append(f"- {role}：{snippet}")
         return "\n".join(lines)[:450]
 
-    def _summarize(self, older: Sequence[dict[str, Any]]) -> str:
-        raw_key = json.dumps(
-            [(m.get("role"), str(m.get("content") or "")) for m in older],
-            ensure_ascii=False,
-        )
-        key = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()[:24]
+    def _summarize(self, older: Sequence[dict[str, Any]]) -> tuple[str, bool]:
+        key = self._prefix_key(older)
         cached = self._cache.get(key)
         if cached is not None:
-            return cached
+            return cached, False
+
+        prev_summary = ""
+        delta: Sequence[dict[str, Any]] = older
+        incremental = False
+        for cut in range(len(older) - 1, 0, -1):
+            pk = self._prefix_key(older[:cut])
+            if pk in self._cache:
+                prev_summary = self._cache[pk]
+                delta = older[cut:]
+                incremental = True
+                break
 
         from app.core.llm import gateway
 
+        self.summary_calls += 1
         summary = ""
         if gateway.route() != "mock":
-            dialogue = "\n".join(
+            delta_txt = "\n".join(
                 f"{'用户' if m.get('role') == 'user' else '助手'}：{str(m.get('content') or '').strip()[:400]}"
-                for m in older
-            )[:6000]
+                for m in delta
+            )[:4500]
+            if incremental and prev_summary:
+                user_prompt = f"【已有早期摘要】\n{prev_summary}\n\n【新增滑出对话】\n{delta_txt}"
+                sys_prompt = "你是科研对话摘要助手。请把新增对话要点合并进已有摘要，保留关键文献名、指标数字与已确认结论，输出 3-5 条简洁要点，240 字以内。"
+            else:
+                user_prompt = delta_txt
+                sys_prompt = "你是科研对话摘要助手。请把以下早期对话压缩成 3-5 条简洁要点，保留关键文献名、指标数字与已确认结论，220 字以内。"
             try:
                 res = gateway.chat(
                     [
-                        {
-                            "role": "system",
-                            "content": "你是科研对话摘要助手。请把以下早期对话压缩成 3-5 条简洁要点，保留关键文献名、指标数字与已确认结论，220 字以内。",
-                        },
-                        {"role": "user", "content": dialogue},
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": user_prompt},
                     ],
                     temperature=0.2,
                     max_tokens=260,
@@ -516,20 +584,25 @@ class ConversationSummaryMiddleware:
                     thinking=False,
                 )
                 summary = (res.text or "").strip()
-            except Exception as exc:  # noqa: BLE001 摘要失败平滑退化为抽取式要点
+            except Exception as exc:  # noqa: BLE001
                 log.warning("对话摘要压缩失败，退化为抽取式摘要: %s", exc)
 
         if not summary:
-            summary = self._fallback_summary(older)
+            delta_fb = self._fallback_summary(delta)
+            summary = f"{prev_summary}\n{delta_fb}"[-450:].strip() if (incremental and prev_summary) else delta_fb
 
         if len(self._cache) >= 128:
             self._cache.pop(next(iter(self._cache)))
         self._cache[key] = summary
-        return summary
+        return summary, incremental
 
     def compress(
-        self, history: Sequence[dict[str, Any]] | None
+        self,
+        history: Sequence[dict[str, Any]] | None,
+        *,
+        route: str | None = None,
     ) -> tuple[list[dict[str, str]], dict[str, Any]]:
+        trigger_tok, keep_n, max_rc = self.effective_params(route)
         clean = [
             {"role": str(h["role"]), "content": str(h.get("content") or "").strip()}
             for h in (history or [])
@@ -540,31 +613,40 @@ class ConversationSummaryMiddleware:
         est = self.estimate_tokens(clean)
         meta: dict[str, Any] = {
             "triggered": False,
+            "incremental": False,
             "input_messages": len(clean),
             "estimated_tokens": est,
-            "kept_messages": min(len(clean), self.keep_messages),
+            "trigger_tokens": trigger_tok,
+            "kept_messages": min(len(clean), keep_n),
             "summarized_messages": 0,
+            "cited_entities": [],
         }
         if not clean:
             return [], meta
 
-        if len(clean) <= self.keep_messages or est < self.trigger_tokens:
+        if len(clean) <= keep_n or est < trigger_tok:
             recent = [
-                {"role": m["role"], "content": m["content"][: self.max_recent_chars]}
-                for m in clean[-self.keep_messages :]
+                {"role": m["role"], "content": m["content"][:max_rc]}
+                for m in clean[-keep_n:]
             ]
             return recent, meta
 
-        older = clean[: -self.keep_messages]
+        older = clean[:-keep_n]
         recent = [
-            {"role": m["role"], "content": m["content"][: self.max_recent_chars]}
-            for m in clean[-self.keep_messages :]
+            {"role": m["role"], "content": m["content"][:max_rc]}
+            for m in clean[-keep_n:]
         ]
-        summary = self._summarize(older)
+        summary, incremental = self._summarize(older)
+        entities = self._extract_entities(older)
+        body = f"【早期对话摘要】\n{summary}"
+        if entities:
+            body += f"\n\n涉及文献/实体：{'、'.join(entities)}"
         meta["triggered"] = True
+        meta["incremental"] = incremental
         meta["summarized_messages"] = len(older)
         meta["summary_chars"] = len(summary)
-        return [{"role": "system", "content": f"【早期对话摘要】\n{summary}"}, *recent], meta
+        meta["cited_entities"] = entities
+        return [{"role": "system", "content": body}, *recent], meta
 
 
 default_summary_middleware = ConversationSummaryMiddleware(trigger_tokens=4000, keep_messages=6)

@@ -26,7 +26,7 @@ from app.core import runtime
 from app.core.llm import LLMError, gateway
 from app.core.logger import get_logger
 from app.agents.factcheck import author_answer, check_author_claim, clean_authors
-from app.db.models import Chunk, Document, Lesson
+from app.db.models import Chunk, Document, Lesson, Memory
 from app.db.session import SessionLocal
 from app.rag import budget
 from app.rag.anchors import attach_anchors, citation_table, verify
@@ -69,7 +69,7 @@ def node_plan(state: dict) -> dict:
     mode = state.get("mode", "qa")
     doc_count = len(state.get("doc_ids") or [])
 
-    lessons = _load_lessons(mode)
+    lessons = _load_lessons(mode, query=state.get("goal", ""))
     state["lessons_used"] = lessons
 
     # 规划与"查询改写"互不依赖，却是两次独立的模型调用。串行跑等于白等一次往返
@@ -151,24 +151,63 @@ def node_plan(state: dict) -> dict:
     return state
 
 
-def _load_lessons(mode: str, limit: int = 3) -> list[str]:
-    """读取同类任务的历史经验（"自主进化"的读取端）。"""
+def _load_lessons(mode: str, query: str = "", limit: int = 3) -> list[str]:
+    """读取同类任务的历史经验（相关性 + 权重融合排序，消除马太效应）。
+
+    不再在读取时无条件 hits += 1，避免最早写入的 3 条无关经验永久霸榜。
+    """
+    q_toks = set(tokenize(query)) if query else set()
     with SessionLocal() as db:
         rows = list(
             db.scalars(
                 select(Lesson)
                 .where(Lesson.scene.in_([mode, "通用"]))
                 .where(Lesson.error_type != "无")
-                .order_by(Lesson.weight.desc(), Lesson.hits.desc())
-                .limit(limit)
+                .order_by(Lesson.weight.desc(), Lesson.created_at.desc())
+                .limit(24)
             ).all()
         )
-        out = []
-        for r in rows:
-            out.append(f"[{r.error_type}] {r.action}")
-            r.hits += 1
+        if not rows:
+            return []
+        if q_toks:
+            def _score(r: Lesson) -> float:
+                l_toks = set(tokenize(f"{r.error_type} {r.action}"))
+                overlap = len(q_toks & l_toks) / max(len(q_toks), 1)
+                return overlap * 2.5 + float(r.weight or 1.0)
+            ranked = sorted(rows, key=_score, reverse=True)
+        else:
+            ranked = rows
+        return [f"[{r.error_type}] {r.action}" for r in ranked[:limit]]
+
+
+def load_user_memories(limit: int = 5) -> dict[str, str]:
+    """读取长期项目记忆（Memory 键值表），按最近更新倒序返回。"""
+    try:
+        with SessionLocal() as db:
+            rows = list(
+                db.scalars(
+                    select(Memory).order_by(Memory.updated_at.desc()).limit(limit)
+                ).all()
+            )
+            return {r.key: r.value for r in rows if r.key and r.value}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def save_user_memory(key: str, value: str, kind: str = "preference") -> None:
+    """写入或更新长期项目记忆（Memory 键值表）。"""
+    k = (key or "").strip()[:128]
+    v = (value or "").strip()[:1000]
+    if not k or not v:
+        return
+    with SessionLocal() as db:
+        existing = db.get(Memory, k)
+        if existing:
+            existing.value = v
+            existing.kind = kind[:32]
+        else:
+            db.add(Memory(key=k, kind=kind[:32], value=v))
         db.commit()
-    return out
 
 
 _FOLLOWUP_RE = re.compile(

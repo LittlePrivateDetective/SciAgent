@@ -1407,9 +1407,12 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
         return res
 
     res = run_agent(q, body.doc_ids, mode=body.mode, thinking=deep)
+    # 统一接入多轮对话摘要压缩元数据，与流式 /api/chat/stream 对齐
+    from app.agents.middleware import default_summary_middleware
+    _, hist_meta = default_summary_middleware.compress(body.history, route=gateway.route())
     # 把"这次实际用的是哪种模式"回给前端，回答上方才标得出「深思 · 3.4s」
     res["meta"] = {"thinking": deep, "model": _route_model(gateway.route()),
-                   "cache": "miss" if ttl > 0 else "off"}
+                   "cache": "miss" if ttl > 0 else "off", "history_memory": hist_meta}
     # 句级定位：chunk 往往是一整段，直接把 bbox 画成大矩形既挡字也看不出重点，
     # 这里按问题与答案挑出真正作答的句子，前端据此画成贴行的小框。
     annotate_focus(res.get("evidence") or [], q, res.get("answer") or "")
