@@ -860,6 +860,46 @@ body {
 :root[data-theme="dark"] .pdf-float-dock .pfd-pct { color: #f5f8ff; }
 :root[data-theme="dark"] .pdf-float-dock .pfd-pct:hover { background: rgba(255, 255, 255, 0.16); color: #7cc0ff; }
 
+/* 对照 / 图谱 / 写作统一底部居中液态缩放滑块胶囊（与阅读胶囊视觉与位置完全一致） */
+.view-zoom-dock {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 32;
+  padding: 0 12px 0 14px;
+  gap: 8px;
+}
+.view-zoom-dock .vzd-lbl {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--lg-label-2);
+  user-select: none;
+  white-space: nowrap;
+}
+:root[data-theme="dark"] .view-zoom-dock .vzd-lbl { color: #cbd5e1; }
+
+/* 修复划词问 AI 时，蓝色用户气泡内的引用块（.md-quote / blockquote）白底白字不可见 bug */
+.msg.user .bubble .md-quote,
+.msg.user .bubble blockquote {
+  margin: 7px 0 2px !important;
+  padding: 7px 11px !important;
+  border-left: 3px solid rgba(255, 255, 255, 0.78) !important;
+  border-radius: 8px !important;
+  background: rgba(15, 23, 42, 0.22) !important;
+  color: rgba(255, 255, 255, 0.96) !important;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.msg.user .bubble .md-quote b,
+.msg.user .bubble .md-quote code,
+.msg.user .bubble blockquote p { color: #ffffff !important; background: rgba(255, 255, 255, 0.14) !important; margin: 0 !important; }
+:root[data-theme="dark"] .msg.assistant .bubble .md-quote {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-left-color: #60a5fa !important;
+  color: #e2e8f0 !important;
+}
+
 /* 8024 案例 3 同款 WebGL2 液态缩放滑杆容器 */
 .lg-zoom-slider {
   position: relative;
@@ -964,12 +1004,12 @@ body {
 :root[data-theme="dark"] .panel.center > .center-head .el-switch__label.is-active span { color: #ffffff !important; font-weight: 700; text-shadow: 0 0 10px rgba(255, 255, 255, 0.45), 0 1px 6px rgba(0, 0, 0, 0.9) !important; }
 
 .panel.center > .center-head .el-button.is-on {
-  background: rgba(255, 255, 255, 0.65) !important;
-  color: var(--lg-blue) !important;
-  box-shadow: 0 2px 8px rgba(15, 39, 86, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95) !important;
+  background: rgba(186, 222, 255, 0.56) !important;
+  color: #0066e0 !important;
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
 }
 :root[data-theme="dark"] .panel.center > .center-head .el-button.is-on {
-  background: rgba(59, 158, 255, 0.30) !important;
+  background: rgba(59, 158, 255, 0.34) !important;
   color: #ffffff !important;
 }
 .panel.center > .center-head .sess-trigger { max-width: 118px; height: 28px; padding: 0 8px; }
@@ -1331,16 +1371,88 @@ body {
 .el-popover.el-popper, .el-popper.is-light,
 .sys-pop.el-popover.el-popper, .sess-pop.el-popover.el-popper,
 .more-pop.el-popover.el-popper, .el-dropdown__popper, .el-select__popper.el-popper {
-  border-radius: 22px !important;
-  background: rgba(252, 254, 255, 0.80) !important;
+  border-radius: 20px !important;
+  overflow: hidden !important;
+  background: rgba(252, 254, 255, 0.86) !important;
   color: var(--lg-label) !important;
   backdrop-filter: saturate(185%) blur(22px) !important;
   -webkit-backdrop-filter: saturate(185%) blur(22px) !important;
-  border: 0 !important;
+  border: 0.75px solid rgba(255, 255, 255, 0.92) !important;
   box-shadow: var(--lg-glass-shadow) !important;
   transition: none !important;
   animation: none !important;
 }
+/* 下拉列表圆角裁切与去白块，彻底消除「当前文献 / 全部文献」方角背景溢出 */
+.el-select__popper.el-popper .el-select-dropdown {
+  background: transparent !important;
+  border-radius: 18px !important;
+  overflow: hidden !important;
+}
+.el-select__popper.el-popper .el-select-dropdown__list {
+  padding: 6px !important;
+}
+.el-select__popper.el-popper .el-select-dropdown__item {
+  border-radius: 11px !important;
+  margin: 2px 0 !important;
+  padding: 0 12px !important;
+  background: transparent !important;
+  color: var(--lg-label) !important;
+  font-size: 13px !important;
+  transition: background 0.14s ease, color 0.14s ease !important;
+}
+.el-select__popper.el-popper .el-select-dropdown__item.is-hovering,
+.el-select__popper.el-popper .el-select-dropdown__item:hover {
+  background: rgba(59, 130, 246, 0.10) !important;
+}
+.el-select__popper.el-popper .el-select-dropdown__item.is-selected {
+  background: rgba(59, 130, 246, 0.14) !important;
+  color: #0066e0 !important;
+  font-weight: 600 !important;
+}
+:root[data-theme="dark"] .el-select__popper.el-popper .el-select-dropdown__item {
+  color: #e2ecff !important;
+}
+:root[data-theme="dark"] .el-select__popper.el-popper .el-select-dropdown__item.is-disabled {
+  color: rgba(148, 163, 184, 0.48) !important;
+}
+:root[data-theme="dark"] .el-select__popper.el-popper .el-select-dropdown__item.is-hovering,
+:root[data-theme="dark"] .el-select__popper.el-popper .el-select-dropdown__item:hover {
+  background: rgba(96, 165, 250, 0.16) !important;
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .el-select__popper.el-popper .el-select-dropdown__item.is-selected {
+  background: rgba(59, 130, 246, 0.24) !important;
+  color: #7cc0ff !important;
+}
+.scope-menu-popper.el-select__popper.el-popper { min-width: 118px !important; }
+.scope-doc-popper.el-select__popper.el-popper { max-width: 340px !important; }
+.scope-doc-popper .el-select-dropdown__item {
+  max-width: 326px !important; overflow: hidden !important;
+  text-overflow: ellipsis !important; white-space: nowrap !important;
+}
+:root[data-theme="dark"] .qa-scope-bar { background: rgba(18, 26, 44, 0.42); border-bottom-color: rgba(255, 255, 255, 0.08); }
+:root[data-theme="dark"] .qa-scope-lbl, :root[data-theme="dark"] .qa-scope-all { color: #cbd5e1; }
+:root[data-theme="dark"] .qa-multi-btn { background: rgba(59, 130, 246, 0.18); border-color: rgba(96, 165, 250, 0.35); color: #93c5fd; }
+:root[data-theme="dark"] .dm-item { background: rgba(30, 41, 59, 0.62); border-color: rgba(255, 255, 255, 0.08); }
+:root[data-theme="dark"] .dm-item.on { background: rgba(37, 99, 235, 0.22); border-color: rgba(96, 165, 250, 0.38); }
+:root[data-theme="dark"] .dm-item .doc-title { color: #f1f5f9 !important; }
+:root[data-theme="dark"] .dm-item .doc-meta { color: #94a3b8 !important; }
+:root[data-theme="dark"] .doc-trash-btn { color: #cbd5e1; }
+:root[data-theme="dark"] .md-pop-head { color: #f1f5f9; }
+:root[data-theme="dark"] .md-item { color: #dce6fa; }
+:root[data-theme="dark"] .md-item.on { background: rgba(59, 130, 246, 0.24); color: #93c5fd; }
+:root[data-theme="dark"] .md-link { color: #7cc0ff; }
+:root[data-theme="dark"] .profile-nick { color: #f1f5f9; }
+:root[data-theme="dark"] .profile-uname, :root[data-theme="dark"] .rid-label { color: #94a3b8; }
+:root[data-theme="dark"] .rid-box { background: rgba(30, 58, 138, 0.28); border-color: rgba(96, 165, 250, 0.28); }
+:root[data-theme="dark"] .rid-code { color: #93c5fd; }
+:root[data-theme="dark"] .profile-foot { border-top-color: rgba(255, 255, 255, 0.12); }
+:root[data-theme="dark"] .profile-act { color: #7cc0ff; }
+:root[data-theme="dark"] .profile-act.danger { color: #f87171; }
+:root[data-theme="dark"] .el-select__placeholder { color: #cbd5e1 !important; }
+:root[data-theme="dark"] .el-select__selected-item { color: #f1f5f9 !important; }
+:root[data-theme="dark"] .el-input__inner { color: #f1f5f9 !important; }
+:root[data-theme="dark"] .el-input__inner::placeholder { color: #94a3b8 !important; }
 :root[data-theme="dark"] .el-popover.el-popper,
 :root[data-theme="dark"] .sys-pop.el-popover.el-popper,
 :root[data-theme="dark"] .sess-pop.el-popover.el-popper,

@@ -1334,7 +1334,7 @@ class ChatIn(BaseModel):
 def chat(body: ChatIn, db: Session = Depends(get_db)):
     if not body.question.strip():
         raise HTTPException(400, "问题不能为空")
-    q, _ = agent_nodes.rewrite_followup(body.question.strip(), body.history)
+    q, _ = agent_nodes.rewrite_followup(body.question.strip(), body.history, body.doc_ids)
     if not body.doc_ids:
         # 未指定文献 → 全库检索。这里保持 None 而不是铺开成 id 列表：
         # 检索层靠"没给范围"来判定能不能用分词/BM25 缓存，铺开之后每次都重算一遍，
@@ -1409,7 +1409,9 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
     res = run_agent(q, body.doc_ids, mode=body.mode, thinking=deep)
     # 统一接入多轮对话摘要压缩元数据，与流式 /api/chat/stream 对齐
     from app.agents.middleware import default_summary_middleware
-    _, hist_meta = default_summary_middleware.compress(body.history, route=gateway.route())
+    _, hist_meta = default_summary_middleware.compress(
+        body.history, route=gateway.route(), current_doc_ids=body.doc_ids, question=q,
+    )
     # 把"这次实际用的是哪种模式"回给前端，回答上方才标得出「深思 · 3.4s」
     res["meta"] = {"thinking": deep, "model": _route_model(gateway.route()),
                    "cache": "miss" if ttl > 0 else "off", "history_memory": hist_meta}
@@ -1995,7 +1997,7 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
     if not q_raw:
         raise HTTPException(400, "问题不能为空")
     # 多轮追问指代消解：将“它的复杂度是多少”等追问先还原为完整检索问句
-    q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history)
+    q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history, body.doc_ids)
     # 问题里点名了某篇论文的标题，就把范围收窄到那一篇。
     # 不锁的话，范围选「全部文献」问「Attention 的第 6 作者是谁」，会在 39 篇里
     # 检索并让模型自己数序号——实测把第 6 位答成第 4 位 Jakob Uszkoreit，
@@ -2196,7 +2198,9 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
             use_compare = is_compare_q and (len(doc_names) >= 2 or body.mode == "compare")
             from app.agents.middleware import default_summary_middleware
 
-            hist_msgs, _hist_meta = default_summary_middleware.compress(body.history)
+            hist_msgs, _hist_meta = default_summary_middleware.compress(
+                body.history, route=gateway.route(), current_doc_ids=doc_ids, question=q,
+            )
             if use_compare:
                 answer_req = (
                     "要求：先用一句话概括核心差异，随后用简洁 Markdown 表格对比各篇文献的关键方法、核心指标与局限，"

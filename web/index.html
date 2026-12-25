@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
-  <link rel="stylesheet" href="/static/style.css?v=114" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=23" />
+  <link rel="stylesheet" href="/static/style.css?v=115" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=27" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -211,7 +211,7 @@
       </button>
 
       <!-- 当前登录用户胶囊 + 专属科研 ID 名片 -->
-      <el-popover v-if="auth.user" v-model:visible="auth.profilePop" placement="bottom-end" :width="278" trigger="click" popper-class="sys-pop liquid-pop">
+      <el-popover v-if="auth.user" v-model:visible="auth.profilePop" placement="bottom-end" :width="288" trigger="click" popper-class="profile-popper liquid-pop">
         <template #reference>
           <button type="button" class="user-capsule" :title="auth.user.nickname + ' · ' + auth.user.research_id">
             <span class="user-av" :style="{ background: auth.user.avatar_color || '#2f5bd7' }">
@@ -280,6 +280,13 @@
         <span>文献库 <small>{{ docs.length }}</small></span>
         <div class="viewer-tools">
           <el-button size="small" text class="head-tbtn head-discover" @click="openDiscover('search')">发现</el-button>
+          <button type="button" class="more-btn doc-trash-btn" title="删除 / 管理文献" @click="openDocMgr">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 4h11"/><path d="M6 4V2.8A.8.8 0 0 1 6.8 2h2.4a.8.8 0 0 1 .8.8V4"/>
+              <path d="M4 4l.7 9a1.2 1.2 0 0 0 1.2 1h4.2a1.2 1.2 0 0 0 1.2-1L12 4"/>
+              <path d="M6.7 7v4.2M9.3 7v4.2"/>
+            </svg>
+          </button>
           <el-popover v-model:visible="leftMorePop" placement="bottom-end" :width="172" trigger="click" popper-class="more-pop">
             <template #reference>
               <button type="button" class="more-btn" title="更多文献库操作">⋯</button>
@@ -311,32 +318,10 @@
                   placeholder="筛选文献标题 / 文件名…"></el-input>
       </div>
 
-      <!-- 勾选既限定问答范围（原有语义），也是批量删除的入口。
-           38 篇里想清掉几篇测试件，逐个点「删」再逐个确认太费事，
-           所以这里显式给全选 / 清空 / 删除三件事，并把"勾选会影响问答范围"说明白。 -->
-      <div class="sel-bar" v-if="selection.length">
-        <span class="sel-info">
-          已选 <b class="sel-n">{{ selection.length }}</b> 篇
-          <span class="sel-hint">问答只在其中检索</span>
-        </span>
-        <div class="sel-acts">
-          <el-button size="small" text class="sel-btn" :disabled="!docs.length"
-                     @click="toggleSelectAll">
-            {{ selection.length === docs.length ? '取消全选' : '全选' }}
-          </el-button>
-          <el-button size="small" text class="sel-btn" @click="clearSelection">清空</el-button>
-          <el-button size="small" type="danger" plain class="sel-del"
-                     :loading="batchDeleting" @click="removeSelected">
-            删除 {{ selection.length }} 篇
-          </el-button>
-        </div>
-      </div>
-
       <div class="doc-list">
         <div v-if="!docs.length" class="empty">还没有文献，先上传或一键导入</div>
         <div v-else-if="!filteredDocs.length" class="empty">未找到匹配 “{{ docQuery }}” 的文献</div>
         <div v-for="d in filteredDocs" :key="d.id" class="doc-item" :class="{active: activeDocId===d.id}">
-          <el-checkbox v-model="d._sel" @change="syncSelection"></el-checkbox>
           <div class="doc-main" @click="openDoc(d)">
             <div class="doc-title" :title="d.title || d.filename">{{ d.title || d.filename }}</div>
             <div class="doc-meta"
@@ -347,7 +332,6 @@
               <span v-if="d.version>1" class="tag-warn">v{{ d.version }}</span>
             </div>
           </div>
-          <el-button text size="small" type="danger" class="doc-del" @click.stop="removeDoc(d)">删</el-button>
         </div>
       </div>
     </aside>
@@ -410,11 +394,6 @@
             <button type="button" class="sess-new-btn" title="新开一个独立的写作草稿" @click="newWriteSession()">
               ＋ 新建
             </button>
-            <div class="zoom-ctrl compact" title="写作区阅读字号缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom - 10)" :disabled="writeZoom <= 80">−</button>
-              <button type="button" class="zoom-val" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
-              <button type="button" class="zoom-btn" @click="setWriteZoom(writeZoom + 10)" :disabled="writeZoom >= 140">+</button>
-            </div>
           </div>
         </template>
 
@@ -431,11 +410,6 @@
           <div class="viewer-tools">
             <el-button size="small" text @click="loadGraph(false)">刷新</el-button>
             <el-button size="small" text @click="loadGraph(true)">重算</el-button>
-            <div class="zoom-ctrl compact" title="图谱缩放（点击百分比复位 100%）">
-              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom - 15)" :disabled="graphZoom <= 60">−</button>
-              <button type="button" class="zoom-val" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
-              <button type="button" class="zoom-btn" @click="setGraphZoom(graphZoom + 15)" :disabled="graphZoom >= 180">+</button>
-            </div>
           </div>
         </template>
 
@@ -472,11 +446,6 @@
               </el-button>
               <el-button size="small" text :loading="zh.loading" @click="openZh"
                          title="把已缓存的译文导出成 Markdown">导出中译</el-button>
-              <div class="zoom-ctrl" title="对照字号缩放（点击百分比复位 100%）">
-                <button type="button" class="zoom-btn" :disabled="bi.zoom <= 70" @click="biZoomBy(-1)">−</button>
-                <button type="button" class="zoom-val" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
-                <button type="button" class="zoom-btn" :disabled="bi.zoom >= 200" @click="biZoomBy(1)">+</button>
-              </div>
             </template>
           </div>
         </template>
@@ -1328,6 +1297,31 @@
         </div>
         </template>
       </div>
+      <!-- 对照 / 图谱 / 写作统一底部居中液态玻璃横滑块（与阅读胶囊对齐，释放顶栏空间） -->
+      <div v-if="centerView === 'bilingual' && activeDoc" class="pdf-float-dock view-zoom-dock lg-refract-host glass-clear"
+           data-refract="0.65" data-refract-bezel="12" data-refract-blur="8" data-refract-dispersion="0.018" data-refract-magnify="0">
+        <span class="vzd-lbl">对照缩放</span>
+        <span class="pfd-sep" aria-hidden="true"></span>
+        <div class="lg-zoom-slider" :data-val="bi.zoom" data-min="70" data-max="200" data-step="5"
+             title="拖动液态玻璃滑块实时调整对照字号" @lg-zoom="biSetZoom($event.detail)"></div>
+        <button type="button" class="zoom-val pfd-pct" title="点击复位 100%" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
+      </div>
+      <div v-else-if="centerView === 'graph'" class="pdf-float-dock view-zoom-dock lg-refract-host glass-clear"
+           data-refract="0.65" data-refract-bezel="12" data-refract-blur="8" data-refract-dispersion="0.018" data-refract-magnify="0">
+        <span class="vzd-lbl">图谱缩放</span>
+        <span class="pfd-sep" aria-hidden="true"></span>
+        <div class="lg-zoom-slider" :data-val="graphZoom" data-min="60" data-max="180" data-step="5"
+             title="拖动液态玻璃滑块实时缩放引用图谱" @lg-zoom="setGraphZoom($event.detail)"></div>
+        <button type="button" class="zoom-val pfd-pct" title="点击复位 100%" @click="setGraphZoom(100)">{{ graphZoom }}%</button>
+      </div>
+      <div v-else-if="centerView === 'write'" class="pdf-float-dock view-zoom-dock lg-refract-host glass-clear"
+           data-refract="0.65" data-refract-bezel="12" data-refract-blur="8" data-refract-dispersion="0.018" data-refract-magnify="0">
+        <span class="vzd-lbl">写作缩放</span>
+        <span class="pfd-sep" aria-hidden="true"></span>
+        <div class="lg-zoom-slider" :data-val="writeZoom" data-min="80" data-max="140" data-step="5"
+             title="拖动液态玻璃滑块实时调整写作区字号" @lg-zoom="setWriteZoom($event.detail)"></div>
+        <button type="button" class="zoom-val pfd-pct" title="点击复位 100%" @click="setWriteZoom(100)">{{ writeZoom }}%</button>
+      </div>
     </main>
 
     <!-- 右：对话 -->
@@ -1374,9 +1368,10 @@
           </button>
         </div>
         <div class="chat-tools">
-          <el-select v-model="scope" size="small" class="scope-select" @change="onScopeChange"
-                     title="当前文献：只在这篇里找证据；全部文献：跨库检索。问题里带「对比/区别」时，选全部文献即可自动生成对照答案">
+          <el-select v-model="scope" size="small" class="scope-select" popper-class="scope-menu-popper" @change="onScopeChange"
+                     title="当前文献：只在这篇里找证据；多选文献：自定义勾选多篇；全部文献：跨库检索">
             <el-option label="当前文献" value="doc" :disabled="!activeDoc"></el-option>
+            <el-option label="多选文献" value="multi"></el-option>
             <el-option label="全部文献" value="all"></el-option>
           </el-select>
           <el-popover v-model:visible="chatMorePop" placement="bottom-end" :width="210" trigger="click" popper-class="more-pop">
@@ -1405,25 +1400,66 @@
         </div>
       </div>
 
+      <!-- 常驻检索范围 / 目标文献切换栏：对话开始后依然可见，随时切换单篇、多选或全部文献 -->
+      <div class="qa-scope-bar" v-if="docs.length">
+        <template v-if="scope === 'multi'">
+          <el-popover v-model:visible="multiDocPop" placement="bottom-start" :width="320" trigger="click"
+                      popper-class="multi-doc-popper liquid-pop">
+            <template #reference>
+              <button type="button" class="qa-multi-btn" :title="selection.length ? '点击调整已选文献' : '点击勾选多篇文献'">
+                <span class="qa-scope-dot multi"></span>
+                <span v-if="selection.length">已选 <b>{{ selection.length }}</b> 篇文献</span>
+                <span v-else>选择多篇文献…</span>
+                <span class="qa-scope-caret">▾</span>
+              </button>
+            </template>
+            <div class="md-pop">
+              <div class="md-pop-head">
+                <span>多选检索文献（{{ selection.length }}/{{ docs.length }}）</span>
+                <div class="md-pop-acts">
+                  <button type="button" class="md-link" @click="toggleSelectAll">{{ selection.length === docs.length ? '取消全选' : '全选' }}</button>
+                  <button type="button" class="md-link" :disabled="!selection.length" @click="clearSelection">清空</button>
+                </div>
+              </div>
+              <el-input v-model="multiDocQuery" size="small" clearable placeholder="搜索文献标题…" class="md-search"></el-input>
+              <div class="md-list">
+                <label v-for="d in filteredMultiDocs" :key="d.id" class="md-item" :class="{ on: d._sel }">
+                  <el-checkbox v-model="d._sel" @change="syncSelection"></el-checkbox>
+                  <span class="md-title" :title="d.title || d.filename">{{ d.title || d.filename }}</span>
+                </label>
+                <div v-if="!filteredMultiDocs.length" class="empty">无匹配文献</div>
+              </div>
+            </div>
+          </el-popover>
+        </template>
+        <template v-else-if="scope === 'all'">
+          <div class="qa-scope-all">
+            <span class="qa-scope-dot all"></span>
+            <span class="qa-scope-all-txt">全部文献（共 {{ docs.length }} 篇）· 跨库检索</span>
+          </div>
+        </template>
+        <template v-else>
+          <span class="qa-scope-lbl">当前</span>
+          <el-select :model-value="activeDocId" size="small" filterable class="qa-doc-sel"
+                     popper-class="scope-doc-popper"
+                     :title="activeDoc ? (activeDoc.title || activeDoc.filename) : ''"
+                     placeholder="选择一篇文献…" @change="openDocById">
+            <el-option v-for="d in docs" :key="d.id" :label="d.title || d.filename" :value="d.id"></el-option>
+          </el-select>
+        </template>
+      </div>
+
       <div class="chat-list" ref="chatList" :style="{ '--chat-scale': chatZoom / 100 }">
         <!-- 空状态引导：根据当前打开论文或已勾选多篇自动提供一键提问胶囊 -->
         <div v-if="!messages.length && !loading" class="chat-empty-guide">
-          <div v-if="selection.length >= 2" class="ceg-title">
-            已勾选 {{ selection.length }} 篇文献 · 支持跨文献对比问答
+          <div v-if="scope === 'multi' || selection.length >= 2" class="ceg-title">
+            {{ selection.length ? `已选 ${selection.length} 篇文献 · 支持跨文献对比问答` : '请先在上方勾选多篇文献' }}
           </div>
-          <div v-else-if="scope === 'all' && docs.length" class="ceg-all-bar">
-            <span class="ceg-all-title">当前检索范围：全部文献（共 {{ docs.length }} 篇）</span>
-            <button v-if="activeDoc" type="button" class="ceg-all-back" @click="scope = 'doc'; onScopeChange('doc')">
-              切回当前文献
-            </button>
+          <div v-else-if="scope === 'all' && docs.length" class="ceg-title">
+            当前跨库检索全部 {{ docs.length }} 篇文献
           </div>
-          <div v-else-if="docs.length" class="ceg-doc-pick">
-            <span class="ceg-doc-lbl">正在阅读</span>
-            <el-select :model-value="activeDocId" size="small" filterable class="ceg-doc-sel"
-                       :title="activeDoc ? (activeDoc.title || activeDoc.filename) : ''"
-                       placeholder="选择一篇文献开始提问" @change="openDocById">
-              <el-option v-for="d in docs" :key="d.id" :label="d.title || d.filename" :value="d.id"></el-option>
-            </el-select>
+          <div v-else-if="activeDoc" class="ceg-title">
+            基于《{{ (activeDoc.title || activeDoc.filename).slice(0, 26) }}{{ (activeDoc.title || activeDoc.filename).length > 26 ? '…' : '' }}》提问
           </div>
           <div v-else class="ceg-title">选择一个问题开始科研问答</div>
           <div class="ceg-sub">所有回答均附原文句级锚点与数值核验，支持多轮追问与划词问 AI</div>
@@ -1547,11 +1583,6 @@
              class="msg assistant"><div class="bubble loading">Agent 正在执行…</div></div>
       </div>
 
-      <div v-if="selection.length >= 2" class="chat-lock-bar">
-        <span class="clb-dot"></span>
-        <span class="clb-text" :title="selectedDocTitles">已锁定 {{ selection.length }} 篇对比：{{ selectedDocSummary }}</span>
-        <button type="button" class="clb-clear" @click="clearSelection()">取消锁定</button>
-      </div>
       <div class="ask-bar">
         <div class="ask-composer lg-refract-host glass-clear" :class="{ disabled: loading }"
              data-refract="1.15" data-refract-bezel="16" data-refract-blur="2.0" data-refract-dispersion="0.03" data-refract-magnify="0.02">
@@ -1669,6 +1700,37 @@
       <el-button @click="resolveDup('keep_old')">保留库中版本</el-button>
       <el-button @click="resolveDup('both')">两份都留</el-button>
       <el-button type="primary" @click="resolveDup('keep_new')">用新文件覆盖</el-button>
+    </template>
+  </el-dialog>
+
+  <!-- 删除 / 管理文献弹窗：顶栏垃圾桶图标呼出，取代每张文献卡片内的「删」字 -->
+  <el-dialog v-model="docMgr.visible" title="管理 / 删除文献" width="580px" class="doc-mgr-dialog">
+    <div class="dm-top">
+      <el-input v-model="docMgr.query" size="small" clearable placeholder="筛选文献标题 / 文件名…" class="dm-search"></el-input>
+      <el-button size="small" text @click="toggleSelectAll">{{ selection.length === docs.length && docs.length ? '取消全选' : '全选' }}</el-button>
+      <el-button size="small" text :disabled="!selection.length" @click="clearSelection">清空</el-button>
+    </div>
+    <div class="dm-list">
+      <div v-if="!filteredDocMgrItems.length" class="empty">没有匹配的文献</div>
+      <div v-for="d in filteredDocMgrItems" :key="d.id" class="dm-item" :class="{ on: d._sel }">
+        <el-checkbox v-model="d._sel" @change="syncSelection"></el-checkbox>
+        <div class="dm-main">
+          <div class="doc-title" :title="d.title || d.filename">{{ d.title || d.filename }}</div>
+          <div class="doc-meta">{{ d.page_count }} 页 · {{ d.chunks }} 段<span v-if="d.is_scanned" class="tag-warn">扫描件</span></div>
+        </div>
+        <el-button size="small" type="danger" plain @click="removeDoc(d)">移入回收站</el-button>
+      </div>
+    </div>
+    <template #footer>
+      <div class="dm-foot">
+        <el-button size="small" plain @click="docMgr.visible = false; openTrash()">打开回收站</el-button>
+        <div class="dm-foot-r">
+          <el-button size="small" @click="docMgr.visible = false">关闭</el-button>
+          <el-button size="small" type="danger" :disabled="!selection.length" :loading="batchDeleting" @click="removeSelected">
+            批量删除（{{ selection.length }} 篇）
+          </el-button>
+        </div>
+      </div>
     </template>
   </el-dialog>
 
@@ -2600,7 +2662,7 @@
 </div>
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
-<script defer src="/static/vendor/liquid-morph.js?v=22"></script>
-<script defer src="/static/app.js?v=119"></script>
+<script defer src="/static/vendor/liquid-morph.js?v=25"></script>
+<script defer src="/static/app.js?v=122"></script>
 </body>
 </html>

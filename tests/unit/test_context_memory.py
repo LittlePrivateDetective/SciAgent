@@ -1,8 +1,8 @@
 """上下文记忆增强单元测试：滚动增量摘要、文献实体锚点、路由自适应预算、Lesson 相关性排序。"""
 from __future__ import annotations
 
-from app.agents.middleware import ContextGuardMiddleware, ConversationSummaryMiddleware
-from app.agents.nodes import _load_lessons, load_user_memories, save_user_memory
+from app.agents.middleware import ContextGuardMiddleware, ConversationSummaryMiddleware, scope_filter_history
+from app.agents.nodes import _load_lessons, load_user_memories, rewrite_followup, save_user_memory
 from app.db.models import Lesson, Memory
 from app.db.session import SessionLocal
 
@@ -87,3 +87,32 @@ def test_lesson_relevance_ranking_and_memory_roundtrip():
             if obj:
                 db.delete(obj)
                 db.commit()
+
+
+def test_scope_tag_cross_doc_isolation(monkeypatch):
+    class _FakeLocalGW:
+        def route(self):
+            return "local"
+
+    monkeypatch.setattr("app.agents.nodes.gateway", _FakeLocalGW())
+    hist = [
+        {"role": "user", "content": "FlashAttention 的核心优化？", "doc_ids": ["dA"], "doc_titles": ["FlashAttention"]},
+        {"role": "assistant", "content": "IO_AWARE_HBM_TILING", "doc_ids": ["dA"], "doc_titles": ["FlashAttention"]},
+        {"role": "user", "content": "BERT 预训练任务？", "doc_ids": ["dB"], "doc_titles": ["BERT"]},
+        {"role": "assistant", "content": "MLM_NSP_BIDIRECTIONAL", "doc_ids": ["dB"], "doc_titles": ["BERT"]},
+    ]
+    # 1. 切到 dB 问普通追问 -> dA 必须被剔除，0 串台
+    kept_b, meta_b = scope_filter_history(hist, ["dB"], "它用了几层编码器？")
+    assert meta_b["dropped_other_scope"] == 2
+    assert all("dA" not in (h.get("doc_ids") or []) for h in kept_b)
+
+    # 2. rewrite_followup 切到 dC（新文献）问“它” -> 无同源历史时绝不把 dA/dB 当成“它”
+    rq, changed = rewrite_followup("它的参数量是多少？", hist, current_doc_ids=["dC"])
+    assert changed is False and rq == "它的参数量是多少？"
+
+    # 3. 显式跨篇对比 -> 保留双方并加上 [《文献名》] 来源标签
+    kept_cmp, meta_cmp = scope_filter_history(hist, ["dB"], "对比上一篇提到的 FlashAttention 和 BERT")
+    assert meta_cmp["cross_doc_cue"] is True
+    assert meta_cmp["dropped_other_scope"] == 0
+    assert any("[《FlashAttention》]" in h["content"] for h in kept_cmp)
+    assert any("[《BERT》]" in h["content"] for h in kept_cmp)

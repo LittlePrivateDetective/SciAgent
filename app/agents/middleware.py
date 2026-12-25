@@ -454,6 +454,72 @@ def llm_record_replay(
 
 
 # ---------------- 6.5 中间件五：多轮对话摘要压缩（对标 SummarizationMiddleware） ----------------
+_CROSS_DOC_CUE_RE = re.compile(
+    r"(?:刚才那篇|上一篇|前一篇|之前那篇|对比|比较|区别|差异|异同|两者|演进|结合上面|\bvs\.?\b|\bcompare\b)",
+    re.IGNORECASE,
+)
+
+
+def scope_filter_history(
+    history: Sequence[dict[str, Any]] | None,
+    current_doc_ids: Sequence[str] | None = None,
+    question: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """按文献作用域（doc_ids）过滤与标注多轮历史，彻底避免频繁切换文献时串台或冗余。
+
+    规则：
+    1. 显式跨篇对比意图（如“对比上一篇/两者区别”）→ 保留跨篇历史，但给每条消息打上 [《文献名》] 来源标签；
+    2. 未指定 current_doc_ids（全部文献）→ 保留全部历史并附来源标签；
+    3. 指定了单篇或多选集合 → 仅保留 doc_ids 与当前集合有交集的历史轮次；完全无关的其他论文剔除出活跃上下文。
+    """
+    raw = [
+        h for h in (history or [])
+        if isinstance(h, dict)
+        and h.get("role") in {"user", "assistant"}
+        and str(h.get("content") or "").strip()
+    ]
+    cur = {str(x) for x in (current_doc_ids or []) if x}
+    cross_cue = bool(_CROSS_DOC_CUE_RE.search(question or ""))
+    meta: dict[str, Any] = {
+        "input": len(raw),
+        "kept": 0,
+        "dropped_other_scope": 0,
+        "cross_doc_cue": cross_cue,
+    }
+    if not raw or not cur or cross_cue:
+        out: list[dict[str, Any]] = []
+        for h in raw:
+            copied = dict(h)
+            titles = [str(t).strip() for t in (h.get("doc_titles") or []) if str(t).strip()]
+            if titles and cross_cue and not str(copied.get("content", "")).startswith("[《"):
+                copied["content"] = f"[《{' / '.join(titles[:2])}》] {copied['content']}"
+            out.append(copied)
+        meta["kept"] = len(out)
+        return out, meta
+
+    kept: list[dict[str, Any]] = []
+    dropped = 0
+    for h in raw:
+        h_ids = {str(x) for x in (h.get("doc_ids") or []) if x}
+        if not h_ids:
+            # 兼容无 doc_ids 的旧前端消息
+            kept.append(dict(h))
+        elif len(cur) == 1:
+            # 当前为单篇模式：严格要求历史轮次也是该单篇（h_ids == cur），
+            # 防止之前多选 {A,B} 的混合回答在切回单篇 {B} 时把 A 的内容带进来。
+            if h_ids == cur:
+                kept.append(dict(h))
+            else:
+                dropped += 1
+        elif h_ids <= cur or (h_ids & cur):
+            kept.append(dict(h))
+        else:
+            dropped += 1
+    meta["kept"] = len(kept)
+    meta["dropped_other_scope"] = dropped
+    return kept, meta
+
+
 class ConversationSummaryMiddleware:
     """多轮对话上下文压缩中间件（零外部依赖，对标 LangChain SummarizationMiddleware）。
 
@@ -601,20 +667,23 @@ class ConversationSummaryMiddleware:
         history: Sequence[dict[str, Any]] | None,
         *,
         route: str | None = None,
+        current_doc_ids: Sequence[str] | None = None,
+        question: str = "",
     ) -> tuple[list[dict[str, str]], dict[str, Any]]:
         trigger_tok, keep_n, max_rc = self.effective_params(route)
+        filtered, scope_meta = scope_filter_history(history, current_doc_ids, question)
         clean = [
             {"role": str(h["role"]), "content": str(h.get("content") or "").strip()}
-            for h in (history or [])
-            if isinstance(h, dict)
-            and h.get("role") in {"user", "assistant"}
-            and str(h.get("content") or "").strip()
+            for h in filtered
         ]
         est = self.estimate_tokens(clean)
         meta: dict[str, Any] = {
             "triggered": False,
             "incremental": False,
-            "input_messages": len(clean),
+            "input_messages": len(history or []),
+            "kept_after_scope": len(clean),
+            "dropped_other_scope": scope_meta["dropped_other_scope"],
+            "cross_doc_cue": scope_meta["cross_doc_cue"],
             "estimated_tokens": est,
             "trigger_tokens": trigger_tok,
             "kept_messages": min(len(clean), keep_n),

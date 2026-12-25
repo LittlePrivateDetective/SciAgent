@@ -356,6 +356,9 @@ const app = createApp({
       sysPop: false,
       leftMorePop: false,
       chatMorePop: false,
+      multiDocPop: false,
+      multiDocQuery: "",
+      docMgr: { visible: false, query: "" },
       // 课题组共享句级锚点批注（阶段 4：原位 PDF 高亮 + 分组可见 + 实时协同 + 状态流转 + 纪要导出）
       ann: {
         open: false, loading: false, saving: false, exporting: false,
@@ -758,6 +761,16 @@ const app = createApp({
         const hay = `${d.title || ""} ${d.filename || ""} ${d.authors || ""}`.toLowerCase();
         return hay.includes(q);
       });
+    },
+    filteredMultiDocs() {
+      const q = (this.multiDocQuery || "").trim().toLowerCase();
+      if (!q) return this.docs;
+      return this.docs.filter((d) => `${d.title || ""} ${d.filename || ""}`.toLowerCase().includes(q));
+    },
+    filteredDocMgrItems() {
+      const q = (this.docMgr.query || "").trim().toLowerCase();
+      if (!q) return this.docs;
+      return this.docs.filter((d) => `${d.title || ""} ${d.filename || ""}`.toLowerCase().includes(q));
     },
     activeDocLabel() {
       const d = this.activeDoc;
@@ -1366,7 +1379,13 @@ const app = createApp({
     syncSelection() {
       const prev = this.selection.length;
       this.selection = this.docs.filter((d) => d._sel).map((d) => d.id);
+      if (this.selection.length >= 2) this.scope = "multi";
       this._notifySelectionChange(prev, this.selection.length);
+    },
+
+    openDocMgr() {
+      this.docMgr.query = "";
+      this.docMgr.visible = true;
     },
 
     toggleSelectAll() {
@@ -1415,10 +1434,21 @@ const app = createApp({
 
     onScopeChange(val) {
       if (val === "all") {
+        this.multiDocPop = false;
         const msg = `已切换检索范围：全部文献（共 ${this.docs.length} 篇），支持跨论文对比`;
         if (this.messages.length) this.pushSystemNotice("scope", msg);
         else ElementPlus.ElMessage.info({ message: msg, duration: 2000 });
+      } else if (val === "multi") {
+        if (!this.selection.length) {
+          this.$nextTick(() => { this.multiDocPop = true; });
+        }
+        const msg = this.selection.length
+          ? `已切换检索范围：多选文献（已选 ${this.selection.length} 篇）`
+          : "已切换至多选文献，请在下方勾选要检索的论文";
+        if (this.messages.length) this.pushSystemNotice("scope", msg);
+        else ElementPlus.ElMessage.info({ message: msg, duration: 2000 });
       } else {
+        this.multiDocPop = false;
         const raw = this.activeDoc ? (this.activeDoc.title || this.activeDoc.filename || "") : "当前文献";
         const short = raw.length > 26 ? raw.slice(0, 26) + "…" : raw;
         const msg = `已切换检索范围：当前文献《${short}》`;
@@ -3294,18 +3324,22 @@ const app = createApp({
     },
 
     recentChatHistory() {
-      // 提取最近 3 轮已完成的问答，供后端做多轮指代消解与上下文连贯回答
+      // 提取最近历史问答并附带 scope_tag（scope / doc_ids / doc_titles），供后端按当前文献作用域隔离记忆
       const out = [];
       for (const m of this.messages) {
         const text = (m.rawText || m._raw || "").trim();
         if (!text) continue;
         if (m.role === "user" || m.role === "assistant") {
-          out.push({ role: m.role, content: text.slice(0, 260) });
+          const item = { role: m.role, content: text.slice(0, 260) };
+          if (m.scope) item.scope = m.scope;
+          if (Array.isArray(m.doc_ids)) item.doc_ids = m.doc_ids;
+          if (Array.isArray(m.doc_titles)) item.doc_titles = m.doc_titles;
+          out.push(item);
         }
       }
       // 去掉刚刚 push 进去的当前用户提问本身
       if (out.length && out[out.length - 1].role === "user") out.pop();
-      return out.slice(-6);
+      return out.slice(-16);
     },
 
     citedEvidence(m) {
@@ -3332,7 +3366,14 @@ const app = createApp({
       const quote = (this.sel && this.sel.src ? this.sel.src : "").trim();
       if (!quote) return;
       this.sel.visible = false;
-      if (this.activeDoc) this.scope = "doc";
+      this.multiDocPop = false;
+      if (this.rightCollapsed) this.toggleRightPane();
+      if (this.activeDoc && this.scope !== "doc") {
+        this.scope = "doc";
+        this.onScopeChange("doc");
+      } else if (this.activeDoc) {
+        this.scope = "doc";
+      }
       this.mobilePane = "qa";
       const snippet = quote.length > 360 ? quote.slice(0, 360) + "…" : quote;
       this.ask(`请结合当前论文上下文，通俗解释下面这段内容（含关键术语或公式含义）：\n\n> ${snippet}`);
@@ -3357,20 +3398,22 @@ const app = createApp({
       if (!q || this.loading) return;
       this.question = "";
       this.$nextTick(() => this.resizeAskInput());
-      this.messages.push({ id: ++this.msgSeq, role: "user", rawText: q, html: mdToHtml(q) });
+      const curIds = this.docIdsFor();
+      const curTitles = curIds.map((id) => {
+        const found = (this.docs || []).find((d) => d.id === id);
+        return found ? (found.title || found.filename || "").slice(0, 32) : "";
+      }).filter(Boolean);
+      this.messages.push({
+        id: ++this.msgSeq, role: "user", rawText: q, html: mdToHtml(q),
+        scope: this.scope, doc_ids: [...curIds], doc_titles: curTitles,
+      });
       this.scrollChat();
       if (this.streamMode) return this.askStream(q);
       this.loading = true;
 
       // 检索范围：勾选了文献就用勾选的；否则按"当前文献"限定时只用正在读的那篇。
       // 没有这个约束，库内 37 篇时问"这篇论文的第六作者"会被别的文献抢答。
-      let docIds = this.selection.length ? this.selection : [];
-      // 不再有"对比模式"开关：跨不跨文献由范围决定，问题里带「对比/区别」时
-      // 后端会自己切对比模板（COMPARE_HINT）。选「当前文献」就只有一篇，
-      // 自然也不会被强行做成对比表——这正是原来那个按钮的重复之处。
-      if (!docIds.length && this.scope === "doc" && this.activeDoc) {
-        docIds = [this.activeDoc.id];
-      }
+      let docIds = this.docIdsFor();
       const t0 = Date.now();
       // 在发请求这一刻把路由钉下来：等 30 秒本地出完答案时，用户可能已经把开关切回云端，
       // 那一刻的 this.askRoute 不能代表"这条回答是谁答的"
@@ -3396,6 +3439,7 @@ const app = createApp({
           rawText: r.raw_answer || r.answer || "",
           html: mdToHtml(r.answer || "（无返回）"),
           evidence: r.evidence || [],
+          scope: this.scope, doc_ids: [...curIds], doc_titles: curTitles,
           showAllEv: false,
           verify: r.verify || {},
           trace: r.trace || [],
@@ -3506,7 +3550,7 @@ const app = createApp({
       if (this.thinkMode === "deep") return { deep: true, reason: "手动深思模式" };
 
       const text = (q || "").trim();
-      const isCompare = this.selection.length >= 2 || this.scope === "all"
+      const isCompare = (this.scope === "multi" && this.selection.length >= 2) || this.scope === "all"
         || /对比|比较|区别|差异|演进|\bvs\.?\b|\bcompare\b/i.test(text);
       if (isCompare) {
         return { deep: false, reason: "检测到跨篇/全库对比场景，自动启用「快速」以提速" };
@@ -3602,12 +3646,14 @@ const app = createApp({
     },
 
     docIdsFor() {
-      // 对比不再由开关控制：跨不跨文献看范围；问题里的「对比/区别」由后端切模板
-      let ids = this.selection.length ? this.selection : [];
-      if (!ids.length && this.scope === "doc" && this.activeDoc) {
-        ids = [this.activeDoc.id];
+      // 对比不再由开关控制：严格遵循 scope（doc=单篇 / multi=已选 / all=全库）
+      if (this.scope === "doc") {
+        return this.activeDoc ? [this.activeDoc.id] : [];
       }
-      return ids;
+      if (this.scope === "multi") {
+        return [...this.selection];
+      }
+      return [];
     },
 
     /* SSE 流式问答：thinking 事件渲染为思考时间线，token 事件逐字追加。
@@ -3623,6 +3669,12 @@ const app = createApp({
         // 推理原文（深思模式下模型真的在想什么），逐段追加；完成前默认展开
         reasonText: "", reasonChars: 0, reasonOpen: true,
         _raw: "", _timer: null,
+        scope: this.scope,
+        doc_ids: this.docIdsFor(),
+        doc_titles: this.docIdsFor().map((id) => {
+          const found = (this.docs || []).find((d) => d.id === id);
+          return found ? (found.title || found.filename || "").slice(0, 32) : "";
+        }).filter(Boolean),
       });
       const history = this.recentChatHistory();
       this.messages.push(msg);

@@ -218,18 +218,26 @@ _FOLLOWUP_RE = re.compile(
 )
 
 
-def rewrite_followup(question: str, history: list[dict] | None) -> tuple[str, bool]:
+def rewrite_followup(
+    question: str,
+    history: list[dict] | None,
+    current_doc_ids: list[str] | None = None,
+) -> tuple[str, bool]:
     """多轮追问指代消解：将含“它/该方法/上述模型”等的追问改写为可独立检索的完整问句。
 
     仅在存在历史对话且当前问题含指代词或极短追问时触发，普通首轮独立提问 0 额外延迟。
+    按 current_doc_ids 做作用域隔离：切换文献后不会把上一篇无关论文误当作“它”。
     """
     q = (question or "").strip()
     if not q or not history:
         return q, False
-    # 取最近 2 轮有效问答作为上下文
+    from app.agents.middleware import scope_filter_history
+
+    scoped_hist, _ = scope_filter_history(history, current_doc_ids, q)
+    # 取最近 2 轮同作用域有效问答作为上下文
     clean_hist = [
         {"role": str(h.get("role") or ""), "content": str(h.get("content") or "").strip()[:260]}
-        for h in history[-6:]
+        for h in scoped_hist[-6:]
         if (h.get("role") in {"user", "assistant"}) and str(h.get("content") or "").strip()
     ]
     if not clean_hist:

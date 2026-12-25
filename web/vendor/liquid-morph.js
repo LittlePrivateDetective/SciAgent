@@ -129,9 +129,9 @@ void main() {
   vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / uDpr;
   float dOut = outerField(px);
 
-  // 1) 轻盈通透水滴外软影
+  // 1) 轻盈通透水滴外软影（smoothstep 严格归零，确保弹簧过冲时也绝不触及画布边缘产生竖线分割）
   if (dOut >= 0.0) {
-    float sh = exp(-dOut * 0.15) * (uDark > 0.5 ? 0.36 : 0.14);
+    float sh = exp(-dOut * 0.28) * smoothstep(26.0, 0.0, dOut) * (uDark > 0.5 ? 0.34 : 0.13);
     outColor = sh > 0.002 ? vec4((uDark > 0.5 ? vec3(0.01, 0.03, 0.10) : vec3(0.08, 0.18, 0.38)) * sh, sh) : vec4(0.0);
     return;
   }
@@ -184,7 +184,7 @@ void main() {
   class NavDropletGL {
     constructor(track) {
       this.track = track;
-      this.pad = 24;
+      this.pad = 48;
       this.canvas = document.createElement("canvas");
       this.canvas.className = "lg-nav-gl";
       this.canvas.setAttribute("aria-hidden", "true");
@@ -371,7 +371,7 @@ void main() {
   float d = docField(px);
 
   if (d >= 0.0) {
-    float sh = exp(-d * 0.14) * (uDark > 0.5 ? 0.42 : 0.18);
+    float sh = exp(-d * 0.24) * smoothstep(22.0, 0.0, d) * (uDark > 0.5 ? 0.38 : 0.16);
     vec3 shC = uDark > 0.5 ? vec3(0.02, 0.06, 0.18) : vec3(0.08, 0.26, 0.62);
     outColor = sh > 0.002 ? vec4(shC * sh, sh) : vec4(0.0);
     return;
@@ -686,7 +686,7 @@ void main() {
   float dOuter = act > 0.02 ? smin(dTrack, dKnob, 6.5 * act) : min(dTrack, dKnob);
 
   if (dOuter >= 0.0) {
-    float sh = exp(-dOuter * 0.38) * (uDark > 0.5 ? 0.38 : 0.16) * (0.72 + uPress * 0.5);
+    float sh = exp(-dOuter * 0.38) * smoothstep(18.0, 0.0, dOuter) * (uDark > 0.5 ? 0.38 : 0.16) * (0.72 + uPress * 0.5);
     outColor = sh > 0.002 ? vec4((uDark > 0.5 ? vec3(0.01, 0.03, 0.10) : vec3(0.06, 0.16, 0.36)) * sh, sh) : vec4(0.0);
     return;
   }
@@ -703,21 +703,23 @@ void main() {
     float yGrad = clamp((px.y - (cy - thh)) / (thh * 2.0), 0.0, 1.0);
     float onAmt = clamp(uPos, 0.0, 1.0);
 
-    vec3 offLight = mix(vec3(0.76, 0.81, 0.89), vec3(0.90, 0.94, 0.98), yGrad);
-    vec3 onLight  = mix(vec3(0.86, 0.93, 0.99), vec3(0.99, 0.996, 1.0), yGrad);
-    vec3 offDark  = mix(vec3(0.14, 0.19, 0.30), vec3(0.24, 0.30, 0.44), yGrad);
-    vec3 onDark   = mix(vec3(0.24, 0.34, 0.52), vec3(0.44, 0.56, 0.76), yGrad);
+    // 关闭：纯白清透液态玻璃；打开：柔和高级浅蓝色液态水光（全站所有开关统一：悬停译/联动/流式/高亮等）
+    vec3 offLight = mix(vec3(0.95, 0.96, 0.98), vec3(1.0, 1.0, 1.0), yGrad);
+    vec3 onLight  = mix(vec3(0.56, 0.79, 0.99), vec3(0.76, 0.90, 1.0), yGrad);
+    vec3 offDark  = mix(vec3(0.80, 0.84, 0.90), vec3(0.92, 0.95, 0.99), yGrad);
+    vec3 onDark   = mix(vec3(0.32, 0.62, 0.96), vec3(0.54, 0.78, 1.0), yGrad);
 
     vec3 tCol = mix(mix(offLight, onLight, onAmt), mix(offDark, onDark, onAmt), uDark);
     float topGlint = smoothstep(4.2, 0.4, abs(px.y - (cy - thh + 2.2))) * smoothstep(thw, thw - 8.0, abs(px.x - cx));
     float botCaustic = smoothstep(3.8, 0.3, abs(px.y - (cy + thh - 2.0))) * smoothstep(thw, thw - 8.0, abs(px.x - cx)) * (0.35 + onAmt * 0.55);
     float tRim = smoothstep(1.6, 0.0, abs(inT - 0.8));
 
-    tCol += vec3(1.0) * (topGlint * (0.28 + onAmt * 0.32) + botCaustic * 0.35 + tRim * (uDark > 0.5 ? 0.38 : 0.65));
-    tCol += vec3(0.24, 0.80, 1.0) * slopeT * dispAmt * (0.14 + onAmt * 0.18);
+    tCol += vec3(1.0) * (topGlint * (0.28 + onAmt * 0.25) + botCaustic * 0.30 + tRim * (uDark > 0.5 ? 0.36 : 0.65));
+    // 关闭时纯白不染青蓝，打开时带柔和浅蓝棱镜水光
+    tCol += vec3(0.24, 0.76, 1.0) * slopeT * dispAmt * onAmt * 0.28;
     tCol = clamp(tCol, 0.0, 1.0);
 
-    float tA = clamp(mix(uDark > 0.5 ? 0.48 : 0.44, uDark > 0.5 ? 0.64 : 0.58, onAmt) + slopeT * 0.24 + tRim * 0.26, 0.0, 0.92) * smoothstep(0.0, 1.05, inT);
+    float tA = clamp(mix(uDark > 0.5 ? 0.50 : 0.78, uDark > 0.5 ? 0.72 : 0.84, onAmt) + slopeT * 0.16 + tRim * 0.20, 0.0, 0.95) * smoothstep(0.0, 1.05, inT);
     col = tCol;
     a = tA;
   }
@@ -894,7 +896,7 @@ void main() {
   float dOuter = smin(dTrack, dKnob, 4.5 + uPress * 6.5 + stretch * 0.8);
 
   if (dOuter >= 0.0) {
-    float sh = exp(-dOuter * 0.34) * (uDark > 0.5 ? 0.38 : 0.16);
+    float sh = exp(-dOuter * 0.34) * smoothstep(18.0, 0.0, dOuter) * (uDark > 0.5 ? 0.38 : 0.16);
     outColor = sh > 0.002 ? vec4((uDark > 0.5 ? vec3(0.01, 0.03, 0.10) : vec3(0.06, 0.16, 0.36)) * sh, sh) : vec4(0.0);
     return;
   }
@@ -965,12 +967,12 @@ void main() {
   outColor = vec4(col * a, a);
 }`;
 
-  let zoomSliderInst = null;
-  function mountZoomSlider() {
-    const el = document.getElementById("lgZoomSlider");
+  const zoomSliderMap = new WeakMap();
+  function mountOneZoomSlider(el) {
     if (!el || el.offsetWidth === 0) return;
-    if (zoomSliderInst && zoomSliderInst.el === el) {
-      zoomSliderInst.syncFromAttr();
+    const prev = zoomSliderMap.get(el);
+    if (prev) {
+      prev.syncFromAttr();
       return;
     }
     const canvas = document.createElement("canvas");
@@ -982,6 +984,8 @@ void main() {
 
     const { prog, U } = compileProgram(gl, sliderFsSrc, ["uRes", "uDpr", "uDark", "uDisp", "uVal", "uPress", "uVel"]);
     const minV = Number(el.dataset.min || 50), maxV = Number(el.dataset.max || 250);
+    const stepV = Math.max(1, Number(el.dataset.step || 5));
+    const isPdf = el.id === "lgZoomSlider";
     const st = {
       el, val: 0.25, cur: 0.25, vel: 0, press: 0, tgtPress: 0, drag: false, raf: 0, lastT: 0,
       startZoom: 100, pendingPct: 100, previewFrames: [], pctBtn: null,
@@ -1028,6 +1032,7 @@ void main() {
     };
 
     const collectVisibleFrames = () => {
+      if (!isPdf) return [];
       const stage = document.querySelector(".panel.center .page-stage");
       if (!stage) return [];
       const cur = stage.querySelector(".page-frame.is-cur");
@@ -1044,8 +1049,12 @@ void main() {
     };
 
     const applyGpuPreview = (pct) => {
-      const ratio = pct / Math.max(25, st.startZoom);
       if (st.pctBtn) st.pctBtn.textContent = pct + "%";
+      if (!isPdf) {
+        el.dispatchEvent(new CustomEvent("lg-zoom", { detail: pct }));
+        return;
+      }
+      const ratio = pct / Math.max(25, st.startZoom);
       for (const f of st.previewFrames) {
         f.style.willChange = "transform";
         f.style.transformOrigin = "50% 0%";
@@ -1066,7 +1075,7 @@ void main() {
       const r = el.getBoundingClientRect();
       const t = clamp01((e.clientX - r.left - 8) / Math.max(10, r.width - 16));
       st.val = t;
-      const pct = Math.round((minV + t * (maxV - minV)) / 5) * 5;
+      const pct = Math.max(minV, Math.min(maxV, Math.round((minV + t * (maxV - minV)) / stepV) * stepV));
       if (pct !== st.pendingPct) {
         st.pendingPct = pct;
         applyGpuPreview(pct);
@@ -1099,7 +1108,10 @@ void main() {
 
     new MutationObserver(() => { if (!st.drag) st.syncFromAttr(); }).observe(el, { attributes: true, attributeFilter: ["data-val"] });
     st.syncFromAttr();
-    zoomSliderInst = st;
+    zoomSliderMap.set(el, st);
+  }
+  function mountZoomSlider() {
+    document.querySelectorAll(".lg-zoom-slider").forEach(mountOneZoomSlider);
   }
 
   /* =========================================================================
