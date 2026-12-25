@@ -218,6 +218,15 @@ _FOLLOWUP_RE = re.compile(
 )
 
 
+_CHITCHAT_RE = re.compile(
+    r"^\s*(?:你是谁|你叫什么|你是什么(?:模型|助手|ai)?|你好|您好|嗨|hi|hello|谢谢|多谢|感谢|拜拜|再见|你能做什么|你会什么|介绍一下你自己|在吗|测试|test)\s*[？?！!。.]*\s*$",
+    re.IGNORECASE,
+)
+_SHORT_FOLLOWUP_START_RE = re.compile(
+    r"^\s*(?:那|还有|然后|继续|展开|具体|详细|顺便|另外|再问|为什[么麼]|怎么|如何|多少|哪个|哪些|呢|吗)",
+)
+
+
 def rewrite_followup(
     question: str,
     history: list[dict] | None,
@@ -225,11 +234,12 @@ def rewrite_followup(
 ) -> tuple[str, bool]:
     """多轮追问指代消解：将含“它/该方法/上述模型”等的追问改写为可独立检索的完整问句。
 
-    仅在存在历史对话且当前问题含指代词或极短追问时触发，普通首轮独立提问 0 额外延迟。
+    仅在存在历史对话且当前问题含指代词或明确追问前缀时触发；
+    问候/身份询问（你是谁/你好/谢谢）直接放行，绝不拼接上一轮论文内容。
     按 current_doc_ids 做作用域隔离：切换文献后不会把上一篇无关论文误当作“它”。
     """
     q = (question or "").strip()
-    if not q or not history:
+    if not q or not history or _CHITCHAT_RE.match(q):
         return q, False
     from app.agents.middleware import scope_filter_history
 
@@ -242,7 +252,11 @@ def rewrite_followup(
     ]
     if not clean_hist:
         return q, False
-    needs = bool(_FOLLOWUP_RE.search(q)) or (len(q) <= 18 and not re.search(r"[A-Z][a-z]{3,}", q))
+    needs = bool(_FOLLOWUP_RE.search(q)) or (
+        len(q) <= 18
+        and bool(_SHORT_FOLLOWUP_START_RE.match(q))
+        and not re.search(r"[A-Z][a-z]{3,}", q)
+    )
     if not needs:
         return q, False
 

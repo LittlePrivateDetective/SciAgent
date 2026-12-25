@@ -116,3 +116,7 @@ def test_scope_tag_cross_doc_isolation(monkeypatch):
     assert meta_cmp["dropped_other_scope"] == 0
     assert any("[《FlashAttention》]" in h["content"] for h in kept_cmp)
     assert any("[《BERT》]" in h["content"] for h in kept_cmp)
+
+    # 4. 寒暄/身份询问（你是谁）绝不触发指代消解拼接上一轮论文内容
+    rq_id, ch_id = rewrite_followup("你是谁", hist, current_doc_ids=["dB"])
+    assert ch_id is False and rq_id == "你是谁"
