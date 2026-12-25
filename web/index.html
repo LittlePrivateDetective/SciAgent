@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=115" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=27" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=28" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -110,28 +110,34 @@
     <span class="warm-dot"></span>正在唤醒模型与索引，首次访问需 10–30 秒…（之后就秒回）
   </div>
   <header class="topbar">
-    <div class="topbar-left lg-island lg-refract-host glass-clear"
-         data-refract="1.25" data-refract-bezel="18" data-refract-blur="1.6" data-refract-dispersion="0.035" data-refract-magnify="0.025">
-      <div class="brand">
-        <span class="logo">Sci</span>
-        <span class="title">SciAgent</span>
+    <div class="topbar-left-wrap">
+      <div class="topbar-left lg-island lg-refract-host glass-clear"
+           data-refract="1.25" data-refract-bezel="18" data-refract-blur="1.6" data-refract-dispersion="0.035" data-refract-magnify="0.025">
+        <div class="brand">
+          <span class="logo">Sci</span>
+          <span class="title">SciAgent</span>
+        </div>
+        <button type="button" class="pane-toggle" :class="{ on: !leftCollapsed }"
+                :title="leftCollapsed ? '展开左侧文献库' : '收起左侧文献库'" @click="toggleLeftPane">
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+          <span>文献库</span>
+        </button>
       </div>
-      <button type="button" class="pane-toggle" :class="{ on: !leftCollapsed }"
-              :title="leftCollapsed ? '展开左侧文献库' : '收起左侧文献库'" @click="toggleLeftPane">
-        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
-        <span>文献库</span>
-      </button>
+      <div v-if="localOfflineUi" class="topbar-local-pill"
+           :title="`当前为本地 Ollama 模式（${localCfg.model || '本地模型'}），点击右侧可切回云端`">
+        <span class="offline-ribbon-dot"></span>
+        <span class="tlp-text">本地模式</span>
+        <button type="button" class="tlp-btn" @click="switchWorkMode('cloud')">切回云端</button>
+      </div>
     </div>
 
     <nav class="topbar-nav lg-island" aria-label="主工作区导航">
       <button type="button" class="tnav-btn" :class="{ on: centerView === 'reader' }" @click="switchMainView('reader')">阅读</button>
       <button type="button" class="tnav-btn" :class="{ on: centerView === 'bilingual' }" @click="switchMainView('bilingual')">对照</button>
       <button type="button" class="tnav-btn" :class="{ on: centerView === 'graph', 'offline-dim': localOfflineUi }"
-              :title="localOfflineUi ? '离线本地模式仅保留基础阅读/检索/翻译，切回云端可使用完整图谱' : '跨篇引用图谱'"
+              :title="localOfflineUi ? '本地模型此功能不可用，请切回云端模型后再试' : '跨篇引用图谱'"
               @click="switchMainView('graph')">图谱</button>
-      <button type="button" class="tnav-btn" :class="{ on: centerView === 'write' }" @click="switchMainView('write')">
-        {{ localOfflineUi ? '翻译' : '写作' }}
-      </button>
+      <button type="button" class="tnav-btn" :class="{ on: centerView === 'write' }" @click="switchMainView('write')">写作</button>
     </nav>
 
     <div class="topbar-right lg-island lg-refract-host glass-clear"
@@ -263,15 +269,6 @@
       </button>
     </div>
   </header>
-
-  <!-- 本地 Ollama 离线模式平滑提示条 -->
-  <transition name="glass-slide">
-    <div v-if="localOfflineUi" class="offline-ribbon">
-      <span class="offline-ribbon-dot"></span>
-      <span>当前为 <b>本地 Ollama 离线模式</b>（{{ localCfg.model || '本地模型' }}）· 保留 PDF 阅读、文档检索问答与中英互译；云端多用户协同已暂停</span>
-      <button type="button" class="offline-ribbon-btn" @click="switchWorkMode('cloud')">切回云端协同</button>
-    </div>
-  </transition>
 
   <div class="layout" :class="['mpane-' + mobilePane, { 'hide-left': leftCollapsed, 'hide-right': rightCollapsed }]">
     <!-- 左：文献库 -->
@@ -1255,6 +1252,9 @@
                 <el-radio-button label="polish">顶会润色</el-radio-button>
                 <el-radio-button label="standard">标准英译</el-radio-button>
               </el-radio-group>
+              <el-button size="small" plain :disabled="!activeDoc" :loading="zh.loading" @click="openZh">
+                {{ zh.loading ? '读取中…' : '当前 PDF 整篇译中文' }}
+              </el-button>
               <el-button size="small" plain :disabled="!activeDoc" :loading="en.running" @click="openEn">
                 {{ en.running ? `整篇译英 ${en.done}/${en.total}` : '当前 PDF 整篇译英' }}
               </el-button>
@@ -1275,6 +1275,9 @@
               <div class="we-chips">
                 <button type="button" class="we-chip" @click="wt.src = '本文提出了一种面向长篇科研文献的可验证检索增强生成框架。针对现有方法在跨页公式解析与数值引用中容易产生幻觉的问题，我们设计了混合多路召回与自动数值校验闭环，在多个基准测试上显著提升了证据定位准确率。'">
                   示例：填入一段中文摘要
+                </button>
+                <button type="button" class="we-chip" v-if="activeDoc" @click="openZh">
+                  对当前 PDF 整篇译中文
                 </button>
                 <button type="button" class="we-chip" v-if="activeDoc" @click="openEn">
                   对当前 PDF 启动整篇译英
