@@ -148,3 +148,26 @@ def test_fast_guard_reply_and_chinese_injection():
     hist = [{"role": "user", "content": "FlashAttention 的显存复杂度？", "doc_ids": ["dA"]}]
     rq, changed = rewrite_followup("如何快速减肥十斤", hist, current_doc_ids=["dA"])
     assert changed is False and rq == "如何快速减肥十斤"
+
+
+def test_global_llm_route_switch(monkeypatch):
+    from app.api.routes import LLMRouteIn, set_global_llm_route
+    from app.core.config import settings
+    from app.core.llm import gateway
+
+    orig_route = settings.llm_route
+    orig_mock = settings.llm_mock
+    orig_enabled = settings.ollama_enabled
+    monkeypatch.setattr("app.api.routes.local_model_status", lambda max_age=5.0: {"available": True, "model": "sciagent-3b-v5-q8"})
+    try:
+        settings.llm_mock = False
+        r1 = set_global_llm_route(LLMRouteIn(route="local"))
+        assert r1["ok"] is True and r1["route"] == "local"
+        assert gateway.route() == "local"
+
+        r2 = set_global_llm_route(LLMRouteIn(route="cloud"))
+        assert r2["ok"] is True and r2["route"] == "cloud"
+    finally:
+        settings.llm_route = orig_route
+        settings.llm_mock = orig_mock
+        settings.ollama_enabled = orig_enabled

@@ -647,7 +647,8 @@ def _api_rerank(query: str, hits: list[Hit], top_k: int) -> list[Hit] | None:
     """
     # 离线模式绝不发网络请求：直接返回 None，由调用方退回"关键词覆盖率 + 位置先验"
     # 的本地规则重排。这一步是"完全断网"能成立的前提之一。
-    if runtime.is_offline() or settings.rerank_provider.lower() == "none" or not hits:
+    from app.core.llm import gateway
+    if runtime.is_offline() or gateway.route() == "local" or settings.rerank_provider.lower() == "none" or not hits:
         return None
     key = settings.rerank_api_key or settings.emb_api_key or settings.llm_api_key
     if not key or not settings.rerank_url:

@@ -1038,11 +1038,10 @@ const app = createApp({
         if (r.local.url) this.localCfg.baseUrl = r.local.url;
         if (r.local.model) this.localCfg.model = r.local.model;
       }
-      if (this.offlineMode) {
+      if (this.offlineMode || (r && r.llm && r.llm.route === "local")) {
         this.askRoute = "local";
         this.localOfflineUi = true;
       }
-      if (r && r.llm && r.llm.route === "local") this.askRoute = "local";
       if (this.askRoute === "local" && !this.localOfflineUi && this.info.local && !this.info.local.available) {
         this.askRoute = "cloud";
       }
@@ -1130,6 +1129,10 @@ const app = createApp({
     /* ---------------- 论文发现与推荐（官方 1.4） ---------------- */
 
     openDiscover(tab) {
+      if (this.localOfflineUi || this.askRoute === "local") {
+        this.alertLocalUnavailable("arXiv 论文发现与推荐");
+        return;
+      }
       this.disc.visible = true;
       if (tab) this.disc.tab = tab;
       this.onDiscTab(this.disc.tab);
@@ -3570,9 +3573,8 @@ const app = createApp({
     },
 
     toggleThink() {
-      if (this.askRoute === "local") {
-        ElementPlus.ElMessage.warning(
-          "本地 3B 没有思维链，深思对它不生效；切回云端再切换推理模式");
+      if (this.askRoute === "local" || this.localOfflineUi) {
+        this.alertLocalUnavailable("深思推理模式");
         return;
       }
       const order = ["auto", "fast", "deep"];
@@ -3930,7 +3932,7 @@ const app = createApp({
 
     switchMainView(v) {
       if (this.localOfflineUi && v === "graph") {
-        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停引用图谱，切回云端协同即可恢复");
+        this.alertLocalUnavailable("引用图谱");
         return;
       }
       if (this.centerView === v) return;
@@ -4570,6 +4572,11 @@ const app = createApp({
     /* ---------------- 写作 Copilot（官方 1.6.1） ---------------- */
 
     switchWriteTab(tab) {
+      if (this.localOfflineUi && tab !== "translate") {
+        const names = { outline: "论文框架生成", topology: "系统架构图", chart: "数据图表" };
+        this.alertLocalUnavailable(names[tab] || "写作协同");
+        return;
+      }
       this.wr.tab = tab;
       this.saveWriteSessions();
       if (tab === "outline" || tab === "topology" || tab === "chart") {
@@ -6487,10 +6494,41 @@ const app = createApp({
       }
     },
 
+    alertLocalUnavailable(featureName) {
+      const label = featureName ? `「${featureName}」` : "";
+      ElementPlus.ElMessageBox.confirm(
+        `${label}本地模型此功能不可用，请切回云端模型后再试。`,
+        "本地模型功能提示",
+        {
+          confirmButtonText: "切回云端模型",
+          cancelButtonText: "保持本地",
+          type: "warning",
+        }
+      )
+        .then(() => this.switchWorkMode("cloud"))
+        .catch(() => {});
+    },
+
     async switchWorkMode(target) {
       const toLocal = target === "local";
       if (toLocal === this.localOfflineUi) return;
       this.sysPop = false;
+      try {
+        const resp = await fetch("/api/system/llm-route", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ route: toLocal ? "local" : "cloud" }),
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          ElementPlus.ElMessage.error(r.detail || (toLocal ? "切换本地模型失败：请先确认本机 Ollama 已启动" : "切回云端模型失败"));
+          return;
+        }
+        if (r.llm && this.info) this.info.llm = r.llm;
+      } catch (_) {
+        ElementPlus.ElMessage.error("网络异常，切换模型路由失败");
+        return;
+      }
       if (toLocal) {
         this.localOfflineUi = true;
         this.askRoute = "local";
@@ -6501,13 +6539,12 @@ const app = createApp({
         if (this.centerView === "write") {
           this.wr.tab = "translate";
         }
-        if (this.localReady && this.offlineExpose && !this.offlineMode) {
+        if (this.localReady && this.offlineExpose && this.offlineInfo && this.offlineInfo.ready && !this.offlineMode) {
           try { await this.toggleOffline(true); } catch (_) {}
         }
-        const tip = this.localReady
-          ? `已平滑切换至本地 Ollama 模式（${this.localCfg.model}）：PDF 阅读、检索问答与中英互译均可离线使用`
-          : `已切换至本地 Ollama 离线视图（尚未检测到本机 Ollama 运行，可在顶栏状态胶囊配置地址并检测）`;
-        ElementPlus.ElMessage.success(tip);
+        ElementPlus.ElMessage.success(
+          `已切换至本地 Ollama（${this.localCfg.model}）：问答与所有翻译均严格走本地模型`
+        );
       } else {
         this.localOfflineUi = false;
         this.askRoute = "cloud";
@@ -6638,7 +6675,7 @@ const app = createApp({
 
     async openChatDrawer() {
       if (this.localOfflineUi) {
-        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停云端协同消息，切回云端模式即可恢复");
+        this.alertLocalUnavailable("私信与研究分组群聊");
         return;
       }
       this.chat.open = true;
@@ -7274,7 +7311,7 @@ const app = createApp({
 
     async openForward(kind, ctx) {
       if (this.localOfflineUi) {
-        ElementPlus.ElMessage.info("本地 Ollama 离线模式已暂停转发，切回云端模式即可使用");
+        this.alertLocalUnavailable("转发到好友/群聊");
         return;
       }
       await this.loadChatRooms();

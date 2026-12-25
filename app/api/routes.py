@@ -175,6 +175,33 @@ def set_runtime_mode(body: ModeIn, db: Session = Depends(get_db)):
             "expose": bool(settings.expose_offline_switch)}
 
 
+class LLMRouteIn(BaseModel):
+    route: str = Field(default="cloud", description="cloud / local")
+
+
+@router.post("/system/llm-route")
+def set_global_llm_route(body: LLMRouteIn):
+    """全局切换云端 / 本地 Ollama 路由（不受离线向量 95% 阈值限制，确保所有功能与后台线程一律走本地模型）。"""
+    want = "local" if (body.route or "").strip().lower() == "local" else "cloud"
+    if want == "local":
+        settings.ollama_enabled = True
+        st = local_model_status(max_age=5.0)
+        if not st.get("available"):
+            raise HTTPException(
+                status_code=503,
+                detail=st.get("reason") or f"本机 Ollama（{settings.ollama_model}）不可用",
+            )
+    settings.llm_route = want
+    answer_cache.clear()
+    try:
+        from app.core.cache import semantic_cache
+        semantic_cache.clear()
+    except Exception:  # noqa: BLE001
+        pass
+    log.info("全局 LLM 路由已切换：%s (model=%s)", want, settings.ollama_model if want == "local" else settings.llm_model)
+    return {"ok": True, "route": want, "llm": gateway.describe()}
+
+
 class OllamaConfigIn(BaseModel):
     base_url: str = Field(default="", max_length=255)
     model: str = Field(default="", max_length=128)

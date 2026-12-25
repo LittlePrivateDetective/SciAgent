@@ -559,7 +559,7 @@ def translate_pages(db: Session, doc_id: str, page_from: int, page_to: int,
     payloads = [[_strip_carry_recent(recent, c.text) for c, recent in b] for b in batches]
 
     results: list[list[str]] = [[] for _ in batches]
-    workers = max(1, min(settings.trans_workers, len(batches)))
+    workers = 1 if gateway.route() == "local" else max(1, min(settings.trans_workers, len(batches)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_translate_batch, texts, "zh", model): i
                    for i, texts in enumerate(payloads)}
@@ -939,7 +939,8 @@ def _run_en_job(doc_id: str) -> None:
 
         out_map: dict[int, str] = {}
         hq = _hq_model()
-        with ThreadPoolExecutor(max_workers=3) as pool:
+        en_workers = 1 if gateway.route() == "local" else 3
+        with ThreadPoolExecutor(max_workers=en_workers) as pool:
             futures = {pool.submit(_translate_batch, [t for _, t in batch], "en", hq): batch
                        for batch in _batch_by_chars(todo)}
             for fut in as_completed(futures):

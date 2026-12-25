@@ -1012,7 +1012,7 @@
                     <div class="viz-acts">
                       <el-button v-if="wViz.topoView === 'mermaid'" size="small" plain @click="downloadTopoSvg">下载 SVG</el-button>
                       <el-button size="small" plain @click="downloadTopoPng">下载 PNG</el-button>
-                      <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('topology')">转发</el-button>
+                      <el-button size="small" plain :class="{ 'offline-dim': localOfflineUi }" @click="openForward('topology')">转发</el-button>
                     </div>
                   </div>
                   <div v-show="wViz.topoView === 'mermaid'" class="mermaid-stage" v-html="wv.svg || '<div class=mermaid-loading>正在渲染高清矢量架构图…</div>'"></div>
@@ -1168,11 +1168,11 @@
                         <el-switch v-if="wv.chart.kind === 'bar'" v-model="wViz.chartStack" size="small" active-text="堆叠" @change="renderChartChart()"></el-switch>
                         <el-switch v-if="wv.chart.kind === 'line'" v-model="wViz.chartSmooth" size="small" active-text="平滑" @change="renderChartChart()"></el-switch>
                         <el-button size="small" plain @click="downloadChartPng">下载 PNG</el-button>
-                        <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('chart')">转发</el-button>
+                        <el-button size="small" plain :class="{ 'offline-dim': localOfflineUi }" @click="openForward('chart')">转发</el-button>
                       </template>
                       <template v-else>
                         <span class="viz-note">{{ fmtHint(wv.chart.format) }}</span>
-                        <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('chart')">转发</el-button>
+                        <el-button size="small" plain :class="{ 'offline-dim': localOfflineUi }" @click="openForward('chart')">转发</el-button>
                       </template>
                     </div>
                   </div>
@@ -1288,7 +1288,7 @@
                 <div class="viz-acts">
                   <el-button size="small" plain @click="copyText(wt.out, '英文译文')">复制英文</el-button>
                   <el-button size="small" plain @click="downloadText(wt.out, 'translated_en', 'markdown')">下载 .md</el-button>
-                  <el-button size="small" plain :disabled="localOfflineUi" @click="openForward('translate')">转发</el-button>
+                  <el-button size="small" plain :class="{ 'offline-dim': localOfflineUi }" @click="openForward('translate')">转发</el-button>
                 </div>
               </div>
               <div class="write-sec-text wt-en-prose" v-html="mdToHtml(wt.out)"></div>
@@ -1483,8 +1483,8 @@
             <div v-if="m.meta || (m.role === 'assistant' && m.rawText)" class="msg-meta">
               <span>{{ m.meta }}</span>
               <span v-if="m.role === 'assistant' && (m.rawText || m._raw) && !loading" class="msg-acts">
-                <button type="button" class="msg-copy" :disabled="localOfflineUi"
-                        :title="localOfflineUi ? '离线模式已暂停转发' : '转发问答与检索文献清单到好友或研究分组'"
+                <button type="button" class="msg-copy" :class="{ 'offline-dim': localOfflineUi }"
+                        :title="localOfflineUi ? '本地模型此功能不可用，请切回云端模型后再试' : '转发问答与检索文献清单到好友或研究分组'"
                         @click.stop="openForward('qa', { m, i })">转发</button>
                 <button type="button" class="msg-copy" title="生成免登录只读验证分享链接"
                         @click.stop="shareMessage(m, i)">分享</button>
@@ -2232,7 +2232,7 @@
               回复{{ a.replies && a.replies.length ? ` (${a.replies.length})` : '' }}
             </button>
             <button type="button" class="ann-act" @click="askFromAnnotation(a)">问 AI →</button>
-            <button type="button" class="ann-act" :disabled="localOfflineUi" @click="openForward('annotation', a)">转发群聊</button>
+            <button type="button" class="ann-act" :class="{ 'offline-dim': localOfflineUi }" @click="openForward('annotation', a)">转发群聊</button>
             <button v-if="a.can_resolve" type="button" class="ann-act" @click="toggleAnnStatus(a)">
               {{ a.status === 'resolved' ? '重新打开' : '标已解决' }}
             </button>
@@ -2663,6 +2663,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=122"></script>
+<script defer src="/static/app.js?v=123"></script>
 </body>
 </html>

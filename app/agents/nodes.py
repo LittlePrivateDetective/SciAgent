@@ -76,7 +76,7 @@ def node_plan(state: dict) -> dict:
     # （实测 1.2s + 1.0s）；并行后这一段只花掉较慢的那一次。
     from concurrent.futures import ThreadPoolExecutor
 
-    offline = runtime.is_offline()
+    offline = runtime.is_offline() or gateway.route() == "local"
     if offline:
         # 离线时不再各叫一次本机 3B 去做"任务规划"和"查询改写"。
         # 这两步都只是文本加工，3B 做出来并不比规则好，却要占掉整条链路一半的
@@ -1323,7 +1323,7 @@ def node_review(state: dict) -> dict:
     # 本地 3B 做不了自我审查：实测它会把审稿指令本身当成答案吐回来
     # （输出"若问题严重，给出修订版；否则留空"），把本来完整的一段答案毁掉。
     # 离线形态本来就不要求"再稳一点"，跳过这一遍是净收益。
-    if runtime.is_offline():
+    if runtime.is_offline() or gateway.route() == "local":
         _step(state, "reviewer", "skip", note="offline_no_self_review")
         return state
     # 审稿是一次额外的全量 LLM 调用（约 1.5–3 秒），只在不亏的时候做：
