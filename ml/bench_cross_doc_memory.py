@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 from pathlib import Path
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 
 from app.agents.middleware import ConversationSummaryMiddleware  # noqa: E402
 from app.agents.nodes import rewrite_followup  # noqa: E402
+from app.core.llm import reset_route_override, set_route_override  # noqa: E402
 
 PAPERS = {
     "doc_A": ("FlashAttention", "IO_AWARE_HBM_TILING"),
@@ -28,7 +30,7 @@ PAPERS = {
 }
 
 # 40 轮高频切换脚本：(kind, doc_ids, question, answer_marker)
-def build_turns() -> list[dict]:
+def build_turns(total_rounds: int = 100) -> list[dict]:
     plan = [
         # Round 1-8: A -> A -> B -> B(pronoun) -> C -> C -> A(return!) -> A(pronoun)
         ("single", ["doc_A"], "FlashAttention 的核心显存优化机制是什么？", "IO_AWARE_HBM_TILING"),
@@ -51,9 +53,10 @@ def build_turns() -> list[dict]:
     ]
     # 扩展到 40 轮高频往返切换
     turns = []
-    for rep in range(3):
+    rep = 0
+    while len(turns) < total_rounds:
         for kind, dids, q, mk in plan:
-            if len(turns) >= 40:
+            if len(turns) >= total_rounds:
                 break
             turns.append({
                 "round": len(turns) + 1,
@@ -63,12 +66,13 @@ def build_turns() -> list[dict]:
                 "q": f"{q}" if rep == 0 else f"（第{rep+1}次复核）{q}",
                 "a": f"关于 {' / '.join(PAPERS[d][0] for d in dids)}：{mk}，实验设置与数值见原文 [1]。",
             })
-    return turns[:40]
+        rep += 1
+    return turns[:total_rounds]
 
 
-def run_eval(use_scope_tag: bool) -> dict:
+def run_eval(use_scope_tag: bool, total_rounds: int = 100, route: str = "cloud") -> dict:
     mw = ConversationSummaryMiddleware(trigger_tokens=1200, keep_messages=6, local_trigger_tokens=800, local_keep_messages=4)
-    turns = build_turns()
+    turns = build_turns(total_rounds)
     history: list[dict] = []
 
     non_cmp_msgs_total = 0
@@ -85,76 +89,76 @@ def run_eval(use_scope_tag: bool) -> dict:
     total_dropped = 0
     incremental_hits = 0
 
-    for t in turns:
-        cur_ids = set(t["doc_ids"])
-        q = t["q"]
-        # 仅保留最近 16 条模拟真实前端 recentChatHistory()
-        slice_hist = history[-16:]
-        active_ctx, meta = mw.compress(
-            slice_hist,
-            route="cloud",
-            current_doc_ids=t["doc_ids"] if use_scope_tag else None,
-            question=q,
-        )
-        total_dropped += int(meta.get("dropped_other_scope") or 0)
-        if meta.get("incremental"):
-            incremental_hits += 1
-        ctx_text = "\n".join(m["content"] for m in active_ctx)
-        max_ctx_chars = max(max_ctx_chars, len(ctx_text))
-
-        # 统计非对比轮是否混入无关论文标记
-        is_cmp = t["kind"] in ("cross_compare", "multi")
-        unrelated_markers = [mk for did, (_, mk) in PAPERS.items() if did not in cur_ids]
-        if not is_cmp and slice_hist:
-            non_cmp_turns += 1
-            leaked_any = False
-            for m in active_ctx:
-                if m["role"] == "system":
-                    continue
-                non_cmp_msgs_total += 1
-                if any(um in m["content"] for um in unrelated_markers):
-                    unrelated_msgs += 1
-                    leaked_any = True
-            if leaked_any:
-                non_cmp_turns_with_leak += 1
-
-        # 统计同篇追问记忆保持率
-        if t["kind"] in ("followup", "return_paper"):
-            seen_before = any(
-                (set(h.get("doc_ids") or []) & cur_ids) if use_scope_tag else (PAPERS[t["doc_ids"][0]][1] in h["content"])
-                for h in slice_hist
+    tok = set_route_override(route)
+    try:
+        for t in turns:
+            cur_ids = set(t["doc_ids"])
+            q = t["q"]
+            # 仅保留最近 16 条模拟真实前端 recentChatHistory()
+            slice_hist = history[-16:]
+            active_ctx, meta = mw.compress(
+                slice_hist,
+                route=route,
+                current_doc_ids=t["doc_ids"] if use_scope_tag else None,
+                question=q,
             )
-            if seen_before:
-                followup_turns += 1
-                target_mk = PAPERS[t["doc_ids"][0]][1]
-                if target_mk in ctx_text:
-                    followup_retained += 1
+            total_dropped += int(meta.get("dropped_other_scope") or 0)
+            if meta.get("incremental"):
+                incremental_hits += 1
+            ctx_text = "\n".join(m["content"] for m in active_ctx)
+            max_ctx_chars = max(max_ctx_chars, len(ctx_text))
 
-        # 统计显式跨篇对比是否保留来源标签
-        if t["kind"] == "cross_compare":
-            cross_turns += 1
-            if use_scope_tag:
-                if "[《" in ctx_text:
-                    cross_ok += 1
-            else:
-                if len([mk for _, mk in PAPERS.values() if mk in ctx_text]) >= 2:
-                    cross_ok += 1
+            is_cmp = t["kind"] in ("cross_compare", "multi")
+            unrelated_markers = [mk for did, (_, mk) in PAPERS.items() if did not in cur_ids]
+            if not is_cmp and slice_hist:
+                non_cmp_turns += 1
+                leaked_any = False
+                for m in active_ctx:
+                    if m["role"] == "system":
+                        continue
+                    non_cmp_msgs_total += 1
+                    if any(um in m["content"] for um in unrelated_markers):
+                        unrelated_msgs += 1
+                        leaked_any = True
+                if leaked_any:
+                    non_cmp_turns_with_leak += 1
 
-        # 统计切换文献后用代词提问是否串台
-        if t["kind"] == "pronoun_after_switch":
-            pronoun_switches += 1
-            rewritten, _ = rewrite_followup(
-                q, slice_hist, current_doc_ids=t["doc_ids"] if use_scope_tag else None
-            )
-            if any(um in rewritten for um in unrelated_markers):
-                pronoun_leaks += 1
+            if t["kind"] in ("followup", "return_paper"):
+                seen_before = any(
+                    (set(h.get("doc_ids") or []) & cur_ids) if use_scope_tag else (PAPERS[t["doc_ids"][0]][1] in h["content"])
+                    for h in slice_hist
+                )
+                if seen_before:
+                    followup_turns += 1
+                    target_mk = PAPERS[t["doc_ids"][0]][1]
+                    if target_mk in ctx_text:
+                        followup_retained += 1
 
-        # 将本轮写入历史（带或不带 scope_tag）
-        rec_meta = {"scope": "multi" if len(t["doc_ids"]) > 1 else "doc", "doc_ids": t["doc_ids"], "doc_titles": t["doc_titles"]} if use_scope_tag else {}
-        history.append({"role": "user", "content": q, **rec_meta})
-        history.append({"role": "assistant", "content": t["a"], **rec_meta})
+            if t["kind"] == "cross_compare":
+                cross_turns += 1
+                if use_scope_tag:
+                    if "[《" in ctx_text:
+                        cross_ok += 1
+                else:
+                    if len([mk for _, mk in PAPERS.values() if mk in ctx_text]) >= 2:
+                        cross_ok += 1
+
+            if t["kind"] == "pronoun_after_switch":
+                pronoun_switches += 1
+                rewritten, _ = rewrite_followup(
+                    q, slice_hist, current_doc_ids=t["doc_ids"] if use_scope_tag else None
+                )
+                if any(um in rewritten for um in unrelated_markers):
+                    pronoun_leaks += 1
+
+            rec_meta = {"scope": "multi" if len(t["doc_ids"]) > 1 else "doc", "doc_ids": t["doc_ids"], "doc_titles": t["doc_titles"]} if use_scope_tag else {}
+            history.append({"role": "user", "content": q, **rec_meta})
+            history.append({"role": "assistant", "content": t["a"], **rec_meta})
+    finally:
+        reset_route_override(tok)
 
     return {
+        "route": route,
         "rounds": len(turns),
         "unrelated_msg_leak_rate": round(unrelated_msgs / max(non_cmp_msgs_total, 1), 3),
         "non_cmp_turn_leak_rate": round(non_cmp_turns_with_leak / max(non_cmp_turns, 1), 3),
@@ -168,11 +172,17 @@ def run_eval(use_scope_tag: bool) -> dict:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rounds", type=int, default=100)
+    ap.add_argument("--out", default=str(ROOT / "data" / "sft" / "bench_cross_doc_memory_100.json"))
+    args = ap.parse_args()
     report = {
-        "before_no_scope_tag": run_eval(False),
-        "after_with_scope_tag": run_eval(True),
+        "cloud_before_no_scope_tag": run_eval(False, args.rounds, "cloud"),
+        "cloud_after_with_scope_tag": run_eval(True, args.rounds, "cloud"),
+        "local_before_no_scope_tag": run_eval(False, args.rounds, "local"),
+        "local_after_with_scope_tag": run_eval(True, args.rounds, "local"),
     }
-    out = ROOT / "data" / "sft" / "bench_cross_doc_memory.json"
+    out = Path(args.out)
     out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False, indent=2))
 

@@ -1332,9 +1332,20 @@ class ChatIn(BaseModel):
 
 @router.post("/chat")
 def chat(body: ChatIn, db: Session = Depends(get_db)):
-    if not body.question.strip():
+    raw_q = body.question.strip()
+    if not raw_q:
         raise HTTPException(400, "问题不能为空")
-    q, _ = agent_nodes.rewrite_followup(body.question.strip(), body.history, body.doc_ids)
+    guard = agent_nodes.fast_guard_reply(raw_q)
+    if guard is not None:
+        g_kind, g_reply = guard
+        return {
+            "answer": g_reply, "raw_answer": g_reply, "evidence": [],
+            "verify": {"total": 0, "valid": 0, "invalid": 0, "rate": 0.0, "cleaned": g_reply},
+            "citations": [], "confidence": "high", "missing": "", "deterministic": True,
+            "latency_ms": 0,
+            "meta": {"thinking": False, "model": None, "cache": "off", "intent": g_kind},
+        }
+    q, _ = agent_nodes.rewrite_followup(raw_q, body.history, body.doc_ids)
     if not body.doc_ids:
         # 未指定文献 → 全库检索。这里保持 None 而不是铺开成 id 列表：
         # 检索层靠"没给范围"来判定能不能用分词/BM25 缓存，铺开之后每次都重算一遍，
@@ -1996,6 +2007,14 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
     q_raw = (body.question or "").strip()
     if not q_raw:
         raise HTTPException(400, "问题不能为空")
+    guard = agent_nodes.fast_guard_reply(q_raw)
+    if guard is not None:
+        g_kind, g_reply = guard
+        def _guard_stream():
+            yield f"event: thinking\ndata: {json.dumps({'stage': 'guard', 'state': 'done', 'text': '已由入口安全/对话门控直出（免检索）'}, ensure_ascii=False)}\n\n"
+            yield f"event: token\ndata: {json.dumps({'delta': g_reply}, ensure_ascii=False)}\n\n"
+            yield f"event: done\ndata: {json.dumps({'answer': g_reply, 'raw_answer': g_reply, 'evidence': [], 'verify': {'total': 0, 'valid': 0, 'invalid': 0, 'rate': 0.0, 'cleaned': g_reply}, 'citations': [], 'deterministic': True, 'latency_ms': 0, 'meta': {'thinking': False, 'model': None, 'cache': 'off', 'intent': g_kind}}, ensure_ascii=False)}\n\n"
+        return StreamingResponse(_guard_stream(), media_type="text/event-stream")
     # 多轮追问指代消解：将“它的复杂度是多少”等追问先还原为完整检索问句
     q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history, body.doc_ids)
     # 问题里点名了某篇论文的标题，就把范围收窄到那一篇。

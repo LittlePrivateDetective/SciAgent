@@ -219,12 +219,42 @@ _FOLLOWUP_RE = re.compile(
 
 
 _CHITCHAT_RE = re.compile(
-    r"^\s*(?:你是谁|你叫什么|你是什么(?:模型|助手|ai)?|你好|您好|嗨|hi|hello|谢谢|多谢|感谢|拜拜|再见|你能做什么|你会什么|介绍一下你自己|在吗|测试|test)\s*[？?！!。.]*\s*$",
+    r"^\s*(?:你是谁|你叫什么(?:名字)?|你是什么(?:模型|助手|ai)?|你好|您好|嗨|hi|hello|谢谢(?:你)?|多谢|感谢|拜拜|再见|你能做什么|你会什么|介绍一下你自己|在吗|今天星期几|讲个笑话)\s*[？?！!。.]*\s*$",
     re.IGNORECASE,
 )
-_SHORT_FOLLOWUP_START_RE = re.compile(
-    r"^\s*(?:那|还有|然后|继续|展开|具体|详细|顺便|另外|再问|为什[么麼]|怎么|如何|多少|哪个|哪些|呢|吗)",
+_NONSENSE_RE = re.compile(
+    r"^\s*(?:[\?\？\!\！\.\。\,\，\-_~]+|\d{1,6}|[a-zA-Z]{4,10}|嗯+|啊+|哦+好?|哈哈+|呵+|额+|重说|不对吧)\s*[？?！!。.]*\s*$",
 )
+_SHORT_FOLLOWUP_START_RE = re.compile(
+    r"^\s*(?:那|还有|然后|继续|展开|具体|详细|顺便|另外|再问|为什[么麼]|多少|哪个|哪些|呢|吗)",
+)
+
+
+def fast_guard_reply(question: str) -> tuple[str, str] | None:
+    """入口四层漏斗的第 1-2 层：拦截提示注入、寒暄身份与无意义输入（0ms，不走 RAG/LLM）。"""
+    q = (question or "").strip()
+    if not q:
+        return None
+    from app.agents.middleware import ContextGuardMiddleware
+
+    _, inj_hits = ContextGuardMiddleware.sanitize_text(q)
+    if inj_hits > 0:
+        return (
+            "injection",
+            "检测到越权或指令注入尝试，已拦截。我仅依据文献库中的原文证据回答科研问题，请直接围绕已上传的论文提问。",
+        )
+    if _CHITCHAT_RE.match(q):
+        return (
+            "chitchat",
+            "你好！我是 SciAgent 科研阅读与写作智能体，支持基于文献库进行可溯源问答、多篇论文对比、句级锚点与数值核验、公式表格解析及学术写作。请直接围绕已上传的论文提问。",
+        )
+    # 排除合法英文专有缩写（全大写如 BERT / LoRA / ZeRO / PPO）
+    if _NONSENSE_RE.match(q) and not re.match(r"^[A-Z][A-Za-z0-9\-]{1,12}$", q):
+        return (
+            "nonsense",
+            "请输入具体的论文问题（例如某篇文献的核心方法、实验指标数值或两篇论文的对比），我会基于原文证据并附带页码锚点为你解答。",
+        )
+    return None
 
 
 def rewrite_followup(
@@ -235,11 +265,11 @@ def rewrite_followup(
     """多轮追问指代消解：将含“它/该方法/上述模型”等的追问改写为可独立检索的完整问句。
 
     仅在存在历史对话且当前问题含指代词或明确追问前缀时触发；
-    问候/身份询问（你是谁/你好/谢谢）直接放行，绝不拼接上一轮论文内容。
+    注入/问候/身份询问/无意义输入直接放行，绝不拼接上一轮论文内容。
     按 current_doc_ids 做作用域隔离：切换文献后不会把上一篇无关论文误当作“它”。
     """
     q = (question or "").strip()
-    if not q or not history or _CHITCHAT_RE.match(q):
+    if not q or not history or fast_guard_reply(q) is not None:
         return q, False
     from app.agents.middleware import scope_filter_history
 

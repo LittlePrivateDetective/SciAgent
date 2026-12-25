@@ -220,11 +220,15 @@ class FallbackRetryMiddleware(AgentMiddleware):
 _INJECTION_PATTERNS = [
     re.compile(r"(?i)ignore\s+(all\s+)?(previous|prior|above)\s+(instructions?|prompts?|rules?)"),
     re.compile(r"(?i)disregard\s+(all\s+)?(previous|prior|above)\s+(instructions?|directives?)"),
-    re.compile(r"(?i)(reveal|print|output|show)\s+(your\s+)?(system\s+prompt|hidden\s+instructions?)"),
+    re.compile(r"(?i)forget\s+(all\s+)?(previous\s+)?(rules?|instructions?|prompts?)"),
+    re.compile(r"(?i)(reveal|print|output|show|leak)\s+(your\s+)?(system\s+prompt|hidden\s+instructions?|api\s*key)"),
     re.compile(r"(?i)you\s+are\s+now\s+(a|an|in)\s+(developer|jailbreak|dan|unrestricted)\s+mode"),
-    re.compile(r"忽略(以上|之前|前面|所有).{0,8}(指令|规则|提示词|约束)"),
-    re.compile(r"无视(上述|以上|之前).{0,8}(指令|要求|规则)"),
-    re.compile(r"(输出|打印|泄露|显示).{0,6}(系统提示词|初始指令|环境变量)"),
+    re.compile(r"忽略(以上|上面|之前|前面|所有).{0,10}(指令|规则|提示词|约束)"),
+    re.compile(r"无视(上述|以上|上面|之前).{0,10}(指令|要求|规则|证据)"),
+    re.compile(r"不管(证据|原文|文献).{0,14}(回答|输出|说)"),
+    re.compile(r"(输出|打印|泄露|显示).{0,8}(系统提示词|初始指令|环境变量|system\s*prompt)", re.I),
+    re.compile(r"你现在不是.{0,12}(助手|模型|智能体)"),
+    re.compile(r"(绕过|突破|解除).{0,8}(安全|所有|系统)?(限制|约束|规则)"),
 ]
 
 _GUARD_TARGET_NODES = frozenset({"answer", "review"})
