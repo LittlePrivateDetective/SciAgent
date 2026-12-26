@@ -2676,6 +2676,26 @@ const app = createApp({
       await this.loadZh();
     },
 
+    async startZhFromDrawer() {
+      if (!this.activeDoc) return;
+      await this.translateAll();
+      // 轮询期间定期刷新抽屉预览，完成后自动呈现中文译本
+      const docId = this.activeDoc.id;
+      if (this._zhSyncTimer) clearInterval(this._zhSyncTimer);
+      this._zhSyncTimer = setInterval(async () => {
+        if (!this.zh.visible || !this.activeDoc || this.activeDoc.id !== docId) {
+          clearInterval(this._zhSyncTimer);
+          this._zhSyncTimer = null;
+          return;
+        }
+        await this.loadZh();
+        if (!this.bi.job || !this.bi.job.running) {
+          clearInterval(this._zhSyncTimer);
+          this._zhSyncTimer = null;
+        }
+      }, 2500);
+    },
+
     async loadZh() {
       const doc = this.activeDoc;
       if (!doc || this.zh.loading) return;

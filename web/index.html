@@ -2043,6 +2043,10 @@
         </div>
       </div>
       <div class="en-head-actions">
+        <el-button v-if="zh.missing || !zh.translated" size="small" type="primary"
+                   :loading="bi.job && bi.job.running" @click="startZhFromDrawer">
+          {{ (bi.job && bi.job.running) ? `翻译中 ${bi.job.done || 0}/${bi.job.total || zh.total}` : '一键整篇译中文' }}
+        </el-button>
         <el-button v-if="zh.translated" size="small" text @click="downloadZh">下载 Markdown</el-button>
         <el-button size="small" text :loading="zh.loading" @click="loadZh">刷新</el-button>
         <el-button text @click="zh.visible = false">关闭</el-button>
@@ -2055,8 +2059,11 @@
       未译段落保留英文原文，并带一条 HTML 注释说明原因。滚到对应页或点「整篇翻译」后可补全。
     </div>
     <div v-if="zh.loading" class="en-progress"><el-progress :percentage="100" :indeterminate="true" ></el-progress></div>
-    <div v-else-if="!zh.translated" class="empty big">
-      这篇还没有任何译文。先在「对照」视图往下滚两页，或点「整篇翻译」，再回来导出。
+    <div v-else-if="!zh.translated" class="empty big" style="display:flex;flex-direction:column;align-items:center;gap:14px;">
+      <span>这篇还没有任何中文译文缓存，点击下方按钮即可直接启动整篇后台翻译（完成后自动刷新预览并可导出 Markdown）。</span>
+      <el-button type="primary" :loading="bi.job && bi.job.running" @click="startZhFromDrawer">
+        {{ (bi.job && bi.job.running) ? `整篇翻译中 ${bi.job.done || 0}/${bi.job.total || zh.total} 页…` : '立即开始整篇译中文' }}
+      </el-button>
     </div>
     <template v-else>
       <div class="en-preview" v-html="zhHtml"></div>
@@ -2774,6 +2781,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=129"></script>
+<script defer src="/static/app.js?v=130"></script>
 </body>
 </html>
