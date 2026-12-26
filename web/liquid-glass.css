@@ -1047,8 +1047,8 @@ body {
   text-shadow: 0 1px 6px rgba(255, 255, 255, 0.80);
 }
 :root[data-theme="dark"] .panel.center > .center-head .ph-title { text-shadow: 0 1px 6px rgba(0, 0, 0, 0.75); }
-.panel.center > .center-head .viewer-tools { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-.panel.center > .center-head .el-button { height: 28px; padding: 0 9px !important; font-size: 12.5px; font-weight: 600; margin-left: 0 !important; }
+.panel.center > .center-head .viewer-tools { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.panel.center > .center-head .el-button { height: 28px; padding: 0 11px !important; font-size: 12.5px; font-weight: 600; margin-left: 0 !important; }
 
 .panel.center > .center-head .el-button.is-text,
 .panel.center > .center-head .el-button--default,
@@ -1063,6 +1063,34 @@ body {
   box-shadow: none !important;
   text-shadow: 0 1px 5px rgba(255, 255, 255, 0.85);
 }
+/* 阅读/对照工具栏（目录 / 批注 / 翻译 / 整篇翻译 / 导出中译）统一液态水晶胶囊按钮 */
+.panel.center > .center-head .viewer-tools .el-button.is-text {
+  background: radial-gradient(120% 95% at 50% 8%, rgba(255, 255, 255, 0.94) 0%, rgba(235, 244, 255, 0.56) 64%, rgba(218, 234, 255, 0.40) 100%) !important;
+  box-shadow:
+    0 4px 12px -4px rgba(15, 39, 86, 0.16),
+    0 0 0 0.75px rgba(255, 255, 255, 0.94),
+    inset 0 1.5px 2px rgba(255, 255, 255, 1.0),
+    inset 0 -1.5px 3px rgba(56, 130, 246, 0.12) !important;
+  text-shadow: none !important;
+  transition: transform 0.18s var(--spring-bounce), box-shadow 0.2s ease, background 0.2s ease, color 0.18s ease !important;
+}
+.panel.center > .center-head .viewer-tools .el-button.is-text:hover:not(:disabled) {
+  transform: translateY(-1.5px) scale(1.03) !important;
+  color: #0b5ed7 !important;
+  background: radial-gradient(125% 100% at 50% 6%, rgba(255, 255, 255, 1.0) 0%, rgba(224, 240, 255, 0.82) 60%, rgba(196, 224, 255, 0.60) 100%) !important;
+  box-shadow:
+    0 8px 18px -5px rgba(10, 96, 230, 0.24),
+    0 0 0 0.75px rgba(255, 255, 255, 0.98),
+    inset 0 2px 3px rgba(255, 255, 255, 1.0),
+    inset 0 -1.5px 4px rgba(56, 130, 246, 0.20) !important;
+}
+.panel.center > .center-head .viewer-tools .el-button.is-text:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.94) !important;
+  box-shadow:
+    0 2px 8px -2px rgba(15, 39, 86, 0.20),
+    0 0 0 0.75px rgba(255, 255, 255, 0.90),
+    inset 0 2px 5px rgba(15, 39, 86, 0.14) !important;
+}
 :root[data-theme="dark"] .panel.center > .center-head .el-button.is-text,
 :root[data-theme="dark"] .panel.center > .center-head .el-button--default,
 :root[data-theme="dark"] .panel.center > .center-head .zoom-ctrl,
@@ -1071,6 +1099,24 @@ body {
 :root[data-theme="dark"] .pdf-float-dock .zoom-ctrl {
   color: #f5f8ff !important;
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.82);
+}
+:root[data-theme="dark"] .panel.center > .center-head .viewer-tools .el-button.is-text {
+  color: #eef4ff !important;
+  background: radial-gradient(120% 95% at 50% 8%, rgba(255, 255, 255, 0.20) 0%, rgba(120, 165, 235, 0.13) 64%, rgba(45, 70, 120, 0.18) 100%) !important;
+  box-shadow:
+    0 5px 14px -4px rgba(0, 0, 0, 0.42),
+    0 0 0 0.75px rgba(255, 255, 255, 0.22),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.30),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.24) !important;
+  text-shadow: none !important;
+}
+:root[data-theme="dark"] .panel.center > .center-head .viewer-tools .el-button.is-text:hover:not(:disabled) {
+  color: #ffffff !important;
+  background: radial-gradient(120% 95% at 50% 6%, rgba(96, 165, 250, 0.38) 0%, rgba(59, 130, 246, 0.24) 64%, rgba(30, 58, 138, 0.28) 100%) !important;
+  box-shadow:
+    0 8px 18px -4px rgba(10, 120, 255, 0.38),
+    0 0 0 0.75px rgba(147, 197, 253, 0.55),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.45) !important;
 }
 .panel.center > .center-head .el-button.is-text:hover,
 .panel.center > .center-head .sess-trigger:hover,
