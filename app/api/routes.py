@@ -1863,14 +1863,24 @@ def reproducibility(max_docs: int = Query(8, ge=1, le=20), online: bool = True,
 class WriteIn(BaseModel):
     idea: str = Field(min_length=2, max_length=1200)
     doc_ids: list[str] = Field(default_factory=list)
-    top_k: int = Field(6, ge=1, le=10)
+    top_k: int = Field(6, ge=0, le=200)
     lang: str = "en"
 
 
 @router.post("/write/outline")
-def write_outline(body: WriteIn, db: Session = Depends(get_db)):
+def write_outline(
+    body: WriteIn,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     """写作 Copilot：idea → 论文框架 + 只来自库内真实文献的 References + Markdown/LaTeX/BibTeX 导出（官方 1.6.1）。"""
-    return generate_outline(db, body.idea, body.doc_ids or None, top_k=body.top_k, lang=body.lang)
+    doc_ids = body.doc_ids or None
+    if not doc_ids and user is not None:
+        my_ids = _user_doc_ids(db, user.id)
+        doc_ids = my_ids or None
+    max_avail = len(doc_ids) if doc_ids else (db.scalar(select(func.count(Document.id))) or 6)
+    eff_k = max_avail if body.top_k == 0 else min(body.top_k, max(max_avail, 1))
+    return generate_outline(db, body.idea, doc_ids, top_k=eff_k, lang=body.lang)
 
 
 class OutlineRefineIn(BaseModel):

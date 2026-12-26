@@ -199,11 +199,15 @@ def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) ->
         if len(picked) >= top_k:
             break
 
-    # 检索没命中（空库 / 关键词太偏）时退回库里最新的几篇，
-    # 保证 References 至少有真实来源，而不是空手交给模型去编。
-    if not picked:
-        rows = db.scalars(select(Document).order_by(Document.created_at.desc()).limit(top_k)).all()
+    # 若检索命中的不同篇数不足用户请求的 top_k（如选了「全部引用」），从限定文献库内补齐
+    if len(picked) < top_k:
+        stmt = select(Document)
+        if doc_ids:
+            stmt = stmt.where(Document.id.in_(doc_ids))
+        rows = db.scalars(stmt.order_by(Document.created_at.desc()).limit(top_k * 2)).all()
         for doc in rows:
+            if doc.id in picked:
+                continue
             bkey, btex = format_bibtex(doc, len(picked) + 1)
             picked[doc.id] = {
                 "doc_id": doc.id,
@@ -213,9 +217,11 @@ def _pick_docs(db: Session, idea: str, doc_ids: list[str] | None, top_k: int) ->
                 "gbt": format_gbt7714(doc),
                 "bib_key": bkey,
                 "bibtex": btex,
-                "snippet": (doc.abstract or "")[:400],
+                "snippet": (doc.abstract or doc.title or "")[:400],
                 "page": 1,
             }
+            if len(picked) >= top_k:
+                break
     return list(picked.values())
 
 

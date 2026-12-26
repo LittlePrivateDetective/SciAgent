@@ -728,10 +728,9 @@
           <div class="write-actions">
             <span class="write-hint">模型只组织论述与 [n] 引用；GB/T 7714 与 BibTeX 全部由服务端基于库内真实文献生成</span>
             <div class="write-act-right">
-              <el-select v-model="wr.topK" size="small" class="wr-topk-select" title="检索并纳入可用文献池的论文上限">
-                <el-option label="引 6 篇" :value="6"></el-option>
-                <el-option label="引 8 篇" :value="8"></el-option>
-                <el-option label="引 10 篇" :value="10"></el-option>
+              <el-select v-model="wr.topK" size="small" class="wr-topk-select" title="选择检索并纳入可用文献池的论文篇数（0 表示全部引用）">
+                <el-option v-for="n in Math.max(docs.length, 1)" :key="n" :label="`引 ${n} 篇`" :value="n"></el-option>
+                <el-option :label="`全部引用（${docs.length} 篇）`" :value="0"></el-option>
               </el-select>
               <el-radio-group v-model="wr.lang" size="small">
                 <el-radio-button label="en">英文顶会</el-radio-button>
