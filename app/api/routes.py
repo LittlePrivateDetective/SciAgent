@@ -2574,7 +2574,7 @@ def _mark_in_library(db: Session, items: list[dict], user: User | None = None) -
 @router.get("/discover/search")
 def discover_search(q: str = Query(..., min_length=2), max: int = Query(8, ge=1, le=20),
                     db: Session = Depends(get_db),
-                    user: User | None = Depends(get_optional_user)):
+                    user: User | None = Depends(get_current_user_optional)):
     """按标题/关键词在 arXiv 检索候选论文。
 
     纯标题走 `ti:`，多词短语走 `all:"..."`（词组匹配），都不中再退化到 `all:词`。
@@ -2614,7 +2614,7 @@ def discover_search(q: str = Query(..., min_length=2), max: int = Query(8, ge=1,
 
 @router.post("/discover/import")
 def discover_import(body: DiscoverImportIn, db: Session = Depends(get_db),
-                    user: User | None = Depends(get_optional_user)):
+                    user: User | None = Depends(get_current_user_optional)):
     """下载一篇并走完整入库（解析 → 去重 → 切块 → 向量化 → 章节树 → 引用图），并绑定到当前用户文献库。"""
     res = discover_mod.import_paper(db, body.arxiv_id, body.title, force=body.force)
     doc_id = res.get("doc_id") or (res.get("document") or {}).get("id") or ""
@@ -2641,7 +2641,7 @@ def discover_references(doc_id: str = Query(...), limit: int = Query(8, ge=1, le
 @router.post("/discover/references/import")
 def discover_import_refs(body: DiscoverRefImportIn, background: BackgroundTasks,
                          db: Session = Depends(get_db),
-                         user: User | None = Depends(get_optional_user)):
+                         user: User | None = Depends(get_current_user_optional)):
     """批量补全参考文献：分钟级操作，立刻返回 job_id，前端轮询进度。"""
     ids = [a for a in body.arxiv_ids if a]
     if not ids:
