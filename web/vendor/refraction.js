@@ -116,42 +116,51 @@
     return { d: dist, nx: nx, ny: ny };
   }
 
-  /* Draw the displacement map. Red = x shift, green = y shift, 128 = none. */
+  var _mapCache = new Map();
+  /* Draw the displacement map at half-res (smoothly upscaled by feImage) + LRU cache for 0ms repeat switches. */
   function buildMap(w, h, radius, bezel, magnify) {
+    var rw = Math.max(8, Math.round(w / 2) * 2);
+    var rh = Math.max(8, Math.round(h / 2) * 2);
+    var rr = Math.round(radius);
+    var rb = Math.round(bezel);
+    var rm = Math.round(magnify * 100);
+    var mkey = rw + 'x' + rh + '|' + rr + '|' + rb + '|' + rm;
+    var cached = _mapCache.get(mkey);
+    if (cached) return cached;
+
+    var scaleDown = (rw * rh > 6400) ? 0.5 : 1.0;
+    var mw = Math.max(8, Math.round(rw * scaleDown));
+    var mh = Math.max(8, Math.round(rh * scaleDown));
     var canvas = document.createElement('canvas');
-    canvas.width = w; canvas.height = h;
+    canvas.width = mw; canvas.height = mh;
     var ctx = canvas.getContext('2d');
-    var img = ctx.createImageData(w, h);
+    var img = ctx.createImageData(mw, mh);
     var data = img.data;
-    var hw = w / 2, hh = h / 2;
-    var maxMag = Math.max(1e-6, magnify);
-    for (var py = 0; py < h; py++) {
-      for (var px = 0; px < w; px++) {
+    var hw = mw / 2, hh = mh / 2;
+    var radS = radius * scaleDown;
+    var bezS = bezel * scaleDown;
+    for (var py = 0; py < mh; py++) {
+      for (var px = 0; px < mw; px++) {
         var x = px + 0.5 - hw, y = py + 0.5 - hh;
-        var f = roundedRectField(x, y, hw, hh, radius);
-        var inside = -f.d;                    // distance in from the outline
+        var f = roundedRectField(x, y, hw, hh, radS);
+        var inside = -f.d;
         var vx = 0, vy = 0;
-        if (inside < bezel && inside > -1) {
-          // 1 at the outline, 0 at the inner edge of the bezel. The curve is
-          // steep near the outline, like the rim of a thick convex lens.
-          var t = 1 - Math.max(0, inside) / bezel;
-          var m = t * t * (3 - 2 * t);        // smoothstep
-          m = Math.pow(m, 1.32);              // fuller convex lens curvature
-          vx = -f.nx * m;                     // sample inward
+        if (inside < bezS && inside > -1) {
+          var t = 1 - Math.max(0, inside) / bezS;
+          var m = t * t * (3 - 2 * t);
+          m = Math.pow(m, 1.32);
+          vx = -f.nx * m;
           vy = -f.ny * m;
         }
-        if (magnify > 0) {                    // gentle water-drop dome magnification across centre
+        if (magnify > 0) {
           vx -= (x / hw) * magnify * 1.4;
           vy -= (y / hh) * magnify * 1.4;
         }
-        // 严格防越界采样：避免 Chromium backdrop-filter: url(#...) 在胶囊圆角两端拉出黑/白硬切边
-        var edgeSafeX = Math.min(px, w - 1 - px);
-        var edgeSafeY = Math.min(py, h - 1 - py);
-        if (vx < 0 && edgeSafeX < bezel) vx *= Math.max(0, edgeSafeX / bezel);
-        if (vx > 0 && edgeSafeX < bezel) vx *= Math.max(0, edgeSafeX / bezel);
-        if (vy < 0 && edgeSafeY < bezel) vy *= Math.max(0, edgeSafeY / bezel);
-        if (vy > 0 && edgeSafeY < bezel) vy *= Math.max(0, edgeSafeY / bezel);
-        var i = (py * w + px) * 4;
+        var edgeSafeX = Math.min(px, mw - 1 - px);
+        var edgeSafeY = Math.min(py, mh - 1 - py);
+        if (vx !== 0 && edgeSafeX < bezS) vx *= Math.max(0, edgeSafeX / bezS);
+        if (vy !== 0 && edgeSafeY < bezS) vy *= Math.max(0, edgeSafeY / bezS);
+        var i = (py * mw + px) * 4;
         data[i] = Math.round(128 + Math.max(-1, Math.min(1, vx)) * 127);
         data[i + 1] = Math.round(128 + Math.max(-1, Math.min(1, vy)) * 127);
         data[i + 2] = 128;
@@ -159,7 +168,10 @@
       }
     }
     ctx.putImageData(img, 0, 0);
-    return canvas.toDataURL('image/png');
+    var url = canvas.toDataURL('image/png');
+    if (_mapCache.size > 48) _mapCache.delete(_mapCache.keys().next().value);
+    _mapCache.set(mkey, url);
+    return url;
   }
 
   function readNumber(el, name, fallback) {
@@ -372,7 +384,7 @@
             if (!el.isConnected) return;
             var m = modeFor(el);
             if (m) apply(el, m);
-          }, 60));
+          }, 140));
         });
       })
     : null;
