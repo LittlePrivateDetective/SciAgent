@@ -340,8 +340,8 @@ const app = createApp({
       },
       // 文献库实时筛选关键词
       docQuery: "",
-      // 写作助手 Tab 04（论文译英 1.6.4）：中文摘要/段落即时学术英译 + LaTeX 公式保护
-      wt: { src: "", out: "", style: "polish", loading: false, error: "" },
+      // 写作助手 Tab 04（论文翻译）：中英自动识别互译 + LaTeX 公式保护
+      wt: { src: "", out: "", style: "polish", dir: "en", loading: false, error: "" },
       // 写作多会话工作区 + 生成记录历史（自动持久化到 localStorage）
       wrSessions: [],
       wrActiveId: "",
@@ -666,6 +666,14 @@ const app = createApp({
     uploading() { return this.upQueue > 0; },
     // 当前生效的模型名：按钮旁边那一行小字。切到本地就显示自训模型名，
     // 让"这一问到底谁答的"在界面上有字面证据，而不是只靠耗时猜。
+    wtDetectedTarget() {
+      const s = (this.wt && this.wt.src || "").trim();
+      if (!s) return "en";
+      const zhN = (s.match(/[\u4e00-\u9fff]/g) || []).length;
+      const enN = (s.match(/[A-Za-z]/g) || []).length;
+      // 中文字符占比高则译英，否则英文译中
+      return zhN >= 2 && zhN * 2 >= enN * 0.4 ? "en" : (enN >= 4 ? "zh" : "en");
+    },
     activeModelName() {
       if (!this.info.llm) return "";
       if (this.askRoute === "local" && this.info.local) return this.info.local.model;
@@ -3320,10 +3328,24 @@ const app = createApp({
       }
     },
 
+    openAutoFullTranslate() {
+      const d = this.activeDoc;
+      if (!d) return;
+      const sample = `${d.title || ""} ${d.abstract || ""}`;
+      const zhN = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+      if (zhN >= 10) {
+        ElementPlus.ElMessage.info("识别到当前为中文论文，已打开整篇译英");
+        this.openEn();
+      } else {
+        ElementPlus.ElMessage.info("识别到当前为英文论文，已打开整篇译中文");
+        this.openZh();
+      }
+    },
+
     async translateWriteEn() {
       const text = (this.wt.src || "").trim();
       if (!text) {
-        ElementPlus.ElMessage.warning("请先粘贴需要译成英文的中文摘要或段落");
+        ElementPlus.ElMessage.warning("请先粘贴需要翻译的中文或英文摘要/段落");
         return;
       }
       if (this.wt.loading) return;
@@ -3331,19 +3353,22 @@ const app = createApp({
       this.wt.error = "";
       try {
         const style = this.wt.style || "polish";
+        const targetLang = this.wtDetectedTarget;
         const r = await fetch("/api/translate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text, to: "en", style }),
+          body: JSON.stringify({ text, to: targetLang, style }),
         }).then((x) => x.json());
         const outText = r && (r.translation || r.text || r.zh);
         if (r && r.ok !== false && outText) {
+          this.wt.dir = targetLang;
           this.wt.out = outText;
+          const dirLabel = targetLang === "zh" ? "EN→ZH" : "ZH→EN";
           this.pushWriteHistory(
             "translate",
             text.slice(0, 36),
-            `${style === "polish" ? "顶会润色" : "标准英译"} · 原文 ${text.length} 字 / 译文 ${outText.length} 字符`,
-            { src: text, out: outText, style }
+            `${dirLabel} · ${style === "polish" ? "学术润色" : "标准直译"} · 原文 ${text.length} / 译文 ${outText.length} 字符`,
+            { src: text, out: outText, style, dir: targetLang }
           );
           this.saveWriteSessions();
         } else {
@@ -4481,7 +4506,7 @@ const app = createApp({
     },
 
     wrTabLabel(tab) {
-      return { outline: "论文框架", topology: "架构图", chart: "数据图表", translate: "论文译英" }[tab] || "写作";
+      return { outline: "论文框架", topology: "架构图", chart: "数据图表", translate: "论文翻译" }[tab] || "写作";
     },
 
     fmtSessionTime(ts) {

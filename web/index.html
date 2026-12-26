@@ -350,7 +350,7 @@
               <em class="wtab-num">03</em>数据图表
             </span>
             <span class="wtab" :class="{ on: wr.tab === 'translate' }" @click="switchWriteTab('translate')">
-              <em class="wtab-num">04</em>论文译英
+              <em class="wtab-num">04</em>论文翻译
             </span>
           </div>
           <div class="viewer-tools">
@@ -1240,26 +1240,23 @@
         </div>
         </template>
 
-        <!-- 04 论文译英（官方 1.6.4）：支持粘贴中文摘要/段落学术英译 + 当前 PDF 整篇译英 -->
+        <!-- 04 论文翻译（自动识别中/英互译 + 当前 PDF 整篇中英互译） -->
         <template v-else>
         <div class="write-head">
           <el-input v-model="wt.src" type="textarea" :rows="4" resize="none" class="write-idea-input"
-                    placeholder="粘贴中文论文摘要、引言或方法段落，点击「学术译英」生成符合顶会表达习惯的英文稿…"></el-input>
+                    placeholder="粘贴中文或英文论文摘要、引言或方法段落——自动识别语言并中英互译（保护 $公式$ 不乱码）…"></el-input>
           <div class="write-actions">
-            <span class="write-hint">支持任意中文摘要/段落即时译英（自动保护 $公式$ 不乱码），也可对当前 PDF 整篇译英</span>
+            <span class="write-hint">自动识别输入语言：中文 → 英文 · 英文 → 中文（保护 $公式$）</span>
             <div class="write-act-right">
               <el-radio-group v-model="wt.style" size="small">
-                <el-radio-button label="polish">顶会润色</el-radio-button>
-                <el-radio-button label="standard">标准英译</el-radio-button>
+                <el-radio-button label="polish">学术润色</el-radio-button>
+                <el-radio-button label="standard">标准直译</el-radio-button>
               </el-radio-group>
-              <el-button size="small" plain :disabled="!activeDoc" :loading="zh.loading" @click="openZh">
-                {{ zh.loading ? '读取中…' : '当前 PDF 整篇译中文' }}
-              </el-button>
-              <el-button size="small" plain :disabled="!activeDoc" :loading="en.running" @click="openEn">
-                {{ en.running ? `整篇译英 ${en.done}/${en.total}` : '当前 PDF 整篇译英' }}
+              <el-button size="small" plain :disabled="!activeDoc" :loading="zh.loading || en.running" @click="openAutoFullTranslate">
+                {{ en.running ? `整篇译英 ${en.done}/${en.total}` : (zh.loading ? '读取中…' : '当前 PDF 整篇中英互译') }}
               </el-button>
               <el-button size="small" type="primary" :loading="wt.loading" @click="translateWriteEn">
-                {{ wt.loading ? '翻译中…' : '学术译英' }}
+                {{ wt.loading ? '翻译中…' : (wtDetectedTarget === 'zh' ? '英译中' : '中译英') }}
               </el-button>
             </div>
           </div>
@@ -1269,28 +1266,25 @@
           <div class="write-canvas">
             <div v-if="wt.error" class="write-error">{{ wt.error }}</div>
             <div v-if="!wt.out" class="write-empty">
-              <div class="we-badge">STEP 04 · ACADEMIC ZH → EN TRANSLATION</div>
-              <h3 class="we-title">中文论文摘要 / 段落 / 全文 → 学术英文稿</h3>
-              <p class="we-sub">保留公式与专业术语准确性，输出自然地道的英文学术表述；支持直接粘贴中文摘要快速润色，或一键对左侧打开的中文 PDF 进行整篇中译英并导出 Markdown。</p>
+              <div class="we-badge">STEP 04 · ACADEMIC ZH ⇄ EN TRANSLATION</div>
+              <h3 class="we-title">中英论文摘要 / 段落 / 全文 · 自动识别互译</h3>
+              <p class="we-sub">粘贴中文自动译成符合顶会习惯的英文学术稿，粘贴英文自动译成流畅严谨的中文；保留公式与专业术语准确性，或一键对当前 PDF 执行整篇中英互译。</p>
               <div class="we-chips">
                 <button type="button" class="we-chip" @click="wt.src = '本文提出了一种面向长篇科研文献的可验证检索增强生成框架。针对现有方法在跨页公式解析与数值引用中容易产生幻觉的问题，我们设计了混合多路召回与自动数值校验闭环，在多个基准测试上显著提升了证据定位准确率。'">
                   示例：填入一段中文摘要
                 </button>
-                <button type="button" class="we-chip" v-if="activeDoc" @click="openZh">
-                  对当前 PDF 整篇译中文
-                </button>
-                <button type="button" class="we-chip" v-if="activeDoc" @click="openEn">
-                  对当前 PDF 启动整篇译英
+                <button type="button" class="we-chip" v-if="activeDoc" @click="openAutoFullTranslate">
+                  当前 PDF 整篇中英互译
                 </button>
               </div>
             </div>
 
             <article v-else class="write-paper">
               <div class="viz-bar" style="margin:-28px -34px 20px;border-radius:14px 14px 0 0;">
-                <span class="viz-bar-t">英文学术译文（ZH → EN）</span>
+                <span class="viz-bar-t">{{ wt.dir === 'zh' ? '中文学术译文（EN → ZH）' : '英文学术译文（ZH → EN）' }}</span>
                 <div class="viz-acts">
-                  <el-button size="small" plain @click="copyText(wt.out, '英文译文')">复制英文</el-button>
-                  <el-button size="small" plain @click="downloadText(wt.out, 'translated_en', 'markdown')">下载 .md</el-button>
+                  <el-button size="small" plain @click="copyText(wt.out, wt.dir === 'zh' ? '中文译文' : '英文译文')">{{ wt.dir === 'zh' ? '复制中文' : '复制英文' }}</el-button>
+                  <el-button size="small" plain @click="downloadText(wt.out, wt.dir === 'zh' ? 'translated_zh' : 'translated_en', 'markdown')">下载 .md</el-button>
                   <el-button size="small" plain :class="{ 'offline-dim': localOfflineUi }" @click="openForward('translate')">转发</el-button>
                 </div>
               </div>
@@ -2075,7 +2069,7 @@
   <el-drawer v-model="wrHistOpen" title="写作生成记录" size="460px" direction="rtl">
     <div class="whist-bar">
       <div class="whist-filters">
-        <button v-for="f in [{k:'all',l:'全部'},{k:'outline',l:'论文框架'},{k:'topology',l:'架构图'},{k:'chart',l:'数据图表'},{k:'translate',l:'论文译英'}]"
+        <button v-for="f in [{k:'all',l:'全部'},{k:'outline',l:'论文框架'},{k:'topology',l:'架构图'},{k:'chart',l:'数据图表'},{k:'translate',l:'论文翻译'}]"
                 :key="f.k" type="button" class="whist-fbtn" :class="{ on: wrHistFilter === f.k }"
                 @click="wrHistFilter = f.k">{{ f.l }}</button>
       </div>
@@ -2088,7 +2082,7 @@
       <div v-for="item in filteredWriteHistory" :key="item.id" class="whist-card">
         <div class="whist-top">
           <span class="whist-kind" :class="item.kind">
-            {{ item.kind === 'outline' ? '论文框架' : (item.kind === 'topology' ? '架构图' : (item.kind === 'chart' ? '数据图表' : '论文译英')) }}
+            {{ item.kind === 'outline' ? '论文框架' : (item.kind === 'topology' ? '架构图' : (item.kind === 'chart' ? '数据图表' : '论文翻译')) }}
           </span>
           <span class="whist-time">{{ fmtHistTime(item.ts) }}</span>
           <button type="button" class="whist-del" title="删除这条记录" @click="deleteWriteHistory(item.id)">删除</button>
@@ -2781,6 +2775,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=130"></script>
+<script defer src="/static/app.js?v=131"></script>
 </body>
 </html>
