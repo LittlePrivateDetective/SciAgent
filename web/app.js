@@ -6515,24 +6515,34 @@ const app = createApp({
 
     async submitAuth() {
       this.auth.error = "";
-      if (!this.auth.username || !this.auth.password) {
+      const isReg = this.auth.mode === "register";
+      const uname = (this.auth.username || "").trim();
+      const pwd = this.auth.password || "";
+      if (!uname || !pwd) {
         this.auth.error = "请填写账号和密码";
+        return;
+      }
+      if (uname.length < 2) {
+        this.auth.error = "账号至少需要 2 位字符";
+        return;
+      }
+      if (isReg && pwd.length < 4) {
+        this.auth.error = "密码至少需要 4 位字符";
         return;
       }
       this.auth.loading = true;
       try {
-        const isReg = this.auth.mode === "register";
         const url = isReg ? "/api/auth/register" : "/api/auth/login";
         const payload = isReg
           ? {
-              username: this.auth.username,
-              password: this.auth.password,
+              username: uname,
+              password: pwd,
               nickname: this.auth.nickname,
               remember_me: this.auth.remember,
             }
           : {
-              username: this.auth.username,
-              password: this.auth.password,
+              username: uname,
+              password: pwd,
               remember_me: this.auth.remember,
             };
         const resp = await fetch(url, {
@@ -6542,7 +6552,23 @@ const app = createApp({
         });
         const r = await resp.json().catch(() => ({}));
         if (!resp.ok || !r.ok) {
-          this.auth.error = r.detail || (isReg ? "注册失败" : "登录失败");
+          let errMsg = isReg ? "注册失败" : "登录失败";
+          if (typeof r.detail === "string" && r.detail.trim()) {
+            errMsg = r.detail;
+          } else if (Array.isArray(r.detail) && r.detail.length) {
+            const first = r.detail[0] || {};
+            const loc = Array.isArray(first.loc) ? first.loc.join(".") : "";
+            if (loc.includes("password") && first.type === "string_too_short") {
+              errMsg = `密码至少需要 ${(first.ctx && first.ctx.min_length) || 4} 位字符`;
+            } else if (loc.includes("username") && first.type === "string_too_short") {
+              errMsg = `账号至少需要 ${(first.ctx && first.ctx.min_length) || 2} 位字符`;
+            } else if (first.type === "string_too_long") {
+              errMsg = "输入内容超出长度限制";
+            } else {
+              errMsg = "输入格式有误，请检查后重试";
+            }
+          }
+          this.auth.error = errMsg;
           return;
         }
         try {

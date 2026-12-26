@@ -96,15 +96,15 @@ def _create_session(db: Session, user_id: str, remember_me: bool) -> UserSession
 
 
 class RegisterIn(BaseModel):
-    username: str = Field(..., min_length=2, max_length=32)
-    password: str = Field(..., min_length=4, max_length=128)
+    username: str = Field(..., min_length=0, max_length=64)
+    password: str = Field(..., min_length=0, max_length=128)
     nickname: str = Field(default="", max_length=64)
     remember_me: bool = True
 
 
 class LoginIn(BaseModel):
-    username: str = Field(..., min_length=2, max_length=64, description="支持账号名或科研 ID")
-    password: str = Field(..., min_length=1, max_length=128)
+    username: str = Field(..., min_length=0, max_length=64, description="支持账号名或科研 ID")
+    password: str = Field(..., min_length=0, max_length=128)
     remember_me: bool = True
 
 
