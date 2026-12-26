@@ -188,7 +188,14 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
     last_time = room.created_at.strftime("%H:%M") if room.created_at else ""
     last_ts = room.created_at.timestamp() if room.created_at else 0.0
     if last_msg:
-        if last_msg.msg_type == "text":
+        if last_msg.msg_type == "recalled":
+            if last_msg.sender_id == viewer.id:
+                preview = "你撤回了一条消息"
+            else:
+                su = db.get(User, last_msg.sender_id)
+                sname = (su.nickname or su.username) if su else "对方"
+                preview = f"{sname} 撤回了一条消息"
+        elif last_msg.msg_type == "text":
             preview = (last_msg.content or "")[:44]
         else:
             labels = {
@@ -260,6 +267,7 @@ def _serialize_message(
         "read_count": read_count,
         "total_others": total_others,
         "created_at": msg.created_at.strftime("%Y-%m-%d %H:%M:%S") if msg.created_at else "",
+        "created_ts": msg.created_at.timestamp() if msg.created_at else 0.0,
         "time_short": msg.created_at.strftime("%H:%M") if msg.created_at else "",
     }
 
@@ -628,21 +636,31 @@ async def recall_message(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """撤回/删除自己发送的消息，并实时通知会话内其他成员。"""
+    """撤回自己 2 分钟内发送的消息（留痕提示），并实时通知会话内其他成员。"""
     msg = db.get(ChatMessage, msg_id)
     if not msg:
         raise HTTPException(404, "消息不存在")
     if msg.sender_id != user.id:
         raise HTTPException(403, "只能撤回自己发送的消息")
+    if msg.msg_type == "recalled":
+        room_members = list(db.scalars(select(ChatMember).where(ChatMember.room_id == msg.room_id)).all())
+        return {"ok": True, "message_id": msg_id, "message": _serialize_message(db, msg, user, room_members)}
+    if msg.created_at and (datetime.now() - msg.created_at).total_seconds() > 120:
+        raise HTTPException(400, "发送超过 2 分钟的消息无法撤回")
     room_id = msg.room_id
-    mids = list(db.scalars(select(ChatMember.user_id).where(ChatMember.room_id == room_id)).all())
-    db.delete(msg)
+    msg.msg_type = "recalled"
+    msg.content = ""
+    msg.payload_json = json.dumps({"recalled": True}, ensure_ascii=False)
     db.commit()
+    db.refresh(msg)
+    room_members = list(db.scalars(select(ChatMember).where(ChatMember.room_id == room_id)).all())
+    msg_dict = _serialize_message(db, msg, user, room_members)
+    mids = [m.user_id for m in room_members]
     await ws_manager.send_to_users(
         mids,
-        {"event": "message_recalled", "room_id": room_id, "message_id": msg_id},
+        {"event": "message_recalled", "room_id": room_id, "message_id": msg_id, "message": msg_dict},
     )
-    return {"ok": True, "message_id": msg_id}
+    return {"ok": True, "message_id": msg_id, "message": msg_dict}
 
 
 @chat_router.get("/api/chat/groups/{room_id}/members")

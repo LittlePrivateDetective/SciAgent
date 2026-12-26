@@ -6699,7 +6699,19 @@ const app = createApp({
             this.loadChatRooms();
           } else if (msg.event === "message_recalled" && msg.message_id) {
             if (this.chat.activeRoomId === msg.room_id) {
-              this.chat.messages = (this.chat.messages || []).filter((x) => x.id !== msg.message_id);
+              const idx = (this.chat.messages || []).findIndex((x) => x.id === msg.message_id);
+              if (idx >= 0) {
+                if (msg.message) {
+                  this.chat.messages.splice(idx, 1, msg.message);
+                } else {
+                  this.chat.messages.splice(idx, 1, {
+                    ...this.chat.messages[idx],
+                    msg_type: "recalled",
+                    content: "",
+                    payload: { recalled: true },
+                  });
+                }
+              }
             }
             this.loadChatRooms();
           } else if (msg.event === "member_removed") {
@@ -6797,14 +6809,35 @@ const app = createApp({
       }
     },
 
+    canRecallMessage(cm) {
+      if (!cm || cm.msg_type === "recalled") return false;
+      let tsMs = 0;
+      if (cm.created_ts) {
+        tsMs = Number(cm.created_ts) * 1000;
+      } else if (cm.created_at) {
+        const parsed = Date.parse(String(cm.created_at).replace(" ", "T"));
+        if (!Number.isNaN(parsed)) tsMs = parsed;
+      }
+      if (!tsMs) return false;
+      return (Date.now() - tsMs) <= 120000;
+    },
+
     async recallChatMessage(cm) {
       if (!cm || !cm.id) return;
+      if (!this.canRecallMessage(cm)) {
+        ElementPlus.ElMessage.warning("发送超过 2 分钟的消息无法撤回");
+        return;
+      }
       try {
         const resp = await fetch(`/api/chat/messages/${cm.id}`, { method: "DELETE" });
         const r = await resp.json().catch(() => ({}));
         if (resp.ok && r.ok) {
-          this.chat.messages = (this.chat.messages || []).filter((x) => x.id !== cm.id);
-          ElementPlus.ElMessage.success("消息已撤回");
+          const idx = (this.chat.messages || []).findIndex((x) => x.id === cm.id);
+          if (idx >= 0) {
+            const next = r.message || { ...cm, msg_type: "recalled", content: "", payload: { recalled: true } };
+            this.chat.messages.splice(idx, 1, next);
+          }
+          ElementPlus.ElMessage.success("你撤回了一条消息");
           this.loadChatRooms();
         } else {
           ElementPlus.ElMessage.error(r.detail || "撤回失败");

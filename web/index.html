@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=34" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=35" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -431,8 +431,8 @@
               <el-switch v-model="hover.on" size="small" active-text="悬停译"
                          class="hover-switch" @change="saveHoverPref"
                          title="鼠标在正文上停留 0.4 秒，自动翻译所在整句"></el-switch>
-              <el-button size="small" text :loading="en.running" @click="openEn" title="把中文论文译成学术英文（官方 1.6.4）">
-                {{ en.running ? `译英 ${en.done}/${en.total}` : '译英' }}
+              <el-button size="small" text :loading="en.running || zh.loading" @click="openAutoFullTranslate" title="自动识别论文为中文或英文，并整篇翻译成另一语言">
+                {{ en.running ? `翻译 ${en.done}/${en.total}` : (zh.loading ? '读取中…' : '翻译') }}
               </el-button>
             </template>
             <template v-else>
@@ -564,14 +564,6 @@
                @lg-zoom="setZoom($event.detail)">
           </div>
           <button type="button" class="zoom-val pfd-pct" title="点击复位 100%" @click="setZoom(100)">{{ zoom }}%</button>
-        </div>
-        <!-- 右下角 8024 案例 4 同款 WebGL2 SDF 液态浮球放射分裂菜单（接入真实科研操作） -->
-        <div v-if="activeDoc" class="lg-fab-wrap" id="lgFabWrap">
-          <button type="button" class="lg-fab-orb lg-fab-main" id="lgFabMain" title="液态科研快捷球">＋</button>
-          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="0" @click="openAnnotations">批注</button>
-          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="1" @click="openEn">译英</button>
-          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="2" @click="switchMainView('bilingual')">对照</button>
-          <button type="button" class="lg-fab-orb lg-fab-sub" data-idx="3" @click="rightCollapsed && toggleRightPane(); $nextTick(() => $refs.askInput && $refs.askInput.focus())">提问</button>
         </div>
         <!-- 提示条挂在滚动容器之外：挂在 page-frame 里会贴在整页图底部，
              页图比视口高时它根本不在视口内，用户永远看不到这个入口（实测如此）。 -->
@@ -2374,7 +2366,11 @@
               {{ chat.messages.length ? '当前筛选下暂无消息' : '还没有消息，发送文字或在工作台点「转发」把研究成果丢进来！' }}
             </div>
             <div v-for="cm in filteredChatMessages" :key="cm.id" :id="'chat-msg-' + cm.id" class="cm-row"
-                 :class="{ mine: auth.user && cm.sender_id === auth.user.id }">
+                 :class="{ mine: auth.user && cm.sender_id === auth.user.id, recalled: cm.msg_type === 'recalled' }">
+              <div v-if="cm.msg_type === 'recalled'" class="cm-recalled-tip">
+                {{ (auth.user && cm.sender_id === auth.user.id) ? '你撤回了一条消息' : (((cm.sender && (cm.sender.nickname || cm.sender.username)) || '对方') + ' 撤回了一条消息') }}
+              </div>
+              <template v-else>
               <span class="cm-av" :style="{ background: (cm.sender && cm.sender.avatar_color) || '#2563eb' }"
                     :title="cm.sender ? (cm.sender.nickname + ' · ' + cm.sender.research_id) : ''">
                 {{ ((cm.sender && cm.sender.nickname) || 'U').slice(0, 1).toUpperCase() }}
@@ -2392,7 +2388,7 @@
                   <button type="button" class="cm-recall-btn" @click="startReplyMessage(cm)">回复</button>
                   <button v-if="cm.msg_type !== 'text'" type="button" class="cm-recall-btn" @click="reForwardChatMessage(cm)">转发</button>
                   <button v-if="auth.user && cm.sender_id === auth.user.id && cm.msg_type === 'text'" type="button" class="cm-recall-btn" @click="editChatMessage(cm)">编辑</button>
-                  <button v-if="auth.user && cm.sender_id === auth.user.id" type="button" class="cm-recall-btn" @click="recallChatMessage(cm)">撤回</button>
+                  <button v-if="auth.user && cm.sender_id === auth.user.id && canRecallMessage(cm)" type="button" class="cm-recall-btn" @click="recallChatMessage(cm)">撤回</button>
                 </div>
 
                 <!-- 引用回复预览块 -->
@@ -2496,6 +2492,7 @@
                   </div>
                 </div>
               </div>
+              </template>
             </div>
           </div>
 
@@ -2774,6 +2771,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=6"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=27"></script>
-<script defer src="/static/app.js?v=132"></script>
+<script defer src="/static/app.js?v=133"></script>
 </body>
 </html>
