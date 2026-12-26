@@ -2126,9 +2126,20 @@ def _abstract_prefix(text: str) -> re.Match | None:
 
 
 def _extract_meta(
-    parsed: ParsedDoc, page1_blocks: list[Block], body: float, page1_lines: list[Line] | None = None
+    parsed: ParsedDoc,
+    page1_blocks: list[Block],
+    body: float,
+    page1_lines: list[Line] | None = None,
+    raw_p1_text: str = "",
 ) -> None:
     """从第 1 页区块里抽标题 / 作者 / 单位 / 摘要。"""
+    if raw_p1_text:
+        m = RE_ARXIV.search(raw_p1_text)
+        if m:
+            parsed.arxiv_id = m.group(1) + (m.group(2) or "")
+        m = RE_DOI.search(raw_p1_text)
+        if m:
+            parsed.doi = m.group(0).rstrip(".")
     if not page1_blocks:
         return
     cand = [b for b in page1_blocks if not b.text.startswith("arXiv:")
@@ -2217,12 +2228,14 @@ def _extract_meta(
     head = " ".join(b.text for b in page1_blocks)[:4000]
     if page1_lines:
         head = head + " " + " ".join(l.text for l in page1_lines)[:2000]
-    m = RE_ARXIV.search(head)
-    if m:
-        parsed.arxiv_id = m.group(1) + (m.group(2) or "")
-    m = RE_DOI.search(head)
-    if m:
-        parsed.doi = m.group(0).rstrip(".")
+    if not parsed.arxiv_id:
+        m = RE_ARXIV.search(head)
+        if m:
+            parsed.arxiv_id = m.group(1) + (m.group(2) or "")
+    if not parsed.doi:
+        m = RE_DOI.search(head)
+        if m:
+            parsed.doi = m.group(0).rstrip(".")
 
 
 def _extract_references(blocks: list[Block]) -> list[dict]:
@@ -2319,6 +2332,7 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
     total_chars = 0
     empty_pages = 0
     page1_lines: list[Line] = []
+    page1_raw_text = ""
     size_counter: Counter[float] = Counter()
     lines_by_page: dict[int, list[Line]] = {}
     page_widths: dict[int, float] = {}
@@ -2344,6 +2358,10 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
             continue
         if pno == 1:
             page1_lines = raw_lines
+            try:
+                page1_raw_text = page.get_text("text") or ""
+            except Exception:
+                page1_raw_text = ""
 
         filtered_lines = [
             ln for ln in raw_lines
@@ -2400,7 +2418,7 @@ def _parse_pdf_impl(path: str, max_pages: int | None = None) -> ParsedDoc:
     body1 = _body_size(
         [Line(1, b.bbox, b.text, b.size, False, "") for b in page1] or [Line(1, (0, 0, 0, 0), "x", 10, False, "")]
     )
-    _extract_meta(parsed, page1, body1, page1_lines)
+    _extract_meta(parsed, page1, body1, page1_lines, raw_p1_text=page1_raw_text)
     parsed.references = _extract_references(parsed.blocks)
 
     # 章节树（同页归一化重名去重，消除书类页眉/小节重复）

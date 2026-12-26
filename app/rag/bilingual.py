@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 from pathlib import Path
@@ -561,8 +562,11 @@ def translate_pages(db: Session, doc_id: str, page_from: int, page_to: int,
     results: list[list[str]] = [[] for _ in batches]
     workers = 1 if gateway.route() == "local" else max(1, min(settings.trans_workers, len(batches)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(_translate_batch, texts, "zh", model): i
-                   for i, texts in enumerate(payloads)}
+        # 必须复制当前请求 ContextVar（含 X-LLM-Route: local），否则子线程会丢失路由覆盖、偷走云端模型
+        futures = {
+            pool.submit(contextvars.copy_context().run, _translate_batch, texts, "zh", model): i
+            for i, texts in enumerate(payloads)
+        }
         for fut in as_completed(futures):
             idx = futures[fut]
             try:
@@ -728,7 +732,7 @@ def start_job(doc_id: str) -> dict:
         finally:
             db.close()
 
-    threading.Thread(target=_run, args=(doc_id,), daemon=True).start()
+    threading.Thread(target=contextvars.copy_context().run, args=(_run, doc_id), daemon=True).start()
     return _JOBS[doc_id]
 
 
@@ -899,7 +903,7 @@ def start_en_job(db: Session, doc_id: str) -> dict:
                     "total": job.get("total", 0), "done": job.get("done", 0)}
         _JOBS[key] = {"total": 0, "done": 0, "running": True, "error": "", "text": "",
                       "path": "", "segments": 0, "skipped": 0, "ms": 0}
-    threading.Thread(target=_run_en_job, args=(doc_id,), daemon=True).start()
+    threading.Thread(target=contextvars.copy_context().run, args=(_run_en_job, doc_id), daemon=True).start()
     return {"ok": True, "started": True, "running": True, "total": 0, "done": 0}
 
 
@@ -941,8 +945,10 @@ def _run_en_job(doc_id: str) -> None:
         hq = _hq_model()
         en_workers = 1 if gateway.route() == "local" else 3
         with ThreadPoolExecutor(max_workers=en_workers) as pool:
-            futures = {pool.submit(_translate_batch, [t for _, t in batch], "en", hq): batch
-                       for batch in _batch_by_chars(todo)}
+            futures = {
+                pool.submit(contextvars.copy_context().run, _translate_batch, [t for _, t in batch], "en", hq): batch
+                for batch in _batch_by_chars(todo)
+            }
             for fut in as_completed(futures):
                 batch = futures[fut]
                 try:

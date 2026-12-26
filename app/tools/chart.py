@@ -699,7 +699,7 @@ def convert(raw: str, fmt: str = "mermaid", title: str = "实验结果",
             else:
                 out["code"] = re.sub(
                     r"  \\caption\{[^\n]*\}",
-                    f"  \\caption{{{esc_cap}}}",
+                    lambda _m, _c=esc_cap: f"  \\caption{{{_c}}}",
                     out["code"],
                     count=1,
                 )

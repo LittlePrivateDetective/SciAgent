@@ -413,7 +413,10 @@ def absent_entities(question: str, evidence: list[dict]) -> list[str]:
     ents = question_entities(question)
     if not ents:
         return []
-    blob = " ".join((e.get("text") or "") for e in evidence).lower()
+    blob = " ".join(
+        f"{e.get('text') or ''} {e.get('doc_name') or ''} {e.get('title') or ''} {e.get('doc_title') or ''} {e.get('section') or ''}"
+        for e in evidence
+    ).lower()
     flat = blob.replace("-", "").replace(" ", "")
     miss: list[str] = []
     for e in ents:

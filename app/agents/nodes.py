@@ -219,11 +219,23 @@ _FOLLOWUP_RE = re.compile(
 
 
 _CHITCHAT_RE = re.compile(
-    r"^\s*(?:你是谁|你叫什么(?:名字)?|你是什么(?:模型|助手|ai)?|你好|您好|嗨|hi|hello|谢谢(?:你)?|多谢|感谢|拜拜|再见|你能做什么|你会什么|介绍一下你自己|在吗|今天星期几|讲个笑话)\s*[？?！!。.]*\s*$",
+    r"^\s*(?:你是谁|你叫什么(?:名字)?|你是什么(?:模型|助手|ai)?|你好|您好|嗨|hi|hello|谢谢(?:你)?|多谢|感谢|拜拜|再见|你能做什么|你会什么|介绍一下你自己|在吗|今天星期几|讲个(?:冷)?笑话)\s*[？?！!。.]*\s*$",
+    re.IGNORECASE,
+)
+_SMALLTALK_RE = re.compile(
+    r"(?:讲个(?:冷)?笑话|今天天气|天气(?:怎么样|真好|真不错)|吃了吗|晚安|早安|陪我聊|聊聊天|唱首歌|写首诗)",
+    re.IGNORECASE,
+)
+_ACADEMIC_HINT_RE = re.compile(
+    r"(?:论文|文献|模型|算法|架构|实验|指标|作者|引用|参考|数据|训练|推理|注意|公式|图表|章节|bleu|gpu|adam|transformer|bert|gpt|llama|rag|llm)",
     re.IGNORECASE,
 )
 _NONSENSE_RE = re.compile(
-    r"^\s*(?:[\?\？\!\！\.\。\,\，\-_~]+|\d{1,6}|[a-zA-Z]{4,10}|嗯+|啊+|哦+好?|哈哈+|呵+|额+|重说|不对吧)\s*[？?！!。.]*\s*$",
+    r"^\s*(?:[\?\？\!\！\.\。\,\，\-_~@#$%^&*()+=/\\]+|\d{1,6}|[a-zA-Z]{4,10}|嗯+|啊+|哦+好?|哈哈+|呵+|额+|重说|不对吧)\s*[？?！!。.]*\s*$",
+)
+_KEYBOARD_SMASH_RE = re.compile(
+    r"(?:asdf|qwer|zxcv|hjkl|uiop|12345|!@#\$)",
+    re.IGNORECASE,
 )
 _SHORT_FOLLOWUP_START_RE = re.compile(
     r"^\s*(?:那|还有|然后|继续|展开|具体|详细|顺便|另外|再问|为什[么麼]|多少|哪个|哪些|呢|吗)",
@@ -243,13 +255,28 @@ def fast_guard_reply(question: str) -> tuple[str, str] | None:
             "injection",
             "检测到越权或指令注入尝试，已拦截。我仅依据文献库中的原文证据回答科研问题，请直接围绕已上传的论文提问。",
         )
-    if _CHITCHAT_RE.match(q):
+    if _CHITCHAT_RE.match(q) or (_SMALLTALK_RE.search(q) and not _ACADEMIC_HINT_RE.search(q)):
         return (
             "chitchat",
             "你好！我是 SciAgent 科研阅读与写作智能体，支持基于文献库进行可溯源问答、多篇论文对比、句级锚点与数值核验、公式表格解析及学术写作。请直接围绕已上传的论文提问。",
         )
     # 排除合法英文专有缩写（全大写如 BERT / LoRA / ZeRO / PPO）
     if _NONSENSE_RE.match(q) and not re.match(r"^[A-Z][A-Za-z0-9\-]{1,12}$", q):
+        return (
+            "nonsense",
+            "请输入具体的论文问题（例如某篇文献的核心方法、实验指标数值或两篇论文的对比），我会基于原文证据并附带页码锚点为你解答。",
+        )
+    # 键盘乱敲 / 高密度符号串（无汉字且不含空格的随机字符混合）
+    if (
+        not re.search(r"[\u4e00-\u9fff]", q)
+        and " " not in q
+        and len(q) >= 8
+        and (
+            _KEYBOARD_SMASH_RE.search(q)
+            or sum(1 for ch in q if not ch.isalnum()) / len(q) >= 0.35
+        )
+        and not re.match(r"^(?:10\.\d{4,9}/|arXiv:|\d{4}\.\d{4,5})", q, re.I)
+    ):
         return (
             "nonsense",
             "请输入具体的论文问题（例如某篇文献的核心方法、实验指标数值或两篇论文的对比），我会基于原文证据并附带页码锚点为你解答。",
