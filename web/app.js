@@ -954,9 +954,12 @@ const app = createApp({
     } catch (e) {
       this.hover.on = false;
     }
-    this.initAuth();
-    this.loadInfo();
-    this.loadDocs();
+    this.initAuth().then(() => {
+      if (this.auth.user) {
+        this.loadInfo();
+        this.loadDocs();
+      }
+    });
     this.restoreZooms();
     this.restoreWriteWorkspace();
     this.restoreChatState();
@@ -6556,6 +6559,14 @@ const app = createApp({
         this.auth.user = r.user;
         this.auth.password = "";
         if (this.ann) this.ann.author = r.user.nickname || r.user.username;
+        // 多用户隔离：登录或注册新账号后必须清空上一状态的文献并重新拉取当前账号的专属文献库
+        this.activeDoc = null;
+        this.docs = [];
+        this.selection = [];
+        this.sections = [];
+        this.highlights = [];
+        this.refIndex = {};
+        await Promise.all([this.loadInfo(), this.loadDocs()]);
         this.loadChatRooms();
         this.connectChatWs();
         if (this.activeDocId) this.loadAnnotations(this.activeDocId);
@@ -6586,6 +6597,13 @@ const app = createApp({
       this.auth.user = null;
       this.auth.profilePop = false;
       this.auth.editingNick = false;
+      this.docs = [];
+      this.activeDoc = null;
+      this.selection = [];
+      this.sections = [];
+      this.highlights = [];
+      this.refIndex = {};
+      this.graph = { nodes: [], edges: [], stats: null, clusters: [] };
       ElementPlus.ElMessage.info("已退出登录");
     },
 
@@ -6657,6 +6675,9 @@ const app = createApp({
       if (toLocal) {
         this.localOfflineUi = true;
         this.askRoute = "local";
+        if (this.chat) this.chat.open = false;
+        if (this.disc) this.disc.visible = false;
+        if (this.forward) this.forward.open = false;
         if (this.centerView === "graph") {
           this.centerView = "reader";
           this.onViewChange("reader");

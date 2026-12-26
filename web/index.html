@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=37" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=39" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -1295,7 +1295,7 @@
              title="拖动液态玻璃滑块实时调整对照字号" @lg-zoom="biSetZoom($event.detail)"></div>
         <button type="button" class="zoom-val pfd-pct" title="点击复位 100%" @click="biSetZoom(100)">{{ bi.zoom }}%</button>
       </div>
-      <div v-else-if="centerView === 'graph'" class="pdf-float-dock view-zoom-dock lg-refract-host glass-clear"
+      <div v-else-if="centerView === 'graph'" class="pdf-float-dock view-zoom-dock graph-zoom-dock lg-refract-host glass-clear"
            data-refract="0.65" data-refract-bezel="12" data-refract-blur="8" data-refract-dispersion="0.018" data-refract-magnify="0">
         <span class="vzd-lbl">图谱缩放</span>
         <span class="pfd-sep" aria-hidden="true"></span>
@@ -2772,6 +2772,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=6"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=27"></script>
-<script defer src="/static/app.js?v=136"></script>
+<script defer src="/static/app.js?v=138"></script>
 </body>
 </html>

@@ -2177,3 +2177,122 @@ body {
 :root[data-theme="dark"] .ann-rep-h b, :root[data-theme="dark"] .ann-rep-t { color: #e2ecff !important; }
 :root[data-theme="dark"] .ann-pg-btn { background: rgba(59, 158, 255, 0.20) !important; color: #93c5fd !important; }
 :root[data-theme="dark"] .ann-act { color: #7cc0ff !important; }
+
+/* ---------- 全站视觉终审补齐：扫描件提示条 / 图谱缩放防遮挡 / 暗黑高对比度 ---------- */
+.tl-note {
+  bottom: 66px !important;
+  z-index: 28 !important;
+}
+.view-zoom-dock.graph-zoom-dock {
+  bottom: 64px !important;
+}
+:root[data-theme="dark"] .write-export-bar {
+  background: rgba(20, 29, 48, 0.86) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 8px 24px -10px rgba(0, 0, 0, 0.55) !important;
+}
+:root[data-theme="dark"] .write-export-bar .el-button.is-plain,
+:root[data-theme="dark"] .cap-acts .el-button.is-plain {
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  color: #e8f0ff !important;
+}
+:root[data-theme="dark"] .viz-bar-t {
+  color: #f1f5ff !important;
+}
+:root[data-theme="dark"] .cap-card {
+  background: rgba(18, 26, 44, 0.90) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  border-left-color: #3b9eff !important;
+  color: #e6eefc !important;
+  box-shadow: 0 10px 26px -10px rgba(0, 0, 0, 0.55) !important;
+}
+:root[data-theme="dark"] .cap-head {
+  border-bottom-color: rgba(255, 255, 255, 0.12) !important;
+}
+:root[data-theme="dark"] .cap-title {
+  color: #f4f7ff !important;
+}
+:root[data-theme="dark"] .cap-head small {
+  color: #9fb2d4 !important;
+}
+:root[data-theme="dark"] .cap-block,
+:root[data-theme="dark"] .cap-text,
+:root[data-theme="dark"] .cap-zh,
+:root[data-theme="dark"] .cap-en {
+  color: #e2ecff !important;
+}
+:root[data-theme="dark"] .cap-trend {
+  background: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(52, 211, 153, 0.30) !important;
+  color: #a7f3d0 !important;
+}
+:root[data-theme="dark"] .cap-lang {
+  background: rgba(59, 130, 246, 0.24) !important;
+  color: #93c5fd !important;
+}
+:root[data-theme="dark"] .cap-lang.en {
+  background: rgba(148, 163, 184, 0.20) !important;
+  color: #cbd5e1 !important;
+}
+:root[data-theme="dark"] .graph-float-legend {
+  background: rgba(16, 24, 42, 0.86) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #d6e2f8 !important;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48) !important;
+}
+:root[data-theme="dark"] .graph-float-legend .lg-item,
+:root[data-theme="dark"] .graph-float-legend .graph-stat {
+  color: #cbd8f0 !important;
+}
+:root[data-theme="dark"] .graph-float-legend b {
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .gfl-sep {
+  color: rgba(255, 255, 255, 0.32) !important;
+}
+:root[data-theme="dark"] .graph-insight {
+  color: #c8d6ef !important;
+  border-top-color: rgba(255, 255, 255, 0.12) !important;
+}
+:root[data-theme="dark"] .disc-head .el-button {
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  color: #e6eefc !important;
+}
+:root[data-theme="dark"] .disc-head .el-button:hover {
+  background: rgba(59, 130, 246, 0.26) !important;
+  color: #ffffff !important;
+}
+:root[data-theme="dark"] .rcard-note {
+  background: rgba(59, 130, 246, 0.18) !important;
+  color: #bfdbfe !important;
+}
+:root[data-theme="dark"] .rcard-quote {
+  background: rgba(234, 179, 8, 0.14) !important;
+  border-left-color: #facc15 !important;
+  color: #fef3c7 !important;
+}
+:root[data-theme="dark"] .chat-mention-pop {
+  background: rgba(18, 26, 44, 0.94) !important;
+  border-color: rgba(147, 197, 253, 0.26) !important;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55) !important;
+}
+:root[data-theme="dark"] .cmp-item {
+  background: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #e6eefc !important;
+}
+:root[data-theme="dark"] .cmp-rid {
+  color: #9fb2d4 !important;
+}
+:root[data-theme="dark"] .chat-reply-bar {
+  background: rgba(59, 130, 246, 0.18) !important;
+  border-color: rgba(147, 197, 253, 0.28) !important;
+  color: #dbeafe !important;
+}
+:root[data-theme="dark"] .chat-attach-btn {
+  background: rgba(255, 255, 255, 0.10) !important;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  color: #e2ecff !important;
+}
