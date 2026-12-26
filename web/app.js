@@ -1226,11 +1226,18 @@ const app = createApp({
       }
     },
 
-    openFromDisc(it) {
+    async openFromDisc(it) {
       this.disc.visible = false;
-      const d = this.docs.find((x) => x.id === it.doc_id);
+      let d = this.docs.find((x) => x.id === it.doc_id);
+      if (!d && it.doc_id) {
+        try {
+          await fetch(`/api/documents/${encodeURIComponent(it.doc_id)}/save-to-library`, { method: "POST" });
+        } catch (_) {}
+        await this.loadDocs();
+        d = this.docs.find((x) => x.id === it.doc_id);
+      }
       if (d) this.openDoc(d);
-      else this.loadDocs();
+      else await this.loadDocs();
     },
 
     openArxiv(url) {

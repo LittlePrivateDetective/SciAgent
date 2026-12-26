@@ -260,7 +260,7 @@ def import_paper(db: Session, arxiv_id: str, title: str = "", *, force: bool = F
     return res
 
 
-def create_job(arxiv_ids: list[str], titles: dict[str, str] | None = None) -> str:
+def create_job(arxiv_ids: list[str], titles: dict[str, str] | None = None, *, user_id: str = "") -> str:
     """只建任务、立刻返回 id；真正下载由后台任务逐个跑。
 
     单篇入库 10–30 秒，8 篇串行要 3 分钟——同步返回必然超时。
@@ -269,7 +269,7 @@ def create_job(arxiv_ids: list[str], titles: dict[str, str] | None = None) -> st
     job_id = uuid.uuid4().hex[:12]
     queue = [a for a in dict.fromkeys(arxiv_ids or []) if a][:20]
     _JOBS[job_id] = {
-        "id": job_id, "queue": queue, "titles": titles or {},
+        "id": job_id, "queue": queue, "titles": titles or {}, "user_id": user_id or "",
         "total": len(queue), "done": 0, "ok": 0, "failed": 0,
         "current": "", "items": [], "state": "running",
         "started_at": datetime.now().isoformat(timespec="seconds"),
@@ -279,18 +279,30 @@ def create_job(arxiv_ids: list[str], titles: dict[str, str] | None = None) -> st
 
 def run_job(job_id: str) -> None:
     """后台执行批量下载。必须自己开 session：请求的 db 在响应结束时已关闭。"""
+    from app.db.models import UserDocument
     from app.db.session import session_scope
 
     job = _JOBS.get(job_id)
     if not job:
         return
     titles: dict[str, str] = job.get("titles") or {}
+    user_id: str = job.get("user_id") or ""
     db = session_scope()
     try:
         for aid in job.get("queue") or []:
             job["current"] = titles.get(aid) or aid
             try:
                 r = import_paper(db, aid, titles.get(aid, ""))
+                did = r.get("doc_id") or (r.get("document") or {}).get("id") or ""
+                if user_id and did:
+                    exists_link = db.scalar(
+                        select(UserDocument.id).where(UserDocument.user_id == user_id, UserDocument.doc_id == did)
+                    )
+                    if not exists_link:
+                        db.add(UserDocument(user_id=user_id, doc_id=did))
+                        db.commit()
+                    if r.get("stage") == "exists":
+                        r = {**r, "ok": True, "stage": "added"}
             except Exception as exc:  # noqa: BLE001 单篇失败不能拖垮整批
                 r = {"ok": False, "stage": "exception", "error": str(exc)[:160]}
             job["items"].append({

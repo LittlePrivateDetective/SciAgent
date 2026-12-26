@@ -2553,15 +2553,19 @@ class DiscoverFeedbackIn(BaseModel):
     user_id: str = ""
 
 
-def _mark_in_library(db: Session, items: list[dict]) -> list[dict]:
+def _mark_in_library(db: Session, items: list[dict], user: User | None = None) -> list[dict]:
     """标出「库里已有」：用户最怕的是点了下载才发现重复。
 
     必须走 library_index 归一化：arXiv 返回 `1706.03762`，库里存 `1706.03762v1`，
     直接比字符串会得出"库里没有"的错误结论（实测就是这样漏标的）。
+    登录用户按个人文献库隔离判定，避免别的账号已下载导致误标。
     """
     idx = discover_mod.library_index(db)
+    allowed = set(_user_doc_ids(db, user.id)) if user is not None else None
     for it in items:
         d = idx.get(discover_mod._base_id(it.get("arxiv_id") or ""))
+        if d is not None and allowed is not None and d.id not in allowed:
+            d = None
         it["in_library"] = bool(d)
         it["doc_id"] = d.id if d else ""
     return items
@@ -2569,7 +2573,8 @@ def _mark_in_library(db: Session, items: list[dict]) -> list[dict]:
 
 @router.get("/discover/search")
 def discover_search(q: str = Query(..., min_length=2), max: int = Query(8, ge=1, le=20),
-                    db: Session = Depends(get_db)):
+                    db: Session = Depends(get_db),
+                    user: User | None = Depends(get_optional_user)):
     """按标题/关键词在 arXiv 检索候选论文。
 
     纯标题走 `ti:`，多词短语走 `all:"..."`（词组匹配），都不中再退化到 `all:词`。
@@ -2593,7 +2598,7 @@ def discover_search(q: str = Query(..., min_length=2), max: int = Query(8, ge=1,
         if got:
             items = got
             break
-    _mark_in_library(db, items)
+    _mark_in_library(db, items, user=user)
     payload = {"q": q, "items": items, "source": "arxiv.org",
                "ms": int((time.time() - t0) * 1000)}
     if items:
@@ -2608,9 +2613,22 @@ def discover_search(q: str = Query(..., min_length=2), max: int = Query(8, ge=1,
 
 
 @router.post("/discover/import")
-def discover_import(body: DiscoverImportIn, db: Session = Depends(get_db)):
-    """下载一篇并走完整入库（解析 → 去重 → 切块 → 向量化 → 章节树 → 引用图）。"""
-    return discover_mod.import_paper(db, body.arxiv_id, body.title, force=body.force)
+def discover_import(body: DiscoverImportIn, db: Session = Depends(get_db),
+                    user: User | None = Depends(get_optional_user)):
+    """下载一篇并走完整入库（解析 → 去重 → 切块 → 向量化 → 章节树 → 引用图），并绑定到当前用户文献库。"""
+    res = discover_mod.import_paper(db, body.arxiv_id, body.title, force=body.force)
+    doc_id = res.get("doc_id") or (res.get("document") or {}).get("id") or ""
+    if user is not None and doc_id:
+        already_mine = doc_id in set(_user_doc_ids(db, user.id))
+        _bind_user_doc(db, user.id, doc_id)
+        if res.get("stage") == "exists" and not already_mine:
+            res = {
+                **res,
+                "ok": True,
+                "stage": "added",
+                "message": f"已加入你的文献库：{res.get('title') or body.title or body.arxiv_id}",
+            }
+    return res
 
 
 @router.get("/discover/references")
@@ -2622,14 +2640,15 @@ def discover_references(doc_id: str = Query(...), limit: int = Query(8, ge=1, le
 
 @router.post("/discover/references/import")
 def discover_import_refs(body: DiscoverRefImportIn, background: BackgroundTasks,
-                         db: Session = Depends(get_db)):
+                         db: Session = Depends(get_db),
+                         user: User | None = Depends(get_optional_user)):
     """批量补全参考文献：分钟级操作，立刻返回 job_id，前端轮询进度。"""
     ids = [a for a in body.arxiv_ids if a]
     if not ids:
         raise HTTPException(400, "没有选择要下载的条目")
     if len(ids) > 20:
         raise HTTPException(400, "一次最多补全 20 篇，请分批")
-    job_id = discover_mod.create_job(ids, body.titles)
+    job_id = discover_mod.create_job(ids, body.titles, user_id=user.id if user else "")
     background.add_task(discover_mod.run_job, job_id)
     return {"ok": True, "job_id": job_id, "total": len(ids)}
 
