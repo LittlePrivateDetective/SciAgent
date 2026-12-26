@@ -209,7 +209,7 @@ void main() {
       this.canvas.className = "lg-nav-gl";
       this.canvas.setAttribute("aria-hidden", "true");
       this.canvas.style.cssText =
-        `position:absolute;left:-${this.pad}px;top:-${this.pad}px;width:calc(100% + ${this.pad * 2}px);height:calc(100% + ${this.pad * 2}px);pointer-events:none;z-index:0;`;
+        `position:absolute;left:-${this.pad}px;top:-${this.pad}px;width:calc(100% + ${this.pad * 2}px);height:calc(100% + ${this.pad * 2}px);pointer-events:none;z-index:0;will-change:transform;contain:paint;`;
       track.insertBefore(this.canvas, track.firstChild);
       this.gl = this.canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
       if (!this.gl) { this.canvas.remove(); return; }
@@ -479,12 +479,13 @@ void main() {
     const canvas = document.createElement("canvas");
     canvas.className = "lg-doc-gl";
     canvas.setAttribute("aria-hidden", "true");
-    canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0;";
+    canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0;will-change:transform;contain:paint;";
     list.insertBefore(canvas, list.firstChild);
 
-    // 真实 SVG 凸透镜层（纯光学弯曲折射背景蓝青渐变，零生硬外框！）
+    // 真实 SVG 凸透镜层（纯光学弯曲折射背景蓝青渐变，GPU 独立合成层，零效果删减！）
     const lens = document.createElement("div");
     lens.className = "lg-doc-lens lg-refract-host glass-clear";
+    lens.style.willChange = "transform";
     lens.setAttribute("aria-hidden", "true");
     lens.setAttribute("data-refract", "1.65");
     lens.setAttribute("data-refract-bezel", "20");
@@ -495,6 +496,14 @@ void main() {
 
     const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
     if (!gl) { canvas.remove(); lens.remove(); return; }
+    canvas.addEventListener("webglcontextlost", (ev) => {
+      ev.preventDefault();
+      if (docListInst && docListInst.canvas === canvas) {
+        cancelAnimationFrame(docListInst.raf);
+        docListInst = null;
+      }
+      list.classList.remove("has-gl-docs");
+    }, false);
     list.classList.add("has-gl-docs");
 
     const { prog, U } = compileProgram(gl, docFsSrc, [
@@ -529,6 +538,7 @@ void main() {
     };
 
     const render = () => {
+      if (!st.gl || st.gl.isContextLost()) return;
       if (!st.w || !st.h) { if (!resizeBox()) return; }
       canvas.style.top = list.scrollTop + "px";
       gl.clearColor(0, 0, 0, 0);
@@ -656,7 +666,11 @@ void main() {
     window.addEventListener("pointercancel", clearDocPress, true);
 
     if (typeof ResizeObserver === "function") {
-      new ResizeObserver(() => requestAnimationFrame(() => { resizeBox(); st.sync(true); })).observe(list);
+      let roRaf = 0;
+      new ResizeObserver(() => {
+        if (roRaf) return;
+        roRaf = requestAnimationFrame(() => { roRaf = 0; resizeBox(); st.sync(true); });
+      }).observe(list);
     }
     st.sync(true);
     docListInst = st;
