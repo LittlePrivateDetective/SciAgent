@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=115" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=30" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=31" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2168,7 +2168,7 @@
           <span class="ann-tip" v-if="auth.user">以 <b>{{ auth.user.nickname || auth.user.username }}</b> 发布 · 划词自动锚定原位坐标</span>
           <el-input v-else v-model="ann.author" size="small" class="ann-author-in" placeholder="署名（如：张师兄 / 导师）"
                     @change="saveAnnAuthor"></el-input>
-          <el-button size="small" type="primary" :loading="ann.saving" :disabled="!activeDoc || !ann.note.trim()"
+          <el-button size="small" type="primary" :loading="ann.saving" :disabled="!activeDoc || (!ann.note.trim() && !ann.quote.trim())"
                      @click="submitAnnotation()">发布批注</el-button>
         </div>
       </div>
@@ -2719,6 +2719,43 @@
     </div>
   </el-dialog>
 
+  <!-- 邀请好友加入研究分组弹窗 -->
+  <el-dialog v-model="chat.inviteOpen" :title="'邀请好友加入「' + (activeChatRoom ? activeChatRoom.name : '') + '」'" width="min(440px, 94vw)" append-to-body>
+    <div class="chat-modal-body">
+      <div v-if="chat.inviteLoading" class="chat-empty-side">正在加载好友列表…</div>
+      <template v-else>
+        <div v-if="!chat.inviteFriends.length" class="chat-empty-side">
+          还没有可邀请的好友，先在左侧点「＋ 加好友」添加好友，或在下方直接输入科研 ID。
+        </div>
+        <div v-else class="gm-list" style="max-height:240px;overflow-y:auto;">
+          <div v-for="fr in chat.inviteFriends" :key="fr.id" class="gm-row">
+            <div class="gm-info">
+              <div class="gm-name">{{ fr.nickname || fr.username }}</div>
+              <div class="gm-rid">{{ fr.research_id }}</div>
+            </div>
+            <div class="gm-acts">
+              <span v-if="fr.in_group" class="gm-dot on">已在分组中</span>
+              <el-button v-else size="small" type="primary" :loading="chat.invitingId === fr.id"
+                         @click="inviteFriendToGroup(fr.research_id, fr.id)">邀请好友加入</el-button>
+            </div>
+          </div>
+        </div>
+      </template>
+      <div class="cm-sec cm-sec-div">
+        <div class="cm-sec-t">或按科研 ID 直接邀请好友</div>
+        <div class="cm-join-row">
+          <el-input v-model.trim="chat.inviteRid" placeholder="输入好友科研 ID（如 SA-7K2M9Q4X）"
+                    @keydown.enter.prevent="inviteFriendToGroup(chat.inviteRid)"></el-input>
+          <el-button size="small" type="primary" :loading="chat.invitingId === 'manual'"
+                     @click="inviteFriendToGroup(chat.inviteRid, 'manual')">邀请好友加入</el-button>
+        </div>
+      </div>
+      <div class="cm-modal-acts">
+        <el-button size="small" plain @click="chat.inviteOpen = false">关闭</el-button>
+      </div>
+    </div>
+  </el-dialog>
+
   <!-- 手机版底部导航：窄屏一次只显示一栏，靠它切换（桌面端由 CSS 隐藏）。
        为什么不做成三栏竖着叠：手机上三栏叠起来要滚三千像素，中间还夹着
        阅读器的横向滚动，实际操作起来比切换更难用。 -->
@@ -2737,6 +2774,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=125"></script>
+<script defer src="/static/app.js?v=126"></script>
 </body>
 </html>

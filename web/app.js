@@ -446,6 +446,11 @@ const app = createApp({
         profileLoading: false,
         profileUser: null,
         profileReq: null,
+        inviteOpen: false,
+        inviteLoading: false,
+        inviteFriends: [],
+        inviteRid: "",
+        invitingId: "",
         groupName: "",
         groupMembers: "",
         joinCode: "",
@@ -4070,7 +4075,10 @@ const app = createApp({
 
     async submitAnnotation(parentId = "") {
       if (!this.activeDocId) return;
-      const note = (parentId ? this.ann.replyText : this.ann.note).trim();
+      let note = (parentId ? this.ann.replyText : this.ann.note).trim();
+      if (!note && !parentId && (this.ann.quote || "").trim()) {
+        note = "【高亮摘录】";
+      }
       if (!note) return;
       if (!parentId && this.ann.visibility === "group" && !this.ann.roomId) {
         ElementPlus.ElMessage.warning("请先选择一个研究分组（或切换为公开 / 仅自己可见）");
@@ -6988,14 +6996,35 @@ const app = createApp({
 
     async promptInviteMember() {
       if (!this.activeChatRoom) return;
+      this.chat.inviteOpen = true;
+      this.chat.inviteLoading = true;
+      this.chat.inviteRid = "";
+      this.chat.inviteFriends = [];
       try {
-        const { value } = await ElementPlus.ElMessageBox.prompt(
-          "输入要拉入分组的研究员科研 ID（如 SA-7K2M9Q4X）：",
-          `邀请成员加入「${this.activeChatRoom.name}」`,
-          { confirmButtonText: "邀请加入", cancelButtonText: "取消" }
-        );
-        const rid = (value || "").trim();
-        if (!rid) return;
+        const [fRes, mRes] = await Promise.all([
+          fetch("/api/chat/friends").then((x) => x.json()).catch(() => ({})),
+          fetch(`/api/chat/groups/${this.activeChatRoom.id}/members`).then((x) => x.json()).catch(() => ({})),
+        ]);
+        const inIds = new Set(((mRes && mRes.members) || []).map((m) => m.user_id));
+        const rawFriends = (fRes && fRes.friends) || [];
+        this.chat.inviteFriends = rawFriends.map((f) => ({
+          ...f,
+          in_group: inIds.has(f.id),
+        }));
+      } finally {
+        this.chat.inviteLoading = false;
+      }
+    },
+
+    async inviteFriendToGroup(ridRaw, btnKey = "") {
+      if (!this.activeChatRoom) return;
+      const rid = (ridRaw || "").trim();
+      if (!rid) {
+        ElementPlus.ElMessage.warning("请选择好友或输入好友科研 ID");
+        return;
+      }
+      this.chat.invitingId = btnKey || rid;
+      try {
         const resp = await fetch(`/api/chat/groups/${this.activeChatRoom.id}/invite`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -7003,12 +7032,19 @@ const app = createApp({
         });
         const r = await resp.json().catch(() => ({}));
         if (!resp.ok || !r.ok) {
-          ElementPlus.ElMessage.error(r.detail || "邀请失败");
+          ElementPlus.ElMessage.error(r.detail || "邀请好友失败");
           return;
         }
+        const hit = (this.chat.inviteFriends || []).find(
+          (f) => f.research_id === rid || f.id === btnKey
+        );
+        if (hit) hit.in_group = true;
+        if (btnKey === "manual") this.chat.inviteRid = "";
         await this.loadChatRooms();
-        ElementPlus.ElMessage.success("已将该研究员拉入分组");
-      } catch (_) {}
+        ElementPlus.ElMessage.success("已邀请好友加入研究分组");
+      } finally {
+        this.chat.invitingId = "";
+      }
     },
 
     async refreshActiveMessagesSilent() {

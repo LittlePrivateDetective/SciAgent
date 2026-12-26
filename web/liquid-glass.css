@@ -1329,6 +1329,7 @@ body {
 .el-drawer .el-button.is-plain,
 .el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
 .el-dialog .el-button.is-plain,
+.el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
 .bi-load-btn, .head-tbtn, .rd-chip, .we-chip, .ver-pill, .ot-ref-chip, .sec-copy-btn, .ver-rollback-btn,
 .chat-act-pill, .cmh-code, .cmh-invite, .rcard-open-btn, .gm-btn, .evid-more-btn {
   border-radius: 999px !important;
@@ -1352,6 +1353,7 @@ body {
 :root[data-theme="dark"] .el-drawer .el-button.is-plain,
 :root[data-theme="dark"] .el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
 :root[data-theme="dark"] .el-dialog .el-button.is-plain,
+:root[data-theme="dark"] .el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
 :root[data-theme="dark"] .bi-load-btn,
 :root[data-theme="dark"] .head-tbtn,
 :root[data-theme="dark"] .rd-chip,
