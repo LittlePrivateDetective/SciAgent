@@ -180,11 +180,31 @@ void main() {
 }`;
 
   const activeNavList = new Set();
+  const activeSwitchSet = new Set();
+  const activeSliderSet = new Set();
+  // Chrome 单标签页硬上限约 16 个 WebGL2 上下文；严格控制在 12 个以内，
+  // 永远优先保住顶栏主导航 (.topbar-nav) / 文献列表 / 弹出流淌画布，绝不触发浏览器强杀！
+  const MAX_DYNAMIC_GL = 12;
+
+  function totalLiveGLContexts() {
+    let n = activeNavList.size + activeSwitchSet.size + activeSliderSet.size;
+    if (docListInst && docListInst.gl && !docListInst.gl.isContextLost()) n++;
+    if (fabInst && fabInst.gl && !fabInst.gl.isContextLost()) n++;
+    if (window.__liquidMorph && window.__liquidMorph.gl && !window.__liquidMorph.gl.isContextLost()) n++;
+    return n;
+  }
+
+  function hasGLBudget(isPinned) {
+    if (isPinned) return true;
+    return totalLiveGLContexts() < MAX_DYNAMIC_GL;
+  }
 
   class NavDropletGL {
     constructor(track) {
       this.track = track;
+      this.isPinned = track.classList.contains("topbar-nav");
       this.pad = 48;
+      this.lost = false;
       this.canvas = document.createElement("canvas");
       this.canvas.className = "lg-nav-gl";
       this.canvas.setAttribute("aria-hidden", "true");
@@ -193,12 +213,23 @@ void main() {
       track.insertBefore(this.canvas, track.firstChild);
       this.gl = this.canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
       if (!this.gl) { this.canvas.remove(); return; }
+      this._onLost = (ev) => {
+        if (ev && ev.preventDefault) ev.preventDefault();
+        this._handleLost();
+      };
+      this.canvas.addEventListener("webglcontextlost", this._onLost, false);
       track.setAttribute("data-lg-nav", "1");
       track.classList.add("has-gl-nav");
-      const { prog, U } = compileProgram(this.gl, navFsSrc, [
-        "uRes", "uDpr", "uSmoothK", "uDisp", "uDark", "uPress", "uMotion", "uBulge", "uBar", "uDrop"
-      ]);
-      this.prog = prog; this.U = U;
+      let compiled;
+      try {
+        compiled = compileProgram(this.gl, navFsSrc, [
+          "uRes", "uDpr", "uSmoothK", "uDisp", "uDark", "uPress", "uMotion", "uBulge", "uBar", "uDrop"
+        ]);
+      } catch (err) {
+        this._handleLost();
+        return;
+      }
+      this.prog = compiled.prog; this.U = compiled.U;
       this.dpr = 1;
       this.curX = 0; this.curW = 0;
       this.tgtX = 0; this.tgtW = 0;
@@ -211,13 +242,34 @@ void main() {
       this.sync(true);
     }
 
+    _handleLost() {
+      this.lost = true;
+      cancelAnimationFrame(this.raf);
+      this.raf = 0;
+      activeNavList.delete(this);
+      if (this.track) navInstances.delete(this.track);
+      this.gl = null;
+      if (this.canvas && this.canvas.parentNode) this.canvas.remove();
+      if (this.track && this.track.isConnected) {
+        this.track.removeAttribute("data-lg-nav");
+        this.track.classList.remove("has-gl-nav");
+      }
+    }
+
     dispose() {
       cancelAnimationFrame(this.raf);
       this.raf = 0;
       activeNavList.delete(this);
+      if (this.canvas && this._onLost) {
+        this.canvas.removeEventListener("webglcontextlost", this._onLost, false);
+      }
       if (this.gl) {
-        const ext = this.gl.getExtension("WEBGL_lose_context");
-        if (ext) ext.loseContext();
+        try {
+          if (!this.gl.isContextLost()) {
+            const ext = this.gl.getExtension("WEBGL_lose_context");
+            if (ext) ext.loseContext();
+          }
+        } catch (_) {}
         this.gl = null;
       }
       if (this.canvas && this.canvas.parentNode) this.canvas.remove();
@@ -233,7 +285,11 @@ void main() {
     }
 
     sync(immediate, targetEl) {
-      if (!this.gl || !this.track.isConnected) return;
+      if (this.lost || !this.gl || this.gl.isContextLost()) {
+        this._handleLost();
+        return;
+      }
+      if (!this.track.isConnected) return;
       if (this.track.getAttribute("data-lg-nav") !== "1") this.track.setAttribute("data-lg-nav", "1");
       const active = targetEl || this.track.querySelector(".on, .is-active");
       if (!active) return;
@@ -295,7 +351,7 @@ void main() {
     }
 
     _render() {
-      if (!this.gl || !this.tw || !this.th) return;
+      if (!this.gl || this.gl.isContextLost() || !this.tw || !this.th) return;
       const gl = this.gl;
       const speed = Math.abs(this.velX);
       const motion = Math.min(1.0, speed / 280);
@@ -608,29 +664,77 @@ void main() {
 
   const navInstances = new WeakMap();
   function pruneHiddenNavs() {
+    // 1. 回收隐藏/移除的次级选项栏（顶栏主导航 .topbar-nav 永不主动卸载！）
     activeNavList.forEach((inst) => {
-      if (!inst.track || !inst.track.isConnected || inst.track.offsetWidth === 0 || inst.track.offsetHeight === 0) {
+      if (inst.isPinned) {
+        if (inst.lost || !inst.gl || inst.gl.isContextLost()) inst._handleLost();
+        return;
+      }
+      if (!inst.track || !inst.track.isConnected || inst.track.offsetWidth === 0 || inst.track.offsetHeight === 0 || inst.lost || !inst.gl || inst.gl.isContextLost()) {
         navInstances.delete(inst.track);
         inst.dispose();
+      }
+    });
+    // 2. 回收隐藏/移除的开关 WebGL2 上下文
+    activeSwitchSet.forEach((sw) => {
+      if (!sw.core || !sw.core.isConnected || sw.core.offsetWidth === 0 || !sw.gl || sw.gl.isContextLost()) {
+        sw.dispose();
+      }
+    });
+    // 3. 回收隐藏/移除的缩放滑块 WebGL2 上下文
+    activeSliderSet.forEach((sl) => {
+      if (!sl.el || !sl.el.isConnected || sl.el.offsetWidth === 0 || !sl.gl || sl.gl.isContextLost()) {
+        sl.dispose();
       }
     });
   }
   function syncTrack(track, immediate) {
     if (!track || !track.isConnected) return;
+    const isPinned = track.classList.contains("topbar-nav");
     // 不可见的选项栏暂不占用 WebGL2 上下文（防止超 16 上下文上限），显示时自动秒挂
     if (track.offsetWidth === 0 || track.offsetHeight === 0) return;
     // 抽屉刚滑入/滑出动画期间延迟挂载，避免首帧编译 WebGL2 拖慢抽屉滑入过渡
     if (track.closest(".el-drawer-fade-enter-active, .el-drawer-fade-leave-active")) return;
     let inst = navInstances.get(track);
+    if (inst && (inst.lost || !inst.gl || inst.gl.isContextLost())) {
+      inst._handleLost();
+      inst = null;
+    }
     if (!inst) {
+      if (!hasGLBudget(isPinned)) return;
       inst = new NavDropletGL(track);
       if (inst.gl) navInstances.set(track, inst);
     }
     if (inst && inst.gl) inst.sync(immediate);
   }
+  let _syncTimer = 0;
+  let _syncRaf = 0;
+  function scheduleSyncAll(immediate) {
+    if (immediate) {
+      cancelAnimationFrame(_syncRaf);
+      clearTimeout(_syncTimer);
+      _syncRaf = 0; _syncTimer = 0;
+      syncAllNavs(true);
+      return;
+    }
+    if (!_syncRaf) {
+      _syncRaf = requestAnimationFrame(() => {
+        _syncRaf = 0;
+        syncAllNavs(false);
+      });
+    }
+    clearTimeout(_syncTimer);
+    _syncTimer = setTimeout(() => { _syncTimer = 0; syncAllNavs(false); }, 180);
+  }
   function syncAllNavs(immediate) {
     pruneHiddenNavs();
+    // 优先保证顶栏主导航最先获得 WebGL2 上下文
+    const topNav = document.querySelector(".topbar-nav");
+    if (topNav) {
+      try { syncTrack(topNav, immediate); } catch (e) { console.error("[lg-nav-top]", e); }
+    }
     document.querySelectorAll(TRACK_SEL).forEach((t) => {
+      if (t === topNav) return;
       try { syncTrack(t, immediate); } catch (e) { console.error("[lg-nav]", e); }
     });
     try { mountDocListDroplet(); } catch (e) { console.error("[lg-docs]", e); }
@@ -773,7 +877,11 @@ void main() {
     if (core.getAttribute("data-lg-sw") !== "1") core.setAttribute("data-lg-sw", "1");
 
     const existing = swInstances.get(core);
-    if (existing) { existing.sync(); return; }
+    if (existing) {
+      if (!existing.gl || existing.gl.isContextLost()) { existing.dispose(); }
+      else { existing.sync(); return; }
+    }
+    if (!hasGLBudget(false)) return;
 
     const canvas = document.createElement("canvas");
     canvas.className = "lg-sw-gl";
@@ -784,9 +892,35 @@ void main() {
     const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
     if (!gl) { canvas.remove(); core.removeAttribute("data-lg-sw"); return; }
 
-    const { prog, U } = compileProgram(gl, switchFsSrc, ["uRes", "uDpr", "uDark", "uDisp", "uPos", "uPress", "uVel"]);
+    let compiled;
+    try {
+      compiled = compileProgram(gl, switchFsSrc, ["uRes", "uDpr", "uDark", "uDisp", "uPos", "uPress", "uVel"]);
+    } catch (_) {
+      canvas.remove(); core.removeAttribute("data-lg-sw"); return;
+    }
+    const { prog, U } = compiled;
     const isOn = () => swEl.classList.contains("is-checked");
-    const st = { pos: isOn() ? 1 : 0, tgt: isOn() ? 1 : 0, vel: 0, press: 0, tgtPress: 0, pulseUntil: 0, raf: 0, lastT: 0 };
+    const st = { core, canvas, gl, pos: isOn() ? 1 : 0, tgt: isOn() ? 1 : 0, vel: 0, press: 0, tgtPress: 0, pulseUntil: 0, raf: 0, lastT: 0 };
+    st.dispose = () => {
+      cancelAnimationFrame(st.raf);
+      st.raf = 0;
+      activeSwitchSet.delete(st);
+      swInstances.delete(core);
+      if (st.mo) { st.mo.disconnect(); st.mo = null; }
+      if (st.gl) {
+        try {
+          if (!st.gl.isContextLost()) {
+            const ext = st.gl.getExtension("WEBGL_lose_context");
+            if (ext) ext.loseContext();
+          }
+        } catch (_) {}
+        st.gl = null;
+      }
+      if (canvas.parentNode) canvas.remove();
+      if (core.isConnected) core.removeAttribute("data-lg-sw");
+    };
+    canvas.addEventListener("webglcontextlost", (ev) => { ev.preventDefault(); st.dispose(); }, false);
+    activeSwitchSet.add(st);
 
     const draw = () => {
       if (!core.isConnected) return;
@@ -842,7 +976,8 @@ void main() {
     swEl.addEventListener("pointercancel", release);
     swEl.addEventListener("pointerleave", () => { if (st.tgtPress) { st.tgtPress = 0; wake(); } });
     swEl.addEventListener("click", () => { st.pulseUntil = performance.now() + 230; requestAnimationFrame(st.sync); });
-    new MutationObserver(() => st.sync()).observe(swEl, { attributes: true, attributeFilter: ["class"] });
+    st.mo = new MutationObserver(() => st.sync());
+    st.mo.observe(swEl, { attributes: true, attributeFilter: ["class"] });
 
     draw();
     swInstances.set(core, st);
@@ -972,9 +1107,10 @@ void main() {
     if (!el || el.offsetWidth === 0) return;
     const prev = zoomSliderMap.get(el);
     if (prev) {
-      prev.syncFromAttr();
-      return;
+      if (!prev.gl || prev.gl.isContextLost()) { prev.dispose(); }
+      else { prev.syncFromAttr(); return; }
     }
+    if (!hasGLBudget(false)) return;
     const canvas = document.createElement("canvas");
     canvas.setAttribute("aria-hidden", "true");
     canvas.style.cssText = "position:absolute;inset:-8px -12px;width:calc(100% + 24px);height:calc(100% + 16px);pointer-events:none;";
@@ -982,14 +1118,39 @@ void main() {
     const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true });
     if (!gl) { canvas.remove(); return; }
 
-    const { prog, U } = compileProgram(gl, sliderFsSrc, ["uRes", "uDpr", "uDark", "uDisp", "uVal", "uPress", "uVel"]);
+    let compiled;
+    try {
+      compiled = compileProgram(gl, sliderFsSrc, ["uRes", "uDpr", "uDark", "uDisp", "uVal", "uPress", "uVel"]);
+    } catch (_) {
+      canvas.remove(); return;
+    }
+    const { prog, U } = compiled;
     const minV = Number(el.dataset.min || 50), maxV = Number(el.dataset.max || 250);
     const stepV = Math.max(1, Number(el.dataset.step || 5));
     const isPdf = el.id === "lgZoomSlider";
     const st = {
-      el, val: 0.25, cur: 0.25, vel: 0, press: 0, tgtPress: 0, drag: false, raf: 0, lastT: 0,
+      el, canvas, gl, val: 0.25, cur: 0.25, vel: 0, press: 0, tgtPress: 0, drag: false, raf: 0, lastT: 0,
       startZoom: 100, pendingPct: 100, previewFrames: [], pctBtn: null,
     };
+    st.dispose = () => {
+      cancelAnimationFrame(st.raf);
+      st.raf = 0;
+      activeSliderSet.delete(st);
+      zoomSliderMap.delete(el);
+      if (st.mo) { st.mo.disconnect(); st.mo = null; }
+      if (st.gl) {
+        try {
+          if (!st.gl.isContextLost()) {
+            const ext = st.gl.getExtension("WEBGL_lose_context");
+            if (ext) ext.loseContext();
+          }
+        } catch (_) {}
+        st.gl = null;
+      }
+      if (canvas.parentNode) canvas.remove();
+    };
+    canvas.addEventListener("webglcontextlost", (ev) => { ev.preventDefault(); st.dispose(); }, false);
+    activeSliderSet.add(st);
 
     const draw = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1106,7 +1267,8 @@ void main() {
     el.addEventListener("pointerup", endDrag);
     el.addEventListener("pointercancel", endDrag);
 
-    new MutationObserver(() => { if (!st.drag) st.syncFromAttr(); }).observe(el, { attributes: true, attributeFilter: ["data-val"] });
+    st.mo = new MutationObserver(() => { if (!st.drag) st.syncFromAttr(); });
+    st.mo.observe(el, { attributes: true, attributeFilter: ["data-val"] });
     st.syncFromAttr();
     zoomSliderMap.set(el, st);
   }
@@ -1818,7 +1980,11 @@ void main() {
       const nav = e.target && e.target.closest ? e.target.closest(TRACK_SEL) : null;
       if (nav && nav.offsetWidth > 0) {
         let inst = navInstances.get(nav);
-        if (!inst) {
+        if (inst && (inst.lost || !inst.gl || inst.gl.isContextLost())) {
+          inst._handleLost();
+          inst = null;
+        }
+        if (!inst && hasGLBudget(nav.classList.contains("topbar-nav"))) {
           inst = new NavDropletGL(nav);
           if (inst.gl) navInstances.set(nav, inst);
         }
@@ -1839,10 +2005,18 @@ void main() {
       const nav = e.target && e.target.closest ? e.target.closest(TRACK_SEL) : null;
       if (nav) {
         const btn = e.target.closest(ITEM_SEL);
-        const inst = navInstances.get(nav);
+        let inst = navInstances.get(nav);
+        if (inst && (inst.lost || !inst.gl || inst.gl.isContextLost())) {
+          inst._handleLost();
+          inst = null;
+        }
+        if (!inst && hasGLBudget(nav.classList.contains("topbar-nav"))) {
+          inst = new NavDropletGL(nav);
+          if (inst.gl) navInstances.set(nav, inst);
+        }
         if (inst && inst.gl) inst.sync(false, btn || null);
-        // 切换视图/子标签后，新出现的 .el-radio-group 自动补挂液态水滴
-        setTimeout(() => syncAllNavs(false), 60);
+        // 统一节流调度，避免连续点击顶栏时叠加多次 WebGL2 上下文重建造成卡顿
+        scheduleSyncAll(false);
         scheduleRefractRefresh(420);
       }
     });
@@ -2032,9 +2206,7 @@ void main() {
         }
       }
       if (navDirty) {
-        requestAnimationFrame(() => syncAllNavs(false));
-        // 若抽屉或弹窗正在滑入，动画结束后再补一次挂载，确保抽屉内选项卡 100% 挂上液态水滴
-        setTimeout(() => syncAllNavs(false), 360);
+        scheduleSyncAll(false);
       }
       if (docDirty) requestAnimationFrame(() => { if (docListInst) docListInst.sync(false); else mountDocListDroplet(); });
       if (refractDirty) scheduleRefractRefresh();
