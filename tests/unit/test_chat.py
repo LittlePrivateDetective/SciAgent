@@ -167,9 +167,12 @@ def test_chat_recall_group_manage_and_remove_friend(client: TestClient):
 
     # 非本人不能撤回
     assert client.delete(f"/api/chat/messages/{mid}", headers=h_b).status_code == 403
-    # 本人撤回成功
+    # 本人撤回成功（保留 recalled 留痕消息）
     assert client.delete(f"/api/chat/messages/{mid}", headers=h_a).status_code == 200
-    assert client.get(f"/api/chat/rooms/{dm_id}/messages", headers=h_a).json()["messages"] == []
+    after = client.get(f"/api/chat/rooms/{dm_id}/messages", headers=h_a).json()["messages"]
+    assert len(after) == 1
+    assert after[0]["msg_type"] == "recalled"
+    assert after[0]["content"] == ""
 
     # 建群 -> 拉人 -> 查成员 -> 群主改名 -> 成员退群 -> 群主解散群
     grp = client.post("/api/chat/groups", json={"name": "旧群名"}, headers=h_a).json()["room"]
