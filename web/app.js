@@ -7130,6 +7130,14 @@ const app = createApp({
         msg_type: cm.msg_type,
         preview,
       };
+      this.$nextTick(() => {
+        const inp = this.$refs.chatInput;
+        if (inp && typeof inp.focus === "function") inp.focus();
+        const stream = this.$refs.chatStreamEl;
+        if (stream && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120) {
+          stream.scrollTop = stream.scrollHeight;
+        }
+      });
     },
 
     scrollToChatMessage(msgId) {

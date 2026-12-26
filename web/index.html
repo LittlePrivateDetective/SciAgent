@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=33" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=34" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2440,7 +2440,6 @@
                   </div>
                   <div class="rcard-foot">
                     <button type="button" class="rcard-open-btn" @click="continueAskFromCard(cm)">带入问答继续追问 →</button>
-                    <button type="button" class="rcard-open-btn" @click="reForwardChatMessage(cm)">转发给其他群</button>
                   </div>
                 </div>
 
@@ -2523,7 +2522,7 @@
               <span v-if="chat.uploading">…</span>
               <svg v-else viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 7.4l-5.6 5.6a3.4 3.4 0 0 1-4.8-4.8l5.8-5.8a2.2 2.2 0 1 1 3.1 3.1L6 11.2a1.1 1.1 0 0 1-1.5-1.5l5.2-5.2"/></svg>
             </button>
-            <el-input v-model="chat.draft" size="small" placeholder="输入讨论消息（群聊敲 @ 可选人，支持 Ctrl+V 粘贴截图），Enter 发送…"
+            <el-input ref="chatInput" v-model="chat.draft" size="small" placeholder="输入讨论消息（群聊敲 @ 可选人，支持 Ctrl+V 粘贴截图），Enter 发送…"
                       @input="onChatDraftInput" @paste="onChatPaste" @keydown.enter.prevent="sendChatText"></el-input>
             <el-button size="small" type="primary" :loading="chat.sending" @click="sendChatText">发送</el-button>
           </footer>
@@ -2775,6 +2774,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=6"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=27"></script>
-<script defer src="/static/app.js?v=131"></script>
+<script defer src="/static/app.js?v=132"></script>
 </body>
 </html>
