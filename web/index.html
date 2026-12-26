@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=35" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=36" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2387,7 +2387,6 @@
                   </span>
                   <button type="button" class="cm-recall-btn" @click="startReplyMessage(cm)">回复</button>
                   <button v-if="cm.msg_type !== 'text'" type="button" class="cm-recall-btn" @click="reForwardChatMessage(cm)">转发</button>
-                  <button v-if="auth.user && cm.sender_id === auth.user.id && cm.msg_type === 'text'" type="button" class="cm-recall-btn" @click="editChatMessage(cm)">编辑</button>
                   <button v-if="auth.user && cm.sender_id === auth.user.id && canRecallMessage(cm)" type="button" class="cm-recall-btn" @click="recallChatMessage(cm)">撤回</button>
                 </div>
 
@@ -2398,10 +2397,9 @@
                   <span class="crq-txt">{{ cm.payload.reply_to.preview }}</span>
                 </div>
 
-                <!-- 1. 纯文本消息（支持 @提及 高亮 + 已编辑标记） -->
+                <!-- 1. 纯文本消息（支持 @提及 高亮） -->
                 <div v-if="cm.msg_type === 'text'" class="cm-text-bub">
                   <span v-html="renderChatTextHtml(cm.content)"></span>
-                  <span v-if="cm.payload && cm.payload.edited" class="cm-edited-tag">(已编辑)</span>
                 </div>
 
                 <!-- 2. AI 问答富卡片（含正文 + 检索文献完整清单 + 一键下载 PDF） -->

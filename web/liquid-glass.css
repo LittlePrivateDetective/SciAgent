@@ -671,8 +671,19 @@ body {
   -webkit-backdrop-filter: blur(28px) saturate(195%);
 }
 .panel.right > .panel-head,
+.panel.right > .qa-scope-bar,
 .panel.right > .chat-list,
 .panel.right > .chat-lock-bar { position: relative; z-index: 2; }
+.panel.right > .qa-scope-bar {
+  z-index: 3;
+  background: rgba(255, 255, 255, 0.12) !important;
+  border-bottom: 0.5px solid var(--lg-sep) !important;
+  padding: 6px 12px !important;
+}
+:root[data-theme="dark"] .panel.right > .qa-scope-bar {
+  background: rgba(255, 255, 255, 0.035) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
 .panel.right > .panel-head.qa-head {
   height: 46px !important; min-height: 46px !important;
   flex-wrap: nowrap !important; padding: 0 10px !important; gap: 6px !important;
