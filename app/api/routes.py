@@ -41,7 +41,48 @@ from app.db.models import (
     Task,
     Translation,
     TrashEntry,
+    User,
+    UserDocument,
 )
+from app.api.auth import get_current_user_optional
+
+
+def _user_doc_ids(db: Session, user_id: str) -> list[str]:
+    return list(
+        db.scalars(
+            select(UserDocument.doc_id)
+            .where(UserDocument.user_id == user_id)
+            .order_by(UserDocument.created_at.desc())
+        ).all()
+    )
+
+
+def _bind_user_doc(db: Session, user_id: str, doc_id: str) -> None:
+    if not user_id or not doc_id:
+        return
+    exists = db.scalar(
+        select(UserDocument.id).where(UserDocument.user_id == user_id, UserDocument.doc_id == doc_id)
+    )
+    if not exists:
+        db.add(UserDocument(user_id=user_id, doc_id=doc_id))
+        db.commit()
+
+
+def _unlink_or_delete_doc(db: Session, user: User | None, doc_id: str, actor: str, reason: str) -> bool:
+    """登录用户删除时仅从个人文献库移除；仅当无人引用该 PDF 时才移入全局回收站，保证多用户互不影响。"""
+    if user is None:
+        return delete_document(db, doc_id, actor=actor, reason=reason)
+    link = db.scalar(
+        select(UserDocument).where(UserDocument.user_id == user.id, UserDocument.doc_id == doc_id)
+    )
+    if link is None:
+        return False
+    db.delete(link)
+    db.commit()
+    still_used = db.scalar(select(func.count(UserDocument.id)).where(UserDocument.doc_id == doc_id)) or 0
+    if still_used == 0:
+        delete_document(db, doc_id, actor=actor or user.username, reason=reason)
+    return True
 from app.db.session import get_db
 from app.parse.ocr import ocr_available
 from app.rag import budget
@@ -242,7 +283,15 @@ def system_ai_telemetry():
 
 
 @router.get("/system/info")
-def system_info(db: Session = Depends(get_db)):
+def system_info(
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
+    doc_cnt = (
+        db.scalar(select(func.count(UserDocument.id)).where(UserDocument.user_id == user.id)) or 0
+        if user is not None
+        else db.scalar(select(func.count(Document.id))) or 0
+    )
     return {
         "ok": True,
         "llm": gateway.describe(),
@@ -277,7 +326,7 @@ def system_info(db: Session = Depends(get_db)):
         # 那里没有 Ollama 也没有本地向量，开关只会一直灰着——藏起来比解释便宜。
         "expose_offline": bool(settings.expose_offline_switch),
         "counts": {
-            "documents": db.scalar(select(func.count(Document.id))) or 0,
+            "documents": doc_cnt,
             "chunks": db.scalar(select(func.count(Chunk.id))) or 0,
             "tasks": db.scalar(select(func.count(Task.id))) or 0,
             "lessons": db.scalar(select(func.count(Lesson.id))) or 0,
@@ -382,6 +431,7 @@ def upload_document(
     force: bool = Form(False),
     replace_doc_id: str | None = Form(None),
     db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
 ):
     filename = _decode_filename(file.filename or "")
     if not filename.lower().endswith(".pdf"):
@@ -408,10 +458,35 @@ def upload_document(
     if not result.get("ok") and result.get("stage") in {"parse", "chunk"}:
         raise HTTPException(400, result.get("error") or "PDF 解析失败，请检查文件")
     if not result.get("ok") and result.get("stage") == "duplicate":
+        # 多用户隔离场景：若该 PDF 仅存在于他人库中、当前用户库里还没有，则直接归入当前用户个人库
+        dup_existing = result.get("existing") or {}
+        dup_id = dup_existing.get("id") or ""
+        if user is not None and dup_id:
+            already_mine = db.scalar(
+                select(UserDocument.id).where(UserDocument.user_id == user.id, UserDocument.doc_id == dup_id)
+            )
+            if not already_mine:
+                _bind_user_doc(db, user.id, dup_id)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                doc_obj = db.get(Document, dup_id)
+                return {
+                    "ok": True,
+                    "stage": "done",
+                    "reused": True,
+                    "doc": doc_obj.to_dict() if doc_obj else dup_existing,
+                }
         pending_id = uuid.uuid4().hex[:10]
         PENDING[pending_id] = {"path": path, "name": filename}
         result["pending_id"] = pending_id
         return JSONResponse(result, status_code=200)
+
+    if user is not None and result.get("ok"):
+        new_doc_id = (result.get("doc") or {}).get("id") or ""
+        if new_doc_id:
+            _bind_user_doc(db, user.id, new_doc_id)
 
     return result
 
@@ -473,7 +548,11 @@ class BatchDeleteIn(BaseModel):
 
 
 @router.post("/documents/batch-delete")
-def batch_remove_documents(body: BatchDeleteIn, db: Session = Depends(get_db)):
+def batch_remove_documents(
+    body: BatchDeleteIn,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     """批量删除 → 逐篇进回收站（可恢复）+ 审计，返回逐篇结果。
 
     为什么不复用前端循环调单删接口：38 篇会变成 38 次网络往返 + 38 次独立事务，
@@ -493,7 +572,7 @@ def batch_remove_documents(body: BatchDeleteIn, db: Session = Depends(get_db)):
     failed: list[dict] = []
     for doc_id in ids:
         try:
-            if delete_document(db, doc_id, actor="ui", reason=body.reason or "batch_delete"):
+            if _unlink_or_delete_doc(db, user, doc_id, actor="ui", reason=body.reason or "batch_delete"):
                 done.append(doc_id)
             else:
                 failed.append({"id": doc_id, "error": "文档不存在"})
@@ -514,8 +593,19 @@ def batch_remove_documents(body: BatchDeleteIn, db: Session = Depends(get_db)):
 
 
 @router.get("/documents")
-def list_documents(db: Session = Depends(get_db)):
-    docs = list(db.scalars(select(Document).order_by(Document.created_at.desc())).all())
+def list_documents(
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
+    if user is not None:
+        my_ids = _user_doc_ids(db, user.id)
+        docs = (
+            list(db.scalars(select(Document).where(Document.id.in_(my_ids)).order_by(Document.created_at.desc())).all())
+            if my_ids
+            else []
+        )
+    else:
+        docs = list(db.scalars(select(Document).order_by(Document.created_at.desc())).all())
     out = []
     for d in docs:
         item = d.to_dict()
@@ -533,12 +623,18 @@ def get_document(doc_id: str, db: Session = Depends(get_db)):
 
 
 @router.delete("/documents/{doc_id}")
-def remove_document(doc_id: str, request: Request, actor: str = "ui", reason: str = "",
-                    db: Session = Depends(get_db)):
-    """删除 → 回收站（可恢复）+ 审计。源文件永远保留在磁盘。"""
-    if not delete_document(db, doc_id, actor=actor, reason=reason or "api_delete"):
+def remove_document(
+    doc_id: str,
+    request: Request,
+    actor: str = "ui",
+    reason: str = "",
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
+    """删除 → 仅移除当前用户的文献归属；无人引用时才移入全局回收站。"""
+    if not _unlink_or_delete_doc(db, user, doc_id, actor=actor, reason=reason or "api_delete"):
         raise HTTPException(404, "文档不存在")
-    return {"ok": True, "trash": True, "message": "已移入回收站，可用 /api/documents/{id}/restore 恢复"}
+    return {"ok": True, "trash": True, "message": "已从当前账号文献库移除（不影响其他账号）"}
 
 
 _SEC_BBOX_CACHE: dict[tuple, list[dict]] = {}
@@ -1358,7 +1454,11 @@ class ChatIn(BaseModel):
 
 
 @router.post("/chat")
-def chat(body: ChatIn, db: Session = Depends(get_db)):
+def chat(
+    body: ChatIn,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     raw_q = body.question.strip()
     if not raw_q:
         raise HTTPException(400, "问题不能为空")
@@ -1373,6 +1473,15 @@ def chat(body: ChatIn, db: Session = Depends(get_db)):
             "meta": {"thinking": False, "model": None, "cache": "off", "intent": g_kind},
         }
     q, _ = agent_nodes.rewrite_followup(raw_q, body.history, body.doc_ids)
+    if not body.doc_ids and user is not None:
+        my_ids = _user_doc_ids(db, user.id)
+        if not my_ids:
+            return {
+                "answer": "当前账号文献库还是空的，请先上传 PDF 或从好友转发的文献卡片下载后上传。",
+                "evidence": [],
+                "verify": {},
+            }
+        body.doc_ids = my_ids
     if not body.doc_ids:
         # 未指定文献 → 全库检索。这里保持 None 而不是铺开成 id 列表：
         # 检索层靠"没给范围"来判定能不能用分词/BM25 缓存，铺开之后每次都重算一遍，
@@ -2024,7 +2133,11 @@ def _author_fact(question: str, doc_ids) -> str | None:
 
 
 @router.post("/chat/stream")
-def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
+def chat_stream(
+    body: StreamIn,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     """SSE：先推真实的检索/校验思考事件，再逐 token 推答案。
 
     与 /api/chat 不冲突：这里不套 JSON 包裹，模型每产出一个 delta 就发一个
@@ -2044,6 +2157,10 @@ def chat_stream(body: StreamIn, db: Session = Depends(get_db)):
         return StreamingResponse(_guard_stream(), media_type="text/event-stream")
     # 多轮追问指代消解：将“它的复杂度是多少”等追问先还原为完整检索问句
     q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history, body.doc_ids)
+    if not body.doc_ids and user is not None:
+        my_ids = _user_doc_ids(db, user.id)
+        if my_ids:
+            body.doc_ids = my_ids
     # 问题里点名了某篇论文的标题，就把范围收窄到那一篇。
     # 不锁的话，范围选「全部文献」问「Attention 的第 6 作者是谁」，会在 39 篇里
     # 检索并让模型自己数序号——实测把第 6 位答成第 4 位 Jakob Uszkoreit，
