@@ -52,8 +52,18 @@ def _grade(info: dict | None) -> tuple[str, list[str]]:
     return level, reasons
 
 
-def collect_reproducibility(db: Session, max_docs: int = 8, online: bool = True) -> dict:
-    docs = list(db.scalars(select(Document)).all())
+def collect_reproducibility(
+    db: Session, max_docs: int = 8, online: bool = True, doc_ids: list[str] | None = None
+) -> dict:
+    stmt = select(Document)
+    if doc_ids is not None:
+        if not doc_ids:
+            return {
+                "items": [],
+                "stats": {"documents_scanned": 0, "with_public_code": 0, "high": 0, "degraded": 0},
+            }
+        stmt = stmt.where(Document.id.in_(doc_ids))
+    docs = list(db.scalars(stmt).all())
     found: list[dict] = []
     for d in docs:
         chunks = db.scalars(

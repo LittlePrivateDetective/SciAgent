@@ -171,12 +171,12 @@ def build_graph(db: Session, *, force: bool = False, doc_ids: list[str] | None =
     就成了一句空话。
     """
     docs = list(db.scalars(select(Document)).all())
-    if doc_ids:
+    if doc_ids is not None:
         keep = set(doc_ids)
         docs = [d for d in docs if d.id in keep]
     cites = list(db.scalars(select(Citation)).all())
     scope = ",".join(sorted(d.id for d in docs))
-    key = f"{len(docs)}:{len(cites)}:{sum(d.page_count or 0 for d in docs)}:{scope if doc_ids else ''}"
+    key = f"{len(docs)}:{len(cites)}:{sum(d.page_count or 0 for d in docs)}:{scope if doc_ids is not None else ''}"
 
     with _LOCK:
         if not force and _CACHE["key"] == key and time.time() - _CACHE["ts"] < TTL:

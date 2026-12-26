@@ -760,14 +760,26 @@ def reembed_all(batch_size: int = 48) -> dict:
 _LAST_RESCAN: dict = {}
 
 
-def rescan_library() -> dict:
+def rescan_library(user_id: str = "") -> dict:
     """把 data/pdf 下的官方测试集批量入库（首次启动/演示前一键灌库）。
 
     判重跳过的文件单独留一份明细：界面上"39 篇"和"库里 36 篇"对不上，
     用户只会以为导入坏了。明细里带上"与哪篇重复"，一眼就知道是扫描件和
     版本同族被挡住了，而不是丢了论文。
     """
+    from app.db.models import UserDocument
     from app.db.session import SessionLocal
+
+    def _bind(db: Session, doc_id: str) -> None:
+        if not user_id or not doc_id:
+            return
+        if not db.scalar(
+            select(UserDocument.id).where(
+                UserDocument.user_id == user_id, UserDocument.doc_id == doc_id
+            )
+        ):
+            db.add(UserDocument(user_id=user_id, doc_id=doc_id))
+            db.commit()
 
     pdfs = sorted(settings.pdf_dir.glob("*.pdf"))
     stats = {"total": len(pdfs), "ok": 0, "dup": 0, "failed": 0,
@@ -777,15 +789,18 @@ def rescan_library() -> dict:
         with SessionLocal() as db:
             exist = db.scalar(select(Document).where(Document.filename == p.name))
             if exist:
+                _bind(db, exist.id)
                 stats["details"].append({"file": p.name, "status": "exists"})
                 continue
             r = ingest(db, p, p.name)
             if r.get("ok"):
+                _bind(db, (r.get("doc") or {}).get("id", ""))
                 stats["ok"] += 1
                 stats["details"].append({"file": p.name, "status": "ok", "chunks": r["chunks"]})
             elif r.get("stage") == "duplicate":
                 stats["dup"] += 1
                 same = (r.get("duplicates") or [{}])[0]
+                _bind(db, same.get("doc_id", ""))
                 stats["duplicates"].append({
                     "file": p.name,
                     "same_as": same.get("title") or same.get("filename") or "",

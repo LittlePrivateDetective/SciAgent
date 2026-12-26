@@ -282,6 +282,18 @@ _FW_TTL = 3600.0
 
 
 def collect_future_work(db: Session, max_items: int = 60, doc_ids: list[str] | None = None) -> dict:
+    if doc_ids is not None and len(doc_ids) == 0:
+        return {
+            "items": [],
+            "stats": {
+                "documents_scanned": 0,
+                "total_extracted": 0,
+                "active": 0,
+                "addressed": 0,
+                "latest_year": None,
+            },
+            "year_range": [],
+        }
     scope_ids = tuple(sorted(set(x for x in (doc_ids or []) if x)))
     key = (db.scalar(select(func.count()).select_from(Document)),
            db.scalar(select(func.count()).select_from(Chunk)),

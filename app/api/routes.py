@@ -459,25 +459,43 @@ def upload_document(
         raise HTTPException(400, result.get("error") or "PDF 解析失败，请检查文件")
     if not result.get("ok") and result.get("stage") == "duplicate":
         # 多用户隔离场景：若该 PDF 仅存在于他人库中、当前用户库里还没有，则直接归入当前用户个人库
-        dup_existing = result.get("existing") or {}
-        dup_id = dup_existing.get("id") or ""
-        if user is not None and dup_id:
-            already_mine = db.scalar(
-                select(UserDocument.id).where(UserDocument.user_id == user.id, UserDocument.doc_id == dup_id)
-            )
-            if not already_mine:
-                _bind_user_doc(db, user.id, dup_id)
+        dups = result.get("duplicates") or []
+        if user is not None and dups:
+            my_doc_set = set(_user_doc_ids(db, user.id))
+            mine_dups = [d for d in dups if d.get("doc_id") in my_doc_set]
+            if not mine_dups:
+                top_dup = dups[0]
+                dup_id = top_dup.get("doc_id") or ""
+                same_content = top_dup.get("reason") == "正文完全一致" or (
+                    (top_dup.get("filename") or "") == filename
+                )
+                if dup_id and same_content:
+                    _bind_user_doc(db, user.id, dup_id)
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    doc_obj = db.get(Document, dup_id)
+                    return {
+                        "ok": True,
+                        "stage": "done",
+                        "reused": True,
+                        "doc": doc_obj.to_dict() if doc_obj else top_dup,
+                    }
+                # 不同版本且当前用户库中原本无该文献 -> 直接独立入库并绑定给当前用户
+                if not guard.acquire_upload(timeout=5.0):
+                    raise HTTPException(429, "正在解析另一份文献（约 10–40 秒），请稍后再传。")
                 try:
-                    path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-                doc_obj = db.get(Document, dup_id)
-                return {
-                    "ok": True,
-                    "stage": "done",
-                    "reused": True,
-                    "doc": doc_obj.to_dict() if doc_obj else dup_existing,
-                }
+                    result = ingest(db, path, filename, force=True)
+                finally:
+                    guard.release_upload()
+                if result.get("ok"):
+                    new_doc_id = (result.get("doc") or {}).get("id") or ""
+                    if new_doc_id:
+                        _bind_user_doc(db, user.id, new_doc_id)
+                return result
+            # 当前用户库中确实已有重复：仅保留当前用户自己的候选，不暴露他人文献
+            result["duplicates"] = mine_dups
         pending_id = uuid.uuid4().hex[:10]
         PENDING[pending_id] = {"path": path, "name": filename}
         result["pending_id"] = pending_id
@@ -498,7 +516,11 @@ class DupResolve(BaseModel):
 
 
 @router.post("/documents/resolve")
-def resolve_duplicate(body: DupResolve, db: Session = Depends(get_db)):
+def resolve_duplicate(
+    body: DupResolve,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     item = PENDING.get(body.pending_id)
     if not item:
         raise HTTPException(404, "待处理的上传已过期，请重新上传")
@@ -513,8 +535,30 @@ def resolve_duplicate(body: DupResolve, db: Session = Depends(get_db)):
         return {"ok": True, "action": "keep_old", "message": "已保留库中版本，新文件未入库"}
 
     replace_id = body.target_doc_id if body.action == "keep_new" else None
+    if user is not None and replace_id:
+        # 多用户共享保护：若其他账号也在引用旧文档，则仅解绑当前账号并独立入库新版本，不误删他人文献
+        other_owners = db.scalar(
+            select(func.count(UserDocument.id)).where(
+                UserDocument.doc_id == replace_id,
+                UserDocument.user_id != user.id,
+            )
+        ) or 0
+        db.execute(
+            delete(UserDocument).where(
+                UserDocument.user_id == user.id,
+                UserDocument.doc_id == replace_id,
+            )
+        )
+        db.commit()
+        if other_owners > 0:
+            replace_id = None
+
     result = ingest(db, path, item["name"], force=True, replace_doc_id=replace_id)
     PENDING.pop(body.pending_id, None)
+    if user is not None and result.get("ok"):
+        new_doc_id = (result.get("doc") or {}).get("id") or ""
+        if new_doc_id:
+            _bind_user_doc(db, user.id, new_doc_id)
     return result
 
 
@@ -1495,6 +1539,8 @@ def chat(
             "meta": {"thinking": False, "model": None, "cache": "off", "intent": g_kind},
         }
     q, _ = agent_nodes.rewrite_followup(raw_q, body.history, body.doc_ids)
+    explicit_scope = bool(body.doc_ids)
+    my_ids: list[str] | None = None
     if not body.doc_ids and user is not None:
         my_ids = _user_doc_ids(db, user.id)
         if not my_ids:
@@ -1519,14 +1565,18 @@ def chat(
     # 否则缓存键按「全库」算，同一问题换个范围会命中另一条错答案。
     # 用户显式只选了 1 篇时，不做图谱邻居扩展（尊重用户范围）
     user_locked_single = len(body.doc_ids or []) == 1
-    if not body.doc_ids:
+    if not explicit_scope:
         st: dict = {"goal": q, "doc_ids": []}
         try:
             agent_nodes._lock_doc_by_title(st)
         except Exception:  # noqa: BLE001
             st = {}
         if st.get("doc_ids"):
-            body.doc_ids = list(st["doc_ids"])
+            locked = list(st["doc_ids"])
+            if my_ids is not None:
+                locked = [d for d in locked if d in set(my_ids)]
+            if locked:
+                body.doc_ids = locked
     lib_n = db.scalar(select(func.count()).select_from(Document)) or 0
     # 范围与点名的文献冲突时直接说明，不检索、不问模型
     conflict_msg = _scope_conflict_msg(q, body.doc_ids, db)
@@ -1622,9 +1672,12 @@ def citation_graph(db: Session = Depends(get_db),
                    doc_ids: str | None = Query(
                        None,
                        description="逗号分隔的文献 id；只在这些文献之间建图。不传=全库",
-                   )):
+                   ),
+                   user: User | None = Depends(get_current_user_optional)):
     """引用图谱 + 图算法（PageRank / 介数中心性 / 社区发现），识别基石与桥接论文。"""
     ids = [x.strip() for x in (doc_ids or "").split(",") if x.strip()] or None
+    if ids is None and user is not None:
+        ids = _user_doc_ids(db, user.id)
     return build_citation_graph(db, force=refresh, doc_ids=ids)
 
 
@@ -1648,9 +1701,16 @@ SURVEY_PROMPT = """你是学术综述作者。下面是文献库中按引用影�
 
 
 @router.post("/graph/survey")
-def graph_survey(req: SurveyRequest, db: Session = Depends(get_db)):
+def graph_survey(
+    req: SurveyRequest,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
     """基于图谱影响力排序，自动生成带引用的领域综述（严格同步图谱子图筛选）。"""
-    g = build_citation_graph(db, doc_ids=req.doc_ids or None)
+    scope_ids = req.doc_ids or None
+    if scope_ids is None and user is not None:
+        scope_ids = _user_doc_ids(db, user.id)
+    g = build_citation_graph(db, doc_ids=scope_ids)
     nodes = g.get("nodes") or []
     if not nodes:
         raise HTTPException(status_code=400, detail="文献库为空，先导入文献")
@@ -1720,14 +1780,19 @@ def graph_survey(req: SurveyRequest, db: Session = Depends(get_db)):
 
 # ---------------- 批量导入 ----------------
 @router.post("/library/rescan")
-def rescan(background: BackgroundTasks, sync: bool = Query(False, description="true=同步执行，便于命令行调试")):
+def rescan(
+    background: BackgroundTasks,
+    sync: bool = Query(False, description="true=同步执行，便于命令行调试"),
+    user: User | None = Depends(get_current_user_optional),
+):
     """把 data/pdf 里的官方测试集批量入库。数据量大时走后台任务。"""
+    uid = user.id if user is not None else ""
     if sync:
-        return rescan_library()
+        return rescan_library(user_id=uid)
 
     def job() -> None:
         try:
-            stats = rescan_library()
+            stats = rescan_library(user_id=uid)
             log.info("批量导入完成：%s", json.dumps(stats, ensure_ascii=False)[:500])
         except Exception:  # noqa: BLE001
             log.exception("批量导入失败")
@@ -1754,8 +1819,16 @@ def rescan_last():
 
 # ==================================================================== 回收站 / 审计（P0 数据安全）
 @router.post("/documents/{doc_id}/restore")
-def restore_doc(doc_id: str, actor: str = "ui", db: Session = Depends(get_db)):
-    return restore_document(db, doc_id, actor=actor)
+def restore_doc(
+    doc_id: str,
+    actor: str = "ui",
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
+    res = restore_document(db, doc_id, actor=actor or (user.username if user else "ui"))
+    if user is not None and res.get("ok") and res.get("doc_id"):
+        _bind_user_doc(db, user.id, res["doc_id"])
+    return res
 
 
 @router.delete("/documents/trash/{doc_id}")
@@ -1849,15 +1922,20 @@ def future_work(
     limit: int = Query(60, ge=1, le=200),
     doc_ids: str | None = Query(None, description="可选：逗号分隔的文献 id，与图谱子图筛选同步"),
     db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
 ):
     ids = [x.strip() for x in (doc_ids or "").split(",") if x.strip()] or None
+    if ids is None and user is not None:
+        ids = _user_doc_ids(db, user.id)
     return collect_future_work(db, max_items=limit, doc_ids=ids)
 
 
 @router.get("/research/reproducibility")
 def reproducibility(max_docs: int = Query(8, ge=1, le=20), online: bool = True,
-                    db: Session = Depends(get_db)):
-    return collect_reproducibility(db, max_docs=max_docs, online=online)
+                    db: Session = Depends(get_db),
+                    user: User | None = Depends(get_current_user_optional)):
+    ids = _user_doc_ids(db, user.id) if user is not None else None
+    return collect_reproducibility(db, max_docs=max_docs, online=online, doc_ids=ids)
 
 
 class WriteIn(BaseModel):
@@ -1877,7 +1955,9 @@ def write_outline(
     doc_ids = body.doc_ids or None
     if not doc_ids and user is not None:
         my_ids = _user_doc_ids(db, user.id)
-        doc_ids = my_ids or None
+        if not my_ids:
+            raise HTTPException(400, "当前账号文献库为空，请先上传论文后再生成论文框架")
+        doc_ids = my_ids
     max_avail = len(doc_ids) if doc_ids else (db.scalar(select(func.count(Document.id))) or 6)
     eff_k = max_avail if body.top_k == 0 else min(body.top_k, max(max_avail, 1))
     return generate_outline(db, body.idea, doc_ids, top_k=eff_k, lang=body.lang)
@@ -2091,6 +2171,10 @@ def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
     ids = [str(i) for i in (doc_ids or []) if i]
     if len(ids) != 1:
         return None
+    # 问题明确在查当前论文内部“引用的 / 参考文献 / References”时，被引文献标题可能恰巧也在库里
+    # （例如选着 Attention 问其引用的 Layer Normalization 参考文献），绝不是范围冲突。
+    if re.search(r"参考文献|引用(?:了|的)|引文|references?\b|bibliography|\bcited\b", question or "", re.I):
+        return None
     st: dict = {"goal": question, "doc_ids": []}
     try:
         agent_nodes._lock_doc_by_title(st)
@@ -2101,13 +2185,23 @@ def _scope_conflict_msg(question: str, doc_ids, db) -> str | None:
     if not missing:
         return None
     try:
-        want_list = [
-            (db.get(Document, mid).title or "").strip()
-            for mid in missing[:3]
-            if db.get(Document, mid)
-        ]
-        want_list = [w for w in want_list if w]
-        have = (db.get(Document, ids[0]).title or "").strip()
+        cur_doc = db.get(Document, ids[0])
+        have = (cur_doc.title or "").strip() if cur_doc else ""
+        have_norm = re.sub(r"\W+", "", have.lower())
+        have_fam = (cur_doc.family_key or "").strip() if cur_doc else ""
+        want_list = []
+        for mid in missing[:3]:
+            mdoc = db.get(Document, mid)
+            if not mdoc:
+                continue
+            mt = (mdoc.title or "").strip()
+            # 同篇论文的不同版本或扫描件副本（标题/同族一致）不算范围冲突
+            if have_fam and (mdoc.family_key or "").strip() == have_fam:
+                continue
+            if have_norm and re.sub(r"\W+", "", mt.lower()) == have_norm:
+                continue
+            if mt:
+                want_list.append(mt)
     except Exception:  # noqa: BLE001
         return None
     if not want_list or not have:
@@ -2183,16 +2277,23 @@ def chat_stream(
     if guard is not None:
         g_kind, g_reply = guard
         def _guard_stream():
-            yield f"event: thinking\ndata: {json.dumps({'stage': 'guard', 'state': 'done', 'text': '已由入口安全/对话门控直出（免检索）'}, ensure_ascii=False)}\n\n"
-            yield f"event: token\ndata: {json.dumps({'delta': g_reply}, ensure_ascii=False)}\n\n"
-            yield f"event: done\ndata: {json.dumps({'answer': g_reply, 'raw_answer': g_reply, 'evidence': [], 'verify': {'total': 0, 'valid': 0, 'invalid': 0, 'rate': 0.0, 'cleaned': g_reply}, 'citations': [], 'deterministic': True, 'latency_ms': 0, 'meta': {'thinking': False, 'model': None, 'cache': 'off', 'intent': g_kind}}, ensure_ascii=False)}\n\n"
+            yield "data: " + json.dumps({"event": "thinking", "stage": "guard", "state": "done", "text": "已由入口安全/对话门控直出（免检索）"}, ensure_ascii=False) + "\n\n"
+            yield "data: " + json.dumps({"event": "token", "text": g_reply}, ensure_ascii=False) + "\n\n"
+            yield "data: " + json.dumps({"event": "done", "answer": g_reply, "raw_answer": g_reply, "evidence": [], "verify": {"total": 0, "valid": 0, "invalid": 0, "rate": 0.0, "cleaned": g_reply}, "citations": [], "deterministic": True, "latency_ms": 0, "meta": {"thinking": False, "model": None, "cache": "off", "intent": g_kind}}, ensure_ascii=False) + "\n\n"
         return StreamingResponse(_guard_stream(), media_type="text/event-stream")
     # 多轮追问指代消解：将“它的复杂度是多少”等追问先还原为完整检索问句
     q, was_rewritten = agent_nodes.rewrite_followup(q_raw, body.history, body.doc_ids)
+    explicit_scope = bool(body.doc_ids)
+    my_ids: list[str] | None = None
     if not body.doc_ids and user is not None:
         my_ids = _user_doc_ids(db, user.id)
-        if my_ids:
-            body.doc_ids = my_ids
+        if not my_ids:
+            empty_reply = "当前账号文献库还是空的，请先上传 PDF 或从好友转发的文献卡片下载后上传。"
+            def _empty_stream():
+                yield "data: " + json.dumps({"event": "token", "text": empty_reply}, ensure_ascii=False) + "\n\n"
+                yield "data: " + json.dumps({"event": "done", "answer": empty_reply, "raw_answer": empty_reply, "evidence": [], "verify": {}, "citations": [], "latency_ms": 0}, ensure_ascii=False) + "\n\n"
+            return StreamingResponse(_empty_stream(), media_type="text/event-stream")
+        body.doc_ids = my_ids
     # 问题里点名了某篇论文的标题，就把范围收窄到那一篇。
     # 不锁的话，范围选「全部文献」问「Attention 的第 6 作者是谁」，会在 39 篇里
     # 检索并让模型自己数序号——实测把第 6 位答成第 4 位 Jakob Uszkoreit，
@@ -2200,14 +2301,18 @@ def chat_stream(
     # 流式这边一直没有，于是同一个问题两条路径给出两个答案。
     # 用户显式只选了 1 篇时，不做图谱邻居扩展（尊重用户范围）
     user_locked_single = len(body.doc_ids or []) == 1
-    if not body.doc_ids:
+    if not explicit_scope:
         st: dict = {"goal": q, "doc_ids": []}
         try:
             agent_nodes._lock_doc_by_title(st)
         except Exception:  # noqa: BLE001 锁定失败就按全库走，不该因此 500
             st = {}
         if st.get("doc_ids"):
-            body.doc_ids = list(st["doc_ids"])
+            locked = list(st["doc_ids"])
+            if my_ids is not None:
+                locked = [d for d in locked if d in set(my_ids)]
+            if locked:
+                body.doc_ids = locked
     # None = 全库（与上面的 /chat 同理：给 None 才能命中分词缓存）
     doc_ids = body.doc_ids or None
     # 范围与问题点名的文献冲突时，先算好提示文案（要用到 db，放在生成器外）

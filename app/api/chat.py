@@ -363,15 +363,29 @@ async def add_friend(
 
 @chat_router.get("/api/chat/friends")
 def list_friends(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    fids = list(
-        db.scalars(select(Friendship.friend_id).where(Friendship.user_id == user.id)).all()
+    rows = list(
+        db.scalars(
+            select(Friendship).where(
+                Friendship.user_id == user.id,
+                Friendship.status == "accepted",
+            )
+        ).all()
     )
-    if not fids:
+    if not rows:
         return {"ok": True, "friends": []}
+    remark_map = {r.friend_id: (r.remark or "") for r in rows}
+    fids = [r.friend_id for r in rows]
     users = list(db.scalars(select(User).where(User.id.in_(fids))).all())
     return {
         "ok": True,
-        "friends": [{**u.to_public(), "online": ws_manager.is_online(u.id)} for u in users],
+        "friends": [
+            {
+                **u.to_public(),
+                "online": ws_manager.is_online(u.id),
+                "remark": remark_map.get(u.id, ""),
+            }
+            for u in users
+        ],
     }
 
 
