@@ -518,6 +518,22 @@ def _check_constraint(text: str, cons: dict | None, lang: str) -> tuple[bool, in
     return n >= cons["limit"], n, lbl
 
 
+def _parse_step_count(instruction: str) -> int | None:
+    """识别“改成 50 步 / 列出 12 条 / 分为 10 个阶段”等数量要求，用于动态扩容 max_tokens 与校验。"""
+    m = re.search(r"(\d{1,3})\s*(?:个)?\s*(?:步|步骤|阶段|条|点|项|小节|模块|steps?|stages?|items?)", (instruction or "").lower())
+    if not m:
+        return None
+    n = int(m.group(1))
+    return n if 2 <= n <= 120 else None
+
+
+def _count_numbered_steps(text: str) -> int:
+    """粗略统计正文中的编号步骤数（1. / 第X步 / 第X阶段）。"""
+    s = text or ""
+    hits_num = re.findall(r"(?:^|[\n；;])\s*(?:\d{1,3}[\.\、\)\s]|步骤\s*\d+|第\s*[一二三四五六七八九十百\d]+\s*(?:步|阶段|点|条))", s)
+    return len(hits_num)
+
+
 def _hard_trim_zh(text: str, limit: int) -> str:
     """兜底：多轮 LLM 压缩仍超字数上限时，按句末边界无损截断，绝不把 379 字冒充 150 字以内。"""
     s = (text or "").strip()
@@ -645,10 +661,21 @@ def refine_outline(
                 "如果同时要求写多个要点/贡献，必须用极简短语合并表达，绝不能因为列要点而超字数！"
             )
         other_ctx = "\n".join(f"- {k}: {cur_by_key.get(k, '')[:220]}" for k in _SECTIONS if k != target_key)
+        req_steps = _parse_step_count(instruction)
+        step_rule = ""
+        # 按步骤数动态扩容 max_tokens，彻底防止“50 步”在 1800 token 处截断导致 JSON 解析失败
+        dyn_max_tokens = 2400 if not req_steps else min(8000, max(2400, req_steps * 140))
+        if req_steps and req_steps >= 10:
+            per_step = "35 字以内" if req_steps >= 30 else "55 字以内"
+            step_rule = (
+                f"\n【数量硬约束】必须完整输出恰好 {req_steps} 条编号步骤（从 1. 到 {req_steps}.，用换行分隔），"
+                f"不得合并省略、不得只写前几步。为避免输出超长截断，请保持每步高度凝练（每步约 {per_step}），"
+                "每步直陈核心实验、指标与消融。"
+            )
         sys_msg = (
             f"你是学术论文写作润色助手。请仅按用户指令重写 `{sec_label}` 这一章节（语言：{lang_rule}）。\n"
             f"硬性规则：引用只能使用【可用文献清单】中的 [1]..[{max(valid) if valid else 1}] 编号，"
-            f"严禁编造文献或未提供指标；{length_rule}\n只输出 JSON："
+            f"严禁编造文献或未提供指标；{length_rule}{step_rule}\n只输出 JSON："
             f'{{"{target_key}": "修订后的该章节正文"}}'
         )
         user_msg = (
@@ -659,13 +686,44 @@ def refine_outline(
         try:
             obj = gateway.chat_json(
                 [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
-                temperature=0.25, max_tokens=1800, model=settings.write_model, thinking=False,
+                temperature=0.25, max_tokens=dyn_max_tokens, model=settings.write_model, thinking=False,
             )
         except LLMError as exc:
             return {"ok": False, "error": f"局部精修调用失败：{exc}"}
         revised = str(obj.get(target_key) or obj.get("text") or obj.get("answer") or "").strip()
+        # 大步数（如 50 步）首次 JSON 仍可能截断或返回空串，自动切紧凑单行模式重试一次
+        if not revised and req_steps and req_steps >= 10:
+            compact_msg = (
+                f"请直接输出 `{sec_label}` 的 {req_steps} 步紧凑列表（不要输出 JSON、不要多余开场白）。\n"
+                f"格式要求：每行一条 `1. 实验｜指标｜消融`（总计必须恰好 {req_steps} 行，每行 ≤ 40 字），"
+                f"引用仅限 [1]..[{max(valid) if valid else 1}]。\n"
+                f"论文标题：{title}\n修改指令：{instruction}"
+            )
+            try:
+                res_raw = gateway.chat(
+                    [{"role": "system", "content": f"你是严谨的科研写作助手。语言：{lang_rule}。"},
+                     {"role": "user", "content": compact_msg}],
+                    temperature=0.2, max_tokens=min(8000, max(3600, req_steps * 120)),
+                    model=settings.write_model, thinking=False,
+                )
+                revised = (res_raw.text or "").strip()
+                retries_used += 1
+            except LLMError:
+                pass
         if not revised:
-            return {"ok": False, "error": "模型未返回有效修订内容，请重试"}
+            return {"ok": False, "error": "模型输出过长被截断或未返回有效内容，建议减少单次步骤数（如 15–30 步）后重试"}
+        if not cons and req_steps:
+            actual_steps = _count_numbered_steps(revised)
+            constraint_info = {
+                "section": target_key,
+                "kind": "steps",
+                "target": req_steps,
+                "unit": "步",
+                "before_len": _count_numbered_steps(cur_txt),
+                "after_len": actual_steps,
+                "satisfied": actual_steps >= req_steps,
+                "retries": retries_used,
+            }
 
         # 硬校验 + 自动二次压缩（最多 2 轮），彻底杜绝“要求 150 字却输出 379 字”
         if cons:

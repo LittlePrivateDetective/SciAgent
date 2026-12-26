@@ -4773,8 +4773,8 @@ const app = createApp({
             this.$nextTick(() => this.renderOutlineMindmap());
           }
           if (cons && cons.target) {
-            const tag = cons.kind === "max" ? `≤${cons.target}` : `≥${cons.target}`;
-            const msg = `精修完成：${cons.before_len} → ${cons.after_len} ${cons.unit}（约束 ${tag}${cons.unit}，${cons.satisfied ? "已达标" : "已尽力压缩"}）`;
+            const tag = cons.kind === "steps" ? `目标 ${cons.target}` : (cons.kind === "max" ? `≤${cons.target}` : `≥${cons.target}`);
+            const msg = `精修完成：${cons.before_len} → ${cons.after_len} ${cons.unit}（${tag}${cons.unit}，${cons.satisfied ? "已达标" : "未完全达标，可分批或精简描述重试"}）`;
             if (cons.satisfied) ElementPlus.ElMessage.success(msg);
             else ElementPlus.ElMessage.warning(msg);
           } else if (!changedKeys.length) {
