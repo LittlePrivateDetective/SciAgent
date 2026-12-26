@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=36" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=37" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2504,6 +2504,9 @@
           <div v-if="chat.mentionOpen && filteredMentionMembers.length" class="chat-mention-pop">
             <button v-for="m in filteredMentionMembers" :key="m.id || m.user_id" type="button"
                     class="cmp-item" @click="pickMentionMember(m)">
+              <span class="cmp-av" :style="{ background: m.avatar_color || '#2563eb' }">
+                {{ ((m.nickname || m.display_name || m.username) || 'U').slice(0, 1).toUpperCase() }}
+              </span>
               <span class="cmp-name">{{ m.nickname || m.display_name || m.username }}</span>
               <span class="cmp-rid">{{ m.research_id }}</span>
             </button>
@@ -2769,6 +2772,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=6"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=27"></script>
-<script defer src="/static/app.js?v=133"></script>
+<script defer src="/static/app.js?v=134"></script>
 </body>
 </html>

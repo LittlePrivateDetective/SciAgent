@@ -913,10 +913,18 @@ const app = createApp({
       if (!rm || rm.kind !== "group") return [];
       const meId = this.auth.user && this.auth.user.id;
       const q = (this.chat.mentionQuery || "").toLowerCase();
-      return (rm.members || []).filter((m) => {
+      const map = new Map();
+      for (const m of (rm.members || [])) {
+        if (m && m.id) map.set(m.id, m);
+      }
+      for (const m of (this.chat.members || [])) {
+        const key = m && (m.id || m.user_id);
+        if (key && !map.has(key)) map.set(key, { ...m, id: key });
+      }
+      return Array.from(map.values()).filter((m) => {
         if (m.id === meId) return false;
         if (!q) return true;
-        return ((m.nickname || m.username || "") + " " + (m.research_id || "")).toLowerCase().includes(q);
+        return ((m.nickname || m.display_name || m.username || "") + " " + (m.research_id || "")).toLowerCase().includes(q);
       });
     },
   },
@@ -6794,8 +6802,20 @@ const app = createApp({
     async selectChatRoom(rm) {
       if (!rm) return;
       this.chat.activeRoomId = rm.id;
+      this.chat.mentionOpen = false;
+      this.chat.mentionQuery = "";
+      this.chat.members = Array.isArray(rm.members) ? rm.members : [];
       this.chat.loadingMsgs = true;
       this._refreshGlass();
+      if (rm.kind === "group") {
+        fetch(`/api/chat/groups/${rm.id}/members`).then((x) => x.json()).then((mr) => {
+          if (mr && mr.ok && Array.isArray(mr.members) && this.chat.activeRoomId === rm.id) {
+            this.chat.members = mr.members;
+            const cur = this.chat.rooms.find((r) => r.id === rm.id);
+            if (cur) cur.members = mr.members;
+          }
+        }).catch(() => {});
+      }
       try {
         const r = await fetch(`/api/chat/rooms/${rm.id}/messages`).then((x) => x.json());
         if (r && r.ok) {
@@ -7190,10 +7210,20 @@ const app = createApp({
         this.chat.mentionOpen = false;
         return;
       }
-      const m = s.match(/@([^\s@]{0,20})$/);
+      const m = s.match(/[@＠]([^\s@＠]{0,20})$/);
       if (m) {
         this.chat.mentionOpen = true;
         this.chat.mentionQuery = m[1] || "";
+        if (!this.filteredMentionMembers.length) {
+          const rid = this.activeChatRoom.id;
+          fetch(`/api/chat/groups/${rid}/members`).then((x) => x.json()).then((mr) => {
+            if (mr && mr.ok && Array.isArray(mr.members) && this.chat.activeRoomId === rid) {
+              this.chat.members = mr.members;
+              const cur = this.chat.rooms.find((r) => r.id === rid);
+              if (cur) cur.members = mr.members;
+            }
+          }).catch(() => {});
+        }
       } else {
         this.chat.mentionOpen = false;
         this.chat.mentionQuery = "";
@@ -7203,9 +7233,13 @@ const app = createApp({
     pickMentionMember(m) {
       const name = (m && (m.nickname || m.display_name || m.username)) || "";
       if (!name) return;
-      this.chat.draft = String(this.chat.draft || "").replace(/@([^\s@]{0,20})$/, `@${name} `);
+      this.chat.draft = String(this.chat.draft || "").replace(/[@＠]([^\s@＠]{0,20})$/, `@${name} `);
       this.chat.mentionOpen = false;
       this.chat.mentionQuery = "";
+      this.$nextTick(() => {
+        const inp = this.$refs.chatInput;
+        if (inp && typeof inp.focus === "function") inp.focus();
+      });
     },
 
     async onChatFileChange(ev) {

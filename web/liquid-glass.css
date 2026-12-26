@@ -1372,6 +1372,12 @@ body {
 :root[data-theme="dark"] .el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
 :root[data-theme="dark"] .el-dialog .el-button.is-plain,
 :root[data-theme="dark"] .el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link),
+:root[data-theme="dark"] .chat-act-pill,
+:root[data-theme="dark"] .cmh-code,
+:root[data-theme="dark"] .cmh-invite,
+:root[data-theme="dark"] .rcard-open-btn,
+:root[data-theme="dark"] .gm-btn,
+:root[data-theme="dark"] .evid-more-btn,
 :root[data-theme="dark"] .bi-load-btn,
 :root[data-theme="dark"] .head-tbtn,
 :root[data-theme="dark"] .rd-chip,
@@ -1389,6 +1395,111 @@ body {
     inset 0 1.5px 2px rgba(255, 255, 255, 0.32),
     inset 0 -1.5px 3px rgba(0, 0, 0, 0.24) !important;
 }
+/* 全站液态水晶按钮统一悬停与按压弹性动态效果（浅色 / 深色双适配） */
+.panel .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+.panel .el-button.is-plain:hover:not(:disabled),
+.viz-acts .el-button.is-text:hover:not(:disabled),
+.graph-head-acts .el-button.is-text:hover:not(:disabled),
+.el-drawer .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+.el-drawer .el-button.is-plain:hover:not(:disabled),
+.el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+.el-dialog .el-button.is-plain:hover:not(:disabled),
+.el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+.bi-load-btn:hover:not(:disabled), .head-tbtn:hover:not(:disabled), .rd-chip:hover:not(:disabled),
+.we-chip:hover:not(:disabled), .ver-pill:hover:not(:disabled), .ot-ref-chip:hover:not(:disabled),
+.sec-copy-btn:hover:not(:disabled), .ver-rollback-btn:hover:not(:disabled),
+.chat-act-pill:hover:not(:disabled), .cmh-code:hover:not(:disabled), .cmh-invite:hover:not(:disabled),
+.rcard-open-btn:hover:not(:disabled), .gm-btn:hover:not(:disabled), .evid-more-btn:hover:not(:disabled),
+.cmp-item:hover:not(:disabled) {
+  transform: translateY(-1.5px) scale(1.03) !important;
+  color: #0b5ed7 !important;
+  background:
+    radial-gradient(125% 100% at 50% 6%, rgba(255, 255, 255, 1.0) 0%, rgba(224, 240, 255, 0.78) 60%, rgba(196, 224, 255, 0.56) 100%) !important;
+  box-shadow:
+    0 9px 22px -6px rgba(10, 96, 230, 0.24),
+    0 0 0 0.75px rgba(255, 255, 255, 0.98),
+    inset 0 2px 3px rgba(255, 255, 255, 1.0),
+    inset 0 -1.5px 4px rgba(56, 130, 246, 0.20) !important;
+}
+.panel .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):active:not(:disabled),
+.panel .el-button.is-plain:active:not(:disabled),
+.viz-acts .el-button.is-text:active:not(:disabled),
+.graph-head-acts .el-button.is-text:active:not(:disabled),
+.el-drawer .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):active:not(:disabled),
+.el-drawer .el-button.is-plain:active:not(:disabled),
+.el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):active:not(:disabled),
+.el-dialog .el-button.is-plain:active:not(:disabled),
+.el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):active:not(:disabled),
+.bi-load-btn:active:not(:disabled), .head-tbtn:active:not(:disabled), .rd-chip:active:not(:disabled),
+.we-chip:active:not(:disabled), .ver-pill:active:not(:disabled), .ot-ref-chip:active:not(:disabled),
+.sec-copy-btn:active:not(:disabled), .ver-rollback-btn:active:not(:disabled),
+.chat-act-pill:active:not(:disabled), .cmh-code:active:not(:disabled), .cmh-invite:active:not(:disabled),
+.rcard-open-btn:active:not(:disabled), .gm-btn:active:not(:disabled), .evid-more-btn:active:not(:disabled),
+.cmp-item:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.94) !important;
+  box-shadow:
+    0 2px 8px -2px rgba(15, 39, 86, 0.22),
+    0 0 0 0.75px rgba(255, 255, 255, 0.90),
+    inset 0 2px 5px rgba(15, 39, 86, 0.14) !important;
+}
+.cmh-invite.danger:hover:not(:disabled) {
+  color: #dc2626 !important;
+  background: radial-gradient(125% 100% at 50% 6%, rgba(255, 245, 245, 1.0) 0%, rgba(254, 226, 226, 0.85) 100%) !important;
+  box-shadow: 0 8px 20px -6px rgba(220, 38, 38, 0.28), 0 0 0 0.75px rgba(252, 165, 165, 0.75), inset 0 1.5px 2px rgba(255, 255, 255, 0.95) !important;
+}
+:root[data-theme="dark"] .panel .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+:root[data-theme="dark"] .panel .el-button.is-plain:hover:not(:disabled),
+:root[data-theme="dark"] .el-drawer .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+:root[data-theme="dark"] .el-drawer .el-button.is-plain:hover:not(:disabled),
+:root[data-theme="dark"] .el-dialog .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+:root[data-theme="dark"] .el-dialog .el-button.is-plain:hover:not(:disabled),
+:root[data-theme="dark"] .el-message-box .el-button:not(.el-button--primary):not(.el-button--danger):not(.is-text):not(.is-link):hover:not(:disabled),
+:root[data-theme="dark"] .bi-load-btn:hover:not(:disabled),
+:root[data-theme="dark"] .head-tbtn:hover:not(:disabled),
+:root[data-theme="dark"] .rd-chip:hover:not(:disabled),
+:root[data-theme="dark"] .we-chip:hover:not(:disabled),
+:root[data-theme="dark"] .ver-pill:hover:not(:disabled),
+:root[data-theme="dark"] .ot-ref-chip:hover:not(:disabled),
+:root[data-theme="dark"] .sec-copy-btn:hover:not(:disabled),
+:root[data-theme="dark"] .ver-rollback-btn:hover:not(:disabled),
+:root[data-theme="dark"] .chat-act-pill:hover:not(:disabled),
+:root[data-theme="dark"] .cmh-code:hover:not(:disabled),
+:root[data-theme="dark"] .cmh-invite:hover:not(:disabled),
+:root[data-theme="dark"] .rcard-open-btn:hover:not(:disabled),
+:root[data-theme="dark"] .gm-btn:hover:not(:disabled),
+:root[data-theme="dark"] .evid-more-btn:hover:not(:disabled),
+:root[data-theme="dark"] .cmp-item:hover:not(:disabled) {
+  color: #ffffff !important;
+  background:
+    radial-gradient(120% 95% at 50% 6%, rgba(96, 165, 250, 0.38) 0%, rgba(59, 130, 246, 0.24) 64%, rgba(30, 58, 138, 0.28) 100%) !important;
+  box-shadow:
+    0 9px 22px -5px rgba(10, 120, 255, 0.38),
+    0 0 0 0.75px rgba(147, 197, 253, 0.55),
+    inset 0 1.5px 2px rgba(255, 255, 255, 0.45) !important;
+}
+/* 轻量文字/胶囊操作按钮统一补齐过渡动画（下载 PDF、撤回、回复、批注操作等） */
+.rcard-dl-btn, .rcard-ev-toggle, .cm-recall-btn, .ann-act, .sess-icon-btn, .sess-icon-new, .more-btn, .qa-collapse-btn, .cf-pill {
+  transition: transform 0.16s var(--spring-bounce), box-shadow 0.18s ease, background 0.18s ease, color 0.16s ease !important;
+}
+.rcard-dl-btn:hover, .sess-icon-btn:hover, .sess-icon-new:hover:not(:disabled), .more-btn:hover, .qa-collapse-btn:hover {
+  transform: translateY(-1px) scale(1.04);
+}
+.rcard-dl-btn:active, .rcard-ev-toggle:active, .cm-recall-btn:active, .ann-act:active,
+.sess-icon-btn:active, .sess-icon-new:active:not(:disabled), .more-btn:active, .qa-collapse-btn:active, .cf-pill:active {
+  transform: scale(0.93);
+}
+.chat-mention-pop {
+  flex-shrink: 0; position: relative; z-index: 4;
+  max-height: 168px; overflow-y: auto;
+  margin: 6px 12px 0; padding: 8px 10px; border-radius: 14px;
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px) saturate(180%);
+  -webkit-backdrop-filter: blur(18px) saturate(180%);
+  border: 0.75px solid rgba(59, 130, 246, 0.25);
+  box-shadow: 0 10px 26px -8px rgba(15, 39, 86, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.cmp-av { width: 18px; height: 18px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 /* 暗黑模式下代码面板与顶栏（架构图/数据图表代码区）确保深色底+高对比按钮，彻底消除白字白底 */
 :root[data-theme="dark"] .viz-pane {
   background: rgba(18, 25, 42, 0.92) !important;
