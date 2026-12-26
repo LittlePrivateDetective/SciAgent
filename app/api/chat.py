@@ -885,6 +885,62 @@ class FriendRequestIn(BaseModel):
     research_id: str = Field(..., min_length=2, max_length=64)
 
 
+@chat_router.get("/api/chat/users/lookup")
+def lookup_user_profile(
+    q: str = Query(..., min_length=1, max_length=64),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """按科研 ID、用户名或 user_id 查找用户并返回主页公开信息与当前关系状态。"""
+    key = (q or "").strip()
+    target = db.get(User, key) or _find_user_by_ident(db, key)
+    if not target:
+        raise HTTPException(404, "未找到该科研 ID 或用户名")
+
+    friend_cnt = db.scalar(
+        select(func.count(Friendship.id)).where(
+            Friendship.user_id == target.id, Friendship.status == "accepted"
+        )
+    ) or 0
+    group_cnt = db.scalar(
+        select(func.count(ChatMember.id))
+        .join(ChatRoom, ChatRoom.id == ChatMember.room_id)
+        .where(ChatMember.user_id == target.id, ChatRoom.kind == "group")
+    ) or 0
+
+    relation = "none"
+    incoming_req_id = None
+    if target.id == user.id:
+        relation = "self"
+    else:
+        out_f = db.scalar(
+            select(Friendship).where(Friendship.user_id == user.id, Friendship.friend_id == target.id)
+        )
+        in_f = db.scalar(
+            select(Friendship).where(Friendship.user_id == target.id, Friendship.friend_id == user.id)
+        )
+        if (out_f and out_f.status == "accepted") or (in_f and in_f.status == "accepted"):
+            relation = "friend"
+        elif in_f and in_f.status == "pending":
+            relation = "pending_in"
+            incoming_req_id = in_f.id
+        elif out_f and out_f.status == "pending":
+            relation = "pending_out"
+
+    pub = target.to_public()
+    pub.update(
+        {
+            "online": ws_manager.is_online(target.id),
+            "created_at": target.created_at.strftime("%Y-%m-%d") if target.created_at else "",
+            "friend_count": int(friend_cnt),
+            "group_count": int(group_cnt),
+            "relation": relation,
+            "incoming_request_id": incoming_req_id,
+        }
+    )
+    return {"ok": True, "user": pub}
+
+
 @chat_router.post("/api/chat/friends/request")
 async def send_friend_request(
     body: FriendRequestIn,

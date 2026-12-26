@@ -439,6 +439,13 @@ const app = createApp({
         addModal: false,
         addMode: "friend",
         friendRid: "",
+        lookupLoading: false,
+        lookupUser: null,
+        lookupError: "",
+        profileOpen: false,
+        profileLoading: false,
+        profileUser: null,
+        profileReq: null,
         groupName: "",
         groupMembers: "",
         joinCode: "",
@@ -7161,8 +7168,67 @@ const app = createApp({
       } catch (_) {}
     },
 
-    async submitFriendRequest() {
-      const rid = (this.chat.friendRid || "").trim();
+    async lookupFriendUser() {
+      const q = (this.chat.friendRid || "").trim();
+      if (!q) {
+        ElementPlus.ElMessage.warning("请输入对方的科研 ID 或用户名");
+        return;
+      }
+      this.chat.lookupLoading = true;
+      this.chat.lookupError = "";
+      this.chat.lookupUser = null;
+      try {
+        const resp = await fetch(`/api/chat/users/lookup?q=${encodeURIComponent(q)}`);
+        const r = await resp.json().catch(() => ({}));
+        if (!resp.ok || !r.ok) {
+          this.chat.lookupError = r.detail || "未找到该科研 ID 或用户名";
+          return;
+        }
+        this.chat.lookupUser = r.user;
+      } catch (_) {
+        this.chat.lookupError = "查找失败，请检查网络连接";
+      } finally {
+        this.chat.lookupLoading = false;
+      }
+    },
+
+    async openDmWithUser(u) {
+      if (!u) return;
+      this.chat.addModal = false;
+      await this.loadChatRooms();
+      const dm = (this.chat.rooms || []).find((rm) => rm.kind === "dm" && rm.peer && rm.peer.id === u.id);
+      if (dm) {
+        this.selectChatRoom(dm);
+      } else {
+        await this.submitFriendRequest(u.research_id);
+      }
+    },
+
+    async openUserProfile(ident, reqObj = null) {
+      if (!ident) return;
+      this.chat.profileReq = reqObj || null;
+      this.chat.profileUser = null;
+      this.chat.profileOpen = true;
+      this.chat.profileLoading = true;
+      try {
+        const resp = await fetch(`/api/chat/users/lookup?q=${encodeURIComponent(ident)}`);
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          this.chat.profileUser = r.user;
+        } else {
+          ElementPlus.ElMessage.error(r.detail || "获取用户主页失败");
+          this.chat.profileOpen = false;
+        }
+      } catch (_) {
+        ElementPlus.ElMessage.error("获取用户主页失败");
+        this.chat.profileOpen = false;
+      } finally {
+        this.chat.profileLoading = false;
+      }
+    },
+
+    async submitFriendRequest(targetRid) {
+      const rid = (typeof targetRid === "string" && targetRid.trim()) ? targetRid.trim() : (this.chat.friendRid || "").trim();
       if (!rid || this.chat.submitting) return;
       this.chat.submitting = true;
       try {
@@ -7175,6 +7241,8 @@ const app = createApp({
         if (resp.ok && r.ok) {
           this.chat.addModal = false;
           this.chat.friendRid = "";
+          this.chat.lookupUser = null;
+          this.chat.lookupError = "";
           if (r.status === "accepted") {
             ElementPlus.ElMessage.success("已是好友，已打开私信会话");
             await this.loadChatRooms();

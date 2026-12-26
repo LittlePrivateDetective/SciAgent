@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=115" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=28" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=29" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2532,14 +2532,48 @@
   </el-drawer>
 
   <!-- 加好友 / 创建研究分组 / 邀请码进群弹窗 -->
-  <el-dialog v-model="chat.addModal" :title="chat.addMode === 'friend' ? '按科研 ID 添加好友' : '创建或加入研究分组'" width="420px" append-to-body>
+  <el-dialog v-model="chat.addModal" :title="chat.addMode === 'friend' ? '按科研 ID 查找并添加好友' : '创建或加入研究分组'" width="440px" append-to-body @closed="chat.lookupUser = null; chat.lookupError = ''">
     <div v-if="chat.addMode === 'friend'" class="chat-modal-body">
-      <p class="cm-tip">输入对方顶栏名片里的 8 位科研 ID（如 <code>SA-7K2M9Q4X</code>）即可直接建立私信会话。</p>
-      <el-input v-model.trim="chat.friendRid" placeholder="输入对方科研 ID 或账号名" @keydown.enter.prevent="submitAddFriend"></el-input>
+      <p class="cm-tip">输入对方顶栏名片里的 8 位科研 ID（如 <code>SA-7K2M9Q4X</code>）或用户名，先查看主页确认无误后再添加。</p>
+      <el-input v-model.trim="chat.friendRid" placeholder="输入对方科研 ID 或账号名" @keydown.enter.prevent="lookupFriendUser"></el-input>
       <div class="cm-modal-acts">
-        <el-button size="small" @click="chat.addModal = false">取消</el-button>
-        <el-button size="small" plain :loading="chat.submitting" @click="submitFriendRequest">发送好友申请</el-button>
-        <el-button size="small" type="primary" :loading="chat.submitting" @click="submitAddFriend">直接添加并私信</el-button>
+        <el-button size="small" plain @click="chat.addModal = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="chat.lookupLoading" @click="lookupFriendUser">查找</el-button>
+      </div>
+      <div v-if="chat.lookupError" class="upc-err">{{ chat.lookupError }}</div>
+      <div v-if="chat.lookupUser" class="user-profile-card">
+        <div class="upc-head">
+          <div class="upc-av" :style="{ background: chat.lookupUser.avatar_color || '#2563eb' }">
+            {{ (chat.lookupUser.nickname || chat.lookupUser.username || '?').slice(0, 1).toUpperCase() }}
+            <span class="upc-online-dot" :class="{ on: chat.lookupUser.online }"></span>
+          </div>
+          <div class="upc-meta">
+            <div class="upc-name">
+              <span>{{ chat.lookupUser.nickname || chat.lookupUser.username }}</span>
+              <span class="gm-dot" :class="{ on: chat.lookupUser.online }">{{ chat.lookupUser.online ? '在线' : '离线' }}</span>
+            </div>
+            <div class="upc-sub">@{{ chat.lookupUser.username }} · 加入于 {{ chat.lookupUser.created_at || '-' }}</div>
+            <span class="upc-rid">{{ chat.lookupUser.research_id }}</span>
+          </div>
+        </div>
+        <div class="upc-stats">
+          <div><div class="upc-stat-v">{{ chat.lookupUser.friend_count }}</div><div class="upc-stat-k">好友</div></div>
+          <div><div class="upc-stat-v">{{ chat.lookupUser.group_count }}</div><div class="upc-stat-k">研究分组</div></div>
+          <div>
+            <div class="upc-stat-v">{{ ({ self: '本人', friend: '已是好友', pending_out: '已申请', pending_in: '待同意', none: '未添加' })[chat.lookupUser.relation] || '未添加' }}</div>
+            <div class="upc-stat-k">当前关系</div>
+          </div>
+        </div>
+        <div class="upc-acts">
+          <el-button v-if="chat.lookupUser.relation === 'none'" size="small" type="primary" :loading="chat.submitting"
+                     @click="submitFriendRequest(chat.lookupUser.research_id)">确认添加好友</el-button>
+          <el-button v-else-if="chat.lookupUser.relation === 'pending_in'" size="small" type="primary" :loading="chat.submitting"
+                     @click="respondFriendRequest({ id: chat.lookupUser.incoming_request_id }, true); chat.addModal = false">同意对方好友申请</el-button>
+          <el-button v-else-if="chat.lookupUser.relation === 'friend'" size="small" type="primary"
+                     @click="openDmWithUser(chat.lookupUser)">发私信</el-button>
+          <el-button v-else-if="chat.lookupUser.relation === 'pending_out'" size="small" plain disabled>已发送好友申请，等待对方确认</el-button>
+          <el-button v-else size="small" plain disabled>这是你自己的账号</el-button>
+        </div>
       </div>
     </div>
     <div v-else class="chat-modal-body">
@@ -2632,18 +2666,55 @@
   </el-dialog>
 
   <!-- 好友申请审批弹窗 -->
-  <el-dialog v-model="chat.requestsOpen" title="新的好友申请" width="min(420px, 94vw)" append-to-body>
+  <el-dialog v-model="chat.requestsOpen" title="新的好友申请" width="min(460px, 94vw)" append-to-body>
     <div v-if="!chat.requests.length" class="chat-empty-side">暂无待处理的好友申请</div>
     <div v-else class="gm-list">
       <div v-for="rq in chat.requests" :key="rq.id" class="gm-row">
-        <div class="gm-info">
+        <div class="gm-info" style="cursor:pointer" title="点击查看对方主页" @click="openUserProfile(rq.from_user.id, rq)">
           <div class="gm-name">{{ rq.from_user.nickname || rq.from_user.username }}</div>
           <div class="gm-rid">{{ rq.from_user.research_id }} · {{ rq.created_at }}</div>
         </div>
         <div class="gm-acts">
+          <button type="button" class="gm-btn" @click="openUserProfile(rq.from_user.id, rq)">查看主页</button>
           <button type="button" class="gm-btn" @click="respondFriendRequest(rq, true)">同意</button>
           <button type="button" class="gm-btn danger" @click="respondFriendRequest(rq, false)">拒绝</button>
         </div>
+      </div>
+    </div>
+  </el-dialog>
+
+  <!-- 对方主页信息弹窗（同意好友申请或查看成员时可核对对方主页） -->
+  <el-dialog v-model="chat.profileOpen" title="用户主页" width="min(420px, 94vw)" append-to-body>
+    <div v-if="chat.profileLoading" class="chat-empty-side">正在加载用户主页…</div>
+    <div v-else-if="chat.profileUser" class="user-profile-card" style="margin-top:0">
+      <div class="upc-head">
+        <div class="upc-av" :style="{ background: chat.profileUser.avatar_color || '#2563eb' }">
+          {{ (chat.profileUser.nickname || chat.profileUser.username || '?').slice(0, 1).toUpperCase() }}
+          <span class="upc-online-dot" :class="{ on: chat.profileUser.online }"></span>
+        </div>
+        <div class="upc-meta">
+          <div class="upc-name">
+            <span>{{ chat.profileUser.nickname || chat.profileUser.username }}</span>
+            <span class="gm-dot" :class="{ on: chat.profileUser.online }">{{ chat.profileUser.online ? '在线' : '离线' }}</span>
+          </div>
+          <div class="upc-sub">@{{ chat.profileUser.username }} · 加入于 {{ chat.profileUser.created_at || '-' }}</div>
+          <span class="upc-rid">{{ chat.profileUser.research_id }}</span>
+        </div>
+      </div>
+      <div class="upc-stats">
+        <div><div class="upc-stat-v">{{ chat.profileUser.friend_count }}</div><div class="upc-stat-k">好友</div></div>
+        <div><div class="upc-stat-v">{{ chat.profileUser.group_count }}</div><div class="upc-stat-k">研究分组</div></div>
+        <div>
+          <div class="upc-stat-v">{{ ({ self: '本人', friend: '已是好友', pending_out: '已申请', pending_in: '待同意', none: '未添加' })[chat.profileUser.relation] || '未添加' }}</div>
+          <div class="upc-stat-k">当前关系</div>
+        </div>
+      </div>
+      <div class="upc-acts">
+        <el-button size="small" plain @click="chat.profileOpen = false">关闭</el-button>
+        <template v-if="chat.profileReq">
+          <el-button size="small" plain @click="respondFriendRequest(chat.profileReq, false); chat.profileOpen = false">拒绝</el-button>
+          <el-button size="small" type="primary" @click="respondFriendRequest(chat.profileReq, true); chat.profileOpen = false">同意好友申请</el-button>
+        </template>
       </div>
     </div>
   </el-dialog>
@@ -2666,6 +2737,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=123"></script>
+<script defer src="/static/app.js?v=124"></script>
 </body>
 </html>
