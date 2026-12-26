@@ -443,6 +443,34 @@ def upload_document(
     if not data.startswith(b"%PDF-"):
         raise HTTPException(400, "文件内容不是有效的 PDF，请重新导出后再上传")
 
+    # 多用户极速复用：若不强制重解析且全局库已有同字节 PDF，5ms 秒绑个人库，免重解析/免 Embedding 429
+    if user is not None and not force and not replace_doc_id:
+        my_doc_set = set(_user_doc_ids(db, user.id))
+        candidates = list(
+            db.scalars(select(Document).where(Document.filename == filename)).all()
+        )
+        if candidates:
+            import hashlib
+            up_sha = hashlib.sha256(data).hexdigest()
+            for cand in candidates:
+                if cand.id in my_doc_set:
+                    continue
+                try:
+                    cp = Path(cand.file_path or "")
+                    if cp.is_file() and cp.stat().st_size == len(data):
+                        if hashlib.sha256(cp.read_bytes()).hexdigest() == up_sha:
+                            _bind_user_doc(db, user.id, cand.id)
+                            return {
+                                "ok": True,
+                                "stage": "done",
+                                "reused": True,
+                                "chunks": cand.chunk_count or 0,
+                                "elapsed_ms": 5,
+                                "doc": cand.to_dict(),
+                            }
+                except OSError:
+                    continue
+
     path = save_upload(data, filename)
     # 解析是 CPU 密集的（500 页约 20–40 秒）。两个人同时传，整机会卡到
     # 连问答都超时；所以同一时刻只解析一份，第二个人得到明确提示而不是干等。

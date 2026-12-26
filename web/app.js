@@ -1558,49 +1558,57 @@ const app = createApp({
       }
     },
 
-    async doUpload(opt) {
-      const fd = new FormData();
-      fd.append("file", opt.file);
+    doUpload(opt) {
+      // 批量多选 PDF 时按顺序串行上传，避免同时并发撞后端解析锁 (HTTP 429) 和 Embedding 限流
       this.upQueue += 1;
-      try {
-        const resp = await fetch("/api/documents/upload", { method: "POST", body: fd });
-        // 后端没起、或网关把连接掐掉时 fetch 会直接抛，也可能返回 502 的纯文本。
-        // 原来这里既没 try/catch 也不看 resp.ok，结果是"点了上传什么都不发生"——
-        // 看起来像功能坏了，其实是请求根本没到达后端。
-        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-        const r = await resp.json();
-        if (r.stage === "duplicate") {
-          this.dup = { visible: true, message: r.message, items: r.duplicates || [], pendingId: r.pending_id };
-          return;
+      const runOne = async () => {
+        const fd = new FormData();
+        fd.append("file", opt.file);
+        try {
+          const resp = await fetch("/api/documents/upload", { method: "POST", body: fd });
+          const r = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            throw new Error(r.detail || r.error || `HTTP ${resp.status}`);
+          }
+          if (r.stage === "duplicate") {
+            this.dup = { visible: true, message: r.message, items: r.duplicates || [], pendingId: r.pending_id };
+            return;
+          }
+          if (!r.ok) {
+            ElementPlus.ElMessage.error(r.detail || r.error || "上传失败");
+            return;
+          }
+          if (r.reused) {
+            ElementPlus.ElMessage.success(`已秒速加入文献库：${(r.doc && r.doc.title) || opt.file.name}`);
+          } else {
+            ElementPlus.ElMessage.success(`入库成功：切成 ${r.chunks || 0} 段原文，用时 ${r.elapsed_ms || 0}ms`);
+          }
+          this.loadDocs();
+          this.loadInfo();
+        } catch (e) {
+          ElementPlus.ElMessage.error(`上传失败：${(e && e.message) || e}`);
+        } finally {
+          this.upQueue = Math.max(0, this.upQueue - 1);
         }
-        if (!r.ok) {
-          ElementPlus.ElMessage.error(r.error || "上传失败");
-          return;
-        }
-        ElementPlus.ElMessage.success(`入库成功：切成 ${r.chunks} 段原文，用时 ${r.elapsed_ms}ms`);
-        this.loadDocs();
-        this.loadInfo();
-      } catch (e) {
-        ElementPlus.ElMessage.error(
-          `上传失败：${(e && e.message) || e}。请确认后端在 8013 端口运行（可双击 ops/start_8013.bat）`);
-      } finally {
-        this.upQueue = Math.max(0, this.upQueue - 1);
-      }
+      };
+      this._uploadChain = (this._uploadChain || Promise.resolve()).then(runOne, runOne);
+      return this._uploadChain;
     },
 
     async resolveDup(action) {
       const target = this.dup.items.length ? this.dup.items[0].doc_id : null;
-      const r = await fetch("/api/documents/resolve", {
+      const resp = await fetch("/api/documents/resolve", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ pending_id: this.dup.pendingId, action, target_doc_id: target }),
-      }).then((x) => x.json());
+      });
+      const r = await resp.json().catch(() => ({}));
       this.dup.visible = false;
-      if (r.ok) {
+      if (resp.ok && r.ok) {
         ElementPlus.ElMessage.success(r.message || "已处理");
         this.loadDocs();
       } else {
-        ElementPlus.ElMessage.error(r.error || "处理失败");
+        ElementPlus.ElMessage.error(r.detail || r.error || "处理失败");
       }
     },
 
