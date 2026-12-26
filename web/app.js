@@ -4754,11 +4754,15 @@ const app = createApp({
         } else {
           this.wr.result = r;
           this.wr.refineInst = "";
+          if (r.refined && r.refined !== "all") this.wr.refineSec = r.refined;
           const ck = r.checks || {};
+          const cons = r.constraints || null;
+          const ld = r.len_diff || {};
+          const changedKeys = Object.keys(ld).filter((k) => ld[k] && ld[k].changed);
           this.pushWriteHistory(
             "outline",
             r.title || cur.title,
-            `局部精修(${this.wr.refineSec}) · 命中 ${ck.cited_refs || 0}/${ck.refs_from_library || 0} 篇文献`,
+            `局部精修(${r.refined || this.wr.refineSec}) · 命中 ${ck.cited_refs || 0}/${ck.refs_from_library || 0} 篇文献`,
             { idea: r.idea || this.wr.idea, lang: r.lang || this.wr.lang, result: r }
           );
           this.saveWriteSessions();
@@ -4768,7 +4772,19 @@ const app = createApp({
           if (this.wViz.outlineView === "mindmap") {
             this.$nextTick(() => this.renderOutlineMindmap());
           }
-          ElementPlus.ElMessage.success("局部精修完成，已自动留存新版本");
+          if (cons && cons.target) {
+            const tag = cons.kind === "max" ? `≤${cons.target}` : `≥${cons.target}`;
+            const msg = `精修完成：${cons.before_len} → ${cons.after_len} ${cons.unit}（约束 ${tag}${cons.unit}，${cons.satisfied ? "已达标" : "已尽力压缩"}）`;
+            if (cons.satisfied) ElementPlus.ElMessage.success(msg);
+            else ElementPlus.ElMessage.warning(msg);
+          } else if (!changedKeys.length) {
+            ElementPlus.ElMessage.warning("内容未发生明显变化，可尝试更具体的修改指令");
+          } else if (changedKeys.length === 1 && ld[changedKeys[0]]) {
+            const d0 = ld[changedKeys[0]];
+            ElementPlus.ElMessage.success(`精修完成（${changedKeys[0]}：${d0.before} → ${d0.after} ${d0.unit}），已存新版本`);
+          } else {
+            ElementPlus.ElMessage.success(`局部精修完成（修订 ${changedKeys.length} 个章节），已自动留存新版本`);
+          }
         }
       } catch (e) {
         ElementPlus.ElMessage.error("精修请求失败：" + e);

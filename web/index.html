@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=116" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=31" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=32" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -891,6 +891,7 @@
                   <span class="rd-lbl">不满意？点选或直接输入修改意见：</span>
                   <button type="button" class="rd-chip" @click="quickRefineOutline('在 Research Plan 中补充消融实验与基线对比设置', 'plan')">+ 补消融实验</button>
                   <button type="button" class="rd-chip" @click="quickRefineOutline('强化研究动机与核心创新点对比，语言更学术严谨', 'introduction')">强化创新点</button>
+                  <button type="button" class="rd-chip" @click="quickRefineOutline('把摘要压缩到 150 字以内，保留核心论点与引用编号', 'abstract')">摘要 ≤150 字</button>
                   <button type="button" class="rd-chip" @click="quickRefineOutline('精简冗余表述，使结构更紧凑清晰', 'all')">精简篇幅</button>
                   <button type="button" class="rd-chip" @click="quickRefineOutline('在相关工作部分加强方法分类对比与不足总结', 'related_work')">深化相关工作</button>
                 </div>
@@ -2773,6 +2774,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=127"></script>
+<script defer src="/static/app.js?v=128"></script>
 </body>
 </html>

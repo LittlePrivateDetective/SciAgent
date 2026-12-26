@@ -1532,18 +1532,24 @@ body {
 .rd-chip:active, .we-chip:active, .ver-pill:active, .head-tbtn:active {
   transform: scale(0.95) !important;
 }
-/* 激活态版本胶囊（v2 等）：柔和发光白水光 + 淡冰蓝文字 */
+/* 激活态版本胶囊（v2 等）：柔和发光白水光 + 高对比深蓝文字（含 bold 版本号） */
+.ver-pill.on,
+.ver-pill.on b {
+  color: #0057cc !important;
+}
 .ver-pill.on {
-  color: #0062e6 !important;
   background:
-    radial-gradient(100% 95% at 50% 25%, rgba(255, 255, 255, 1.0) 0%, rgba(219, 238, 255, 0.78) 100%) !important;
+    radial-gradient(100% 95% at 50% 25%, rgba(255, 255, 255, 1.0) 0%, rgba(219, 238, 255, 0.85) 100%) !important;
   box-shadow:
     0 6px 18px -4px rgba(0, 122, 255, 0.26),
     0 0 0 1px rgba(255, 255, 255, 0.98),
     inset 0 2px 3px #ffffff !important;
 }
-:root[data-theme="dark"] .ver-pill.on {
+:root[data-theme="dark"] .ver-pill.on,
+:root[data-theme="dark"] .ver-pill.on b {
   color: #ffffff !important;
+}
+:root[data-theme="dark"] .ver-pill.on {
   background:
     radial-gradient(100% 95% at 50% 25%, rgba(255, 255, 255, 0.34) 0%, rgba(59, 158, 255, 0.26) 100%) !important;
 }
