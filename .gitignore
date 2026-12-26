@@ -7,6 +7,7 @@ data/pdf/
 # 论文版权归原作者，只用于本地赛事测试，不进仓库；复现时把测试集放进 data/pdf 即可。
 pdf/
 data/uploads/
+data/chat_uploads/
 data/pages/
 data/exports/
 data/index/
