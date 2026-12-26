@@ -622,6 +622,28 @@ def get_document(doc_id: str, db: Session = Depends(get_db)):
     return doc.to_dict()
 
 
+@router.post("/documents/{doc_id}/save-to-library")
+def save_doc_to_my_library(
+    doc_id: str,
+    db: Session = Depends(get_db),
+    user: User | None = Depends(get_current_user_optional),
+):
+    """把好友转发的文献一键同步到当前账号的左侧文献库（已解析过，毫秒级秒入库）。"""
+    doc = db.get(Document, doc_id)
+    if not doc:
+        raise HTTPException(404, "文档不存在")
+    added = False
+    if user is not None:
+        exists = db.scalar(
+            select(UserDocument.id).where(UserDocument.user_id == user.id, UserDocument.doc_id == doc.id)
+        )
+        if not exists:
+            db.add(UserDocument(user_id=user.id, doc_id=doc.id))
+            db.commit()
+            added = True
+    return {"ok": True, "added": added, "doc": doc.to_dict()}
+
+
 @router.delete("/documents/{doc_id}")
 def remove_document(
     doc_id: str,

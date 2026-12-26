@@ -6,7 +6,7 @@
   <title>SciAgent · 科研智能体</title>
   <link rel="stylesheet" href="/static/vendor/element-plus.css?v=67" />
   <link rel="stylesheet" href="/static/style.css?v=115" />
-  <link rel="stylesheet" href="/static/liquid-glass.css?v=29" />
+  <link rel="stylesheet" href="/static/liquid-glass.css?v=30" />
   <link rel="stylesheet" href="/static/vendor/katex.min.css?v=67" />
   <!-- 首屏 5 个脚本共 1.7 MB（Vue 144K + Element Plus 940K + KaTeX 272K）。
        之前全部同步阻塞：HTML 解析停在这里，云端冷启动时浏览器白屏 3–8 秒。
@@ -2432,7 +2432,7 @@
                     <div v-for="d in cm.payload.docs" :key="d.id" class="rcard-doc-row">
                       <span class="rcard-doc-name" :title="d.title || d.filename">{{ d.title || d.filename }}</span>
                       <div class="rcard-doc-acts">
-                        <a class="rcard-dl-btn" :href="d.download_url || ('/api/documents/' + d.id + '/download')" download>下载 PDF</a>
+                        <button type="button" class="rcard-dl-btn" @click="downloadAndImportDoc(d)">下载 PDF</button>
                         <button type="button" class="rcard-open-btn" @click="openDocByIdFromChat(d.id)">阅读</button>
                       </div>
                     </div>
@@ -2658,7 +2658,7 @@
           <div class="gm-rid">在本会话被引用 {{ d.count }} 次</div>
         </div>
         <div class="gm-acts">
-          <a class="rcard-dl-btn" :href="d.download_url" download>下载 PDF</a>
+          <button type="button" class="rcard-dl-btn" @click="downloadAndImportDoc(d)">下载 PDF</button>
           <button type="button" class="rcard-open-btn" @click="chat.docsOpen = false; openDocByIdFromChat(d.id)">阅读</button>
         </div>
       </div>
@@ -2737,6 +2737,6 @@
 
 <script defer src="/static/vendor/refraction.js?v=5"></script>
 <script defer src="/static/vendor/liquid-morph.js?v=25"></script>
-<script defer src="/static/app.js?v=124"></script>
+<script defer src="/static/app.js?v=125"></script>
 </body>
 </html>

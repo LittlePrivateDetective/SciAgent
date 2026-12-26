@@ -3393,7 +3393,10 @@ const app = createApp({
       const el = this.$refs.askInput;
       if (!el) return;
       el.style.height = "auto";
-      el.style.height = Math.min(el.scrollHeight, 128) + "px";
+      const maxH = 116;
+      const nextH = Math.min(el.scrollHeight, maxH);
+      el.style.height = nextH + "px";
+      el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
     },
 
     onAskKeydown(e) {
@@ -7524,6 +7527,37 @@ const app = createApp({
         }
       } finally {
         this.forward.sending = false;
+      }
+    },
+
+    async downloadAndImportDoc(d) {
+      if (!d || !d.id) return;
+      const url = d.download_url || `/api/documents/${encodeURIComponent(d.id)}/download`;
+      const name = (d.title || d.filename || "paper").replace(/[\\/:*?"<>|]+/g, "_");
+      try {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name.endsWith(".pdf") ? name : `${name}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch (_) {}
+      try {
+        const resp = await fetch(`/api/documents/${encodeURIComponent(d.id)}/save-to-library`, {
+          method: "POST",
+        });
+        const r = await resp.json().catch(() => ({}));
+        if (resp.ok && r.ok) {
+          await this.loadDocs();
+          await this.loadInfo();
+          if (r.added) {
+            ElementPlus.ElMessage.success(`已下载「${(d.title || d.filename || "").slice(0, 28)}」并自动加入左侧文献库`);
+          } else {
+            ElementPlus.ElMessage.success(`已开始下载「${(d.title || d.filename || "").slice(0, 28)}」（已在左侧文献库中）`);
+          }
+        }
+      } catch (_) {
+        ElementPlus.ElMessage.info("已开始下载 PDF");
       }
     },
 

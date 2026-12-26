@@ -698,9 +698,9 @@ body {
 .panel.right > .ask-bar > * { pointer-events: auto; }
 
 .ask-composer {
-  align-items: center;
-  border-radius: 999px;
-  padding: 6px 7px 6px 9px;
+  align-items: flex-end;
+  border-radius: 24px;
+  padding: 8px 9px 8px 10px;
   background: var(--lg-island-bg);
   border: 0;
   backdrop-filter: saturate(190%) blur(18px);
@@ -716,11 +716,33 @@ body {
 }
 .ask-composer .ask-textarea {
   color: var(--lg-label);
-  min-height: 22px; line-height: 20px; padding: 2px 5px; overflow-y: hidden;
+  min-height: 24px;
+  max-height: 116px;
+  line-height: 21px;
+  padding: 4px 6px 4px 5px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.45) transparent;
   font-weight: 500;
   text-shadow: 0 1px 6px rgba(255, 255, 255, 0.85);
 }
-:root[data-theme="dark"] .ask-composer .ask-textarea { text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65); }
+.ask-composer .ask-textarea::-webkit-scrollbar { width: 6px; }
+.ask-composer .ask-textarea::-webkit-scrollbar-track { background: transparent; margin: 4px 0; }
+.ask-composer .ask-textarea::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.42);
+  border-radius: 999px;
+}
+.ask-composer .ask-textarea::-webkit-scrollbar-thumb:hover { background: rgba(59, 130, 246, 0.65); }
+:root[data-theme="dark"] .ask-composer .ask-textarea {
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+:root[data-theme="dark"] .ask-composer .ask-textarea::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.48);
+}
+:root[data-theme="dark"] .ask-composer .ask-textarea::-webkit-scrollbar-thumb:hover {
+  background: rgba(96, 165, 250, 0.78);
+}
 .ask-composer .ask-textarea::placeholder { color: var(--lg-label-2); }
 
 .ask-composer .think-btn {
