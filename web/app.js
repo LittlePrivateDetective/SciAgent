@@ -6342,7 +6342,29 @@ const app = createApp({
 
     async renderTopoMermaid() {
       const topo = this.wv.topology;
-      const code = topo && topo.codes && topo.codes.mermaid;
+      const buildSafeMermaid = () => {
+        const nodes = (topo && Array.isArray(topo.nodes) ? topo.nodes : []);
+        const edges = (topo && Array.isArray(topo.edges) ? topo.edges : []);
+        if (!nodes.length) return "";
+        const safeId = (s, idx) => "n_" + String(s || idx).replace(/[^a-zA-Z0-9_]/g, "_");
+        const idMap = new Map();
+        const lines = ["flowchart LR"];
+        nodes.forEach((n, idx) => {
+          const nid = safeId(n.id || n.name || idx, idx);
+          idMap.set(n.id || n.name, nid);
+          const lbl = String(n.label || n.name || n.id || ("Node " + idx)).replace(/"/g, "'").replace(/[\r\n]+/g, " ");
+          lines.push(`  ${nid}["${lbl}"]`);
+        });
+        edges.forEach((e) => {
+          const s = idMap.get(e.source || e.from);
+          const t = idMap.get(e.target || e.to);
+          if (!s || !t) return;
+          const elbl = e.label ? `|"${String(e.label).replace(/"/g, "'")}"|` : "";
+          lines.push(`  ${s} -->${elbl} ${t}`);
+        });
+        return lines.join("\n");
+      };
+      const code = (topo && topo.codes && topo.codes.mermaid) || buildSafeMermaid();
       if (!code) {
         this.wViz.topoView = "echarts";
         this.renderTopoChart();
@@ -6364,7 +6386,14 @@ const app = createApp({
           flowchart: { htmlLabels: true, useMaxWidth: true, curve: "basis", padding: 14 },
         });
         const id = "mmd_topo_" + Date.now();
-        const rendered = await window.mermaid.render(id, code);
+        let rendered = null;
+        try {
+          rendered = await window.mermaid.render(id, code);
+        } catch (_firstErr) {
+          const fallbackCode = buildSafeMermaid();
+          if (!fallbackCode) throw _firstErr;
+          rendered = await window.mermaid.render(id + "_fb", fallbackCode);
+        }
         this.wv.svg = rendered && rendered.svg ? rendered.svg : "";
       } catch (e) {
         console.warn("Mermaid 渲染回退 ECharts:", e);
