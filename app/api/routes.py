@@ -460,11 +460,12 @@ def upload_document(
                     if cp.is_file() and cp.stat().st_size == len(data):
                         if hashlib.sha256(cp.read_bytes()).hexdigest() == up_sha:
                             _bind_user_doc(db, user.id, cand.id)
+                            c_cnt = db.scalar(select(func.count(Chunk.id)).where(Chunk.doc_id == cand.id)) or 0
                             return {
                                 "ok": True,
                                 "stage": "done",
                                 "reused": True,
-                                "chunks": cand.chunk_count or 0,
+                                "chunks": int(c_cnt),
                                 "elapsed_ms": 5,
                                 "doc": cand.to_dict(),
                             }
