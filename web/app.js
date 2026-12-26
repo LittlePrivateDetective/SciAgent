@@ -5056,14 +5056,15 @@ const app = createApp({
         _topoChart.resize({ width: availW });
       }
 
-      // 节点类型 → 填充/描边，与 TikZ、Matplotlib 两套模板同一组配色
+      // 按当前所选配色主题（IEEE / Nature / 顶会极简灰 / 紫罗兰科研）动态着色
+      const theme = TOPO_THEMES[this.wViz.topoTheme] || TOPO_THEMES.ieee;
       const PALETTE = {
-        input: ["#eef3fb", "#4a6fa5"],
-        module: ["#f6f7f9", "#5b6472"],
-        data: ["#eef7f0", "#3f7d52"],
-        output: ["#fbf3ee", "#a5703f"],
-        loss: ["#f7eef2", "#a04a63"],
-        tool: ["#f3f0fa", "#6b5aa5"],
+        input: [theme.primaryColor, theme.primaryBorderColor],
+        module: [theme.secondaryColor, theme.lineColor],
+        data: [theme.tertiaryColor, theme.primaryBorderColor],
+        output: [theme.primaryColor, theme.lineColor],
+        loss: [theme.tertiaryColor, theme.lineColor],
+        tool: [theme.secondaryColor, theme.primaryBorderColor],
       };
       const nameOf = {};
       t.nodes.forEach((n) => { nameOf[n.id] = n.label; });
@@ -5079,14 +5080,14 @@ const app = createApp({
           edgeSymbol: ["none", "arrow"],
           edgeSymbolSize: 9,
           label: {
-            show: true, fontSize: 12, color: "#1f2430",
+            show: true, fontSize: 12, color: theme.primaryTextColor || "#1f2430",
             width: 162, overflow: "truncate", align: "center",
           },
           // 预览里不画边标签：写作视图只有 700px 宽，同层两框之间才 84px，
           // 标签必然压到框上。动作语义在导出的四种代码里都保留着。
           edgeLabel: { show: false },
           itemStyle: { borderRadius: 6 },
-          lineStyle: { color: "#98a1b0", width: 1.1, curveness: 0 },
+          lineStyle: { color: theme.lineColor || "#98a1b0", width: 1.35, curveness: 0 },
           data: t.nodes.map((n) => {
             const [fill, stroke] = PALETTE[n.kind] || PALETTE.module;
             return {
@@ -6298,6 +6299,7 @@ const app = createApp({
         this.wv.svg = rendered && rendered.svg ? rendered.svg : "";
       } catch (e) {
         console.warn("Mermaid 渲染回退 ECharts:", e);
+        ElementPlus.ElMessage.warning("当前架构图语法含 Mermaid 暂不支持的字符，已自动切回分层拓扑画布");
         this.wViz.topoView = "echarts";
         this.$nextTick(() => this.renderTopoChart());
       }
