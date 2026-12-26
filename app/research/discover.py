@@ -256,7 +256,10 @@ def import_paper(db: Session, arxiv_id: str, title: str = "", *, force: bool = F
     # ingest 自带去重：库里存在同族（如已有 v7 再来 v1）时返回 stage=duplicate，
     # 这不是失败，原样透传给前端让它弹"覆盖 / 保留"选择
     if res.get("ok"):
-        res["title"] = res.get("title") or title or arxiv_id
+        doc_obj = res.get("doc") or {}
+        if doc_obj.get("id") and not res.get("doc_id"):
+            res["doc_id"] = doc_obj["id"]
+        res["title"] = res.get("title") or doc_obj.get("title") or title or arxiv_id
     return res
 
 
@@ -293,7 +296,13 @@ def run_job(job_id: str) -> None:
             job["current"] = titles.get(aid) or aid
             try:
                 r = import_paper(db, aid, titles.get(aid, ""))
-                did = r.get("doc_id") or (r.get("document") or {}).get("id") or ""
+                did = (
+                    r.get("doc_id")
+                    or (r.get("doc") or {}).get("id")
+                    or (r.get("document") or {}).get("id")
+                    or (((r.get("duplicates") or [{}])[0]).get("doc_id") if r.get("stage") == "duplicate" else "")
+                    or ""
+                )
                 if user_id and did:
                     exists_link = db.scalar(
                         select(UserDocument.id).where(UserDocument.user_id == user_id, UserDocument.doc_id == did)
@@ -301,8 +310,8 @@ def run_job(job_id: str) -> None:
                     if not exists_link:
                         db.add(UserDocument(user_id=user_id, doc_id=did))
                         db.commit()
-                    if r.get("stage") == "exists":
-                        r = {**r, "ok": True, "stage": "added"}
+                    if r.get("stage") in ("exists", "duplicate"):
+                        r = {**r, "ok": True, "stage": "added", "doc_id": did}
             except Exception as exc:  # noqa: BLE001 单篇失败不能拖垮整批
                 r = {"ok": False, "stage": "exception", "error": str(exc)[:160]}
             job["items"].append({

@@ -2617,16 +2617,29 @@ def discover_import(body: DiscoverImportIn, db: Session = Depends(get_db),
                     user: User | None = Depends(get_current_user_optional)):
     """下载一篇并走完整入库（解析 → 去重 → 切块 → 向量化 → 章节树 → 引用图），并绑定到当前用户文献库。"""
     res = discover_mod.import_paper(db, body.arxiv_id, body.title, force=body.force)
-    doc_id = res.get("doc_id") or (res.get("document") or {}).get("id") or ""
+    doc_id = (
+        res.get("doc_id")
+        or (res.get("doc") or {}).get("id")
+        or (res.get("document") or {}).get("id")
+        or (((res.get("duplicates") or [{}])[0]).get("doc_id") if res.get("stage") == "duplicate" else "")
+        or ""
+    )
+    if doc_id and not res.get("doc_id"):
+        res["doc_id"] = doc_id
     if user is not None and doc_id:
         already_mine = doc_id in set(_user_doc_ids(db, user.id))
         _bind_user_doc(db, user.id, doc_id)
-        if res.get("stage") == "exists" and not already_mine:
+        if res.get("stage") in ("exists", "duplicate") and not already_mine:
+            dup_title = ""
+            if res.get("duplicates"):
+                dup_title = (res["duplicates"][0] or {}).get("title") or ""
             res = {
                 **res,
                 "ok": True,
                 "stage": "added",
-                "message": f"已加入你的文献库：{res.get('title') or body.title or body.arxiv_id}",
+                "doc_id": doc_id,
+                "title": res.get("title") or dup_title or body.title or body.arxiv_id,
+                "message": f"已加入你的文献库：{res.get('title') or dup_title or body.title or body.arxiv_id}",
             }
     return res
 
