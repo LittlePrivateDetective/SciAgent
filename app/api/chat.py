@@ -189,7 +189,7 @@ def _serialize_room(db: Session, room: ChatRoom, me_id: str) -> dict[str, Any]:
     last_ts = room.created_at.timestamp() if room.created_at else 0.0
     if last_msg:
         if last_msg.msg_type == "recalled":
-            if last_msg.sender_id == viewer.id:
+            if last_msg.sender_id == me_id:
                 preview = "你撤回了一条消息"
             else:
                 su = db.get(User, last_msg.sender_id)
